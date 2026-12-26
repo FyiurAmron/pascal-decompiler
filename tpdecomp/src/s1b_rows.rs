@@ -17498,6 +17498,35 @@ impl Engine {
         RowVerdict::Commit(pos + 1)
     }
 
+    // A preceding counted loop can reach the Length load via both
+    // its short break and its final JE over the near back jump. The
+    // emitter labels the load, so both paths still evaluate the bound.
+    fn preceding_loop_exit(&self, pos: i64, origin: i64) -> bool {
+        if pos < 4 || self.frame_disp(pos, 0x8a, 0).is_none() {
+            return false;
+        }
+        let p = pos as usize;
+        let [leave, _, done, back] = &self.insns[p - 4..p] else {
+            return false;
+        };
+        let head = self.insns[p].addr;
+        let Some(top) = back.branch_target.and_then(|addr| self.by_addr.get(&addr)) else {
+            return false;
+        };
+        let Some((_, depth, _, _, 1 | 2, _, target, _)) =
+            s1a::local_cmp_cond(&self.insns, pos - 3)
+        else {
+            return false;
+        };
+        (origin == leave.addr || origin == done.addr)
+            && *top < pos - 4
+            && !leave.reloc && leave.raw.first() == Some(&0xeb)
+            && leave.branch_target == Some(head)
+            && self.frame_disp(*top, 0xff, 0) == Some(depth)
+            && done.raw == [0x74, 3] && target == head
+            && !back.reloc && back.raw.first() == Some(&0xe9)
+    }
+
     /// Twin of `attempt_for_local`: frame-local for loop.
     pub fn attempt_for_local(&mut self, pos: i64) -> RowVerdict {
         if !self.ctx.allow_for {
@@ -17677,9 +17706,21 @@ impl Engine {
         for k in tail_pos..end_pos {
             own.insert(self.insns[k as usize].addr);
         }
+        // A matching case key jumps over the near jump to the next test.
+        // This edge enters the Length load, before any loop setup.
+        let case_entry = pos >= 2 && jcc.raw[0] == 0x7f
+            && self.frame_disp(pos, 0x8a, 0).is_some()
+            && self.insns[pos as usize - 2].raw == [0x74, 3]
+            && self.insns[pos as usize - 1].raw.first() == Some(&0xe9)
+            && self.consumed.contains(&(pos - 2)) && self.consumed.contains(&(pos - 1))
+            && self.found.cases.values().any(|case| case.3.iter().any(|arm| {
+                arm.0 <= self.insns[pos as usize - 2].addr && arm.1 == load.addr && end <= arm.2
+            }));
         for (target, origins) in self.jumpers.iter() {
             for origin in origins.iter() {
                 if own.contains(target)
+                    && !(case_entry && *target == load.addr && *origin == self.insns[pos as usize - 2].addr)
+                    && !(*target == load.addr && self.preceding_loop_exit(pos, *origin))
                     && !(*target == load.addr && pos >= 2
                         && *origin == self.insns[pos as usize - 2].addr
                         && self.insns[pos as usize - 1].raw.first() == Some(&0xe9)
@@ -17710,6 +17751,21 @@ impl Engine {
                 continue;
             }
             let target = target.unwrap();
+            // A final `if flag = 0 then goto ...` can skip the code
+            // immediately following a Length loop. The inverse branch
+            // must still land on the checked counter reload.
+            if k + 1 == tail_pos && k > head_stop && signed && direction == "to"
+                && self.frame_disp(pos, 0x8a, 0).is_some()
+                && ins.raw.first() == Some(&0xeb) && !ins.reloc
+                && end < target && target < self.ctx.body_end && self.by_addr.contains_key(&target)
+            {
+                let guard = &self.insns[k as usize - 1];
+                if guard.raw == [0x75, 2] && !guard.reloc && guard.branch_target == Some(tail_start)
+                    && !self.label_addrs.contains(&ins.addr)
+                {
+                    continue;
+                }
+            }
             if !((body_start <= target && target <= tail_start)
                 || target == end
                 || target == self.ctx.body_end)
@@ -19361,5 +19417,42 @@ mod frame_exit_goto_tests {
             let addr = engine.insns[pos as usize].addr;
             assert_eq!(engine.found.gotos[&addr].1, expected);
         }
+    }
+}
+
+#[cfg(test)]
+mod guarded_length_loop {
+    use super::{Engine, RowVerdict};
+    use crate::s1b::SpanCtx;
+
+    fn scan(skip: u8, jump: u8) -> Engine {
+        // TPC 7.01: for I := 1 to Length(S) do begin B := 1;
+        // if B = 0 then goto Done end; B := 2; Done: B := 3;
+        let code = [
+            0x8a, 0x86, 0, 0xff, 0x30, 0xe4, 0x89, 0x86, 0xfc, 0xfe,
+            0xb8, 1, 0, 0x3b, 0x86, 0xfc, 0xfe, 0x7f, 0x23,
+            0x89, 0x86, 0xfe, 0xfe, 0xeb, 4, 0xff, 0x86, 0xfe, 0xfe,
+            0xc4, 0x7e, 6, 0x26, 0xc6, 5, 1, 0x26, 0x80, 0x3d, 0,
+            0x75, skip, 0xeb, jump, 0x8b, 0x86, 0xfe, 0xfe,
+            0x3b, 0x86, 0xfc, 0xfe, 0x75, 0xe3,
+            0xc4, 0x7e, 6, 0x26, 0xc6, 5, 2, 0xc4, 0x7e, 6, 0x26, 0xc6, 5, 3,
+        ];
+        let mut ctx = SpanCtx::default();
+        ctx.body_end = code.len() as i64;
+        ctx.allow_for = true;
+        ctx.param_temps.insert(256, "S".into());
+        ctx.frame_locals.insert(258, ("I".into(), "word".into()));
+        Engine::new(crate::s6::disassemble_rs(&code, 0, &Default::default()), ctx, false)
+    }
+
+    #[test]
+    fn final_guard_must_skip_to_reload_and_jump_to_instruction() {
+        let mut engine = scan(2, 17);
+        assert!(matches!(engine.attempt_for_local(0), RowVerdict::Commit(9)));
+        let row = engine.found.fors.get(&0).unwrap();
+        assert_eq!((row.0, row.1, row.2), (29, 44, 54));
+        assert_eq!(row.3, "  for I := 1 to Length(S) do");
+        assert!(matches!(scan(1, 17).attempt_for_local(0), RowVerdict::Next));
+        assert!(matches!(scan(2, 18).attempt_for_local(0), RowVerdict::Next));
     }
 }
