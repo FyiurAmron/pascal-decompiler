@@ -11463,6 +11463,20 @@ impl Engine {
             && back.branch_target.is_some_and(|target| target < left.addr)
     }
 
+    // `goto Update; goto Leave; ... Leave: Exit; Update: ...`.
+    // The second destination need not have another incoming jump:
+    // the first transfer independently identifies the end of Exit.
+    fn adjacent_exit_label(&self, prev: &MInsn, jump: &MInsn) -> bool {
+        let Some(target) = jump.branch_target else { return false };
+        let Some(&pos) = self.by_addr.get(&target) else { return false };
+        let exit = &self.insns[pos as usize];
+        matches!(jump.raw.as_slice(), [0xeb, 1..=127])
+            && matches!(exit.raw.as_slice(), [0xeb, 1..=127])
+            && !exit.reloc && !self.consumed.contains(&pos)
+            && exit.branch_target == Some(self.ctx.body_end)
+            && prev.branch_target == Some(insn_end(exit))
+    }
+
     /// Twin of `attempt_bare_goto`: source-level goto.
     pub fn attempt_bare_goto(&mut self, pos: i64) -> RowVerdict {
         let first = crate::span::at(&self.insns, pos);
@@ -11482,11 +11496,20 @@ impl Engine {
                 && self.found.conds.values().any(|&(target, _, header_stop)| {
                     header_stop == first.addr && target == insn_end(first)
                 });
+            // A transfer ending a then arm can be followed by the jump
+            // around its else arm. Keep both when the first is already
+            // Pascal and another edge identifies the join or skips Exit.
+            let shared_join = prev.id == X86_INS_JMP && insn_end(prev) == first.addr
+                && self.found.gotos.contains_key(&prev.addr)
+                && (first.branch_target.is_some_and(|target| {
+                    self.jumpers.get(&target).is_some_and(|edges| edges.len() > 1)
+                }) || self.adjacent_exit_label(prev, first));
             if !prev.reloc
                 && (prev.id != X86_INS_CALL || has_pfx(&prev.raw, &[0xF2]))
                 && prev.id != X86_INS_LCALL
                 && prev.branch_target.is_some()
                 && !whole_then
+                && !shared_join
                 && !(prev.id == X86_INS_JMP && insn_end(prev) == first.addr
                     && (self.common_exit_pair(pos) || self.common_exit_pair(pos - 1)
                         || self.repeated_exit(pos)
