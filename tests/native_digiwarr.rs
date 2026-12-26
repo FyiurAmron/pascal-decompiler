@@ -26,8 +26,8 @@ fn digiwarr_main_shell_procedures_keep_headers() {
         "procedure TPD_CODE_PREFIX_07;",
         "procedure TPD_CODE_PREFIX_08;",
         "procedure TPD_CODE_PREFIX_09;",
-        "procedure TPD_CODE_PREFIX_0A(A0: Byte; A1: string; A2: Word);",
         "procedure TPD_CODE_PREFIX_0B;",
+        "procedure TPD_CODE_PREFIX_0A(A0: Byte; A1: string);",
     ]);
     let main = &bundle.sources["DIGIWARR.PAS"];
     for line in ["while Length(L258) < 30 do L258 := 'd' + L258;", "jbe L16ED", "L16ED:"] {
@@ -157,6 +157,7 @@ fn kept_system_refs_ratchet() {
 #[test]
 fn nested_character_call_and_command_line_indices() {
     let main = &digiwarr_source_plan().sources["DIGIWARR.PAS"];
+    assert_eq!(main.matches("  TPD_CODE_PREFIX_0A(").count(), 13);
     assert!(main.contains("TPD_CODE_PREFIX_02(A0, A1, Ord(A2[L257]));"));
     assert_eq!(main.matches("Val(ParamStr(1), L2, L4);").count(), 2);
     assert_eq!(main.matches("if ParamCount > ").count(), 4);

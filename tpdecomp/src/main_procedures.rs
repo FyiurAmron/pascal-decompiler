@@ -223,6 +223,24 @@ pub(crate) fn recover(
         if g_plus && !owners.is_empty() {
             extend_string_siblings(&bodies.procedures, body, &slots, &assembly, &mut owners);
         }
+        if g_plus {
+            for (i, pair) in bodies.procedures.windows(2).enumerate() {
+                let (callee, owner) = (&pair[0], &pair[1]);
+                if owners.contains_key(&callee.start) || owners.contains_key(&owner.start)
+                    || owners.values().any(|&v| v == callee.start)
+                    || assembly.contains(&callee.start) || assembly.contains(&owner.start)
+                    || body.iter().any(|ins| ins.branch_target == Some(callee.start))
+                {
+                    continue;
+                }
+                if let (Some(params), Some(&range)) = (slots.get(&callee.start), plan.run_ranges.get(i + 1)) {
+                    if literal_sequence(&bodies.procedures, i, params, range, &plan.records).is_some() {
+                        owners.insert(callee.start, owner.start);
+                    }
+                }
+            }
+            owners.sort_keys();
+        }
         owners.retain(|nested, _| slots.get_mut(nested).is_some_and(|slots| crate::nested::mark_link(slots)));
         let own: Vec<_> = bodies.procedures.iter().map(|body| (body.start, body.instructions.as_slice())).collect();
         let callers: Vec<_> = std::iter::once(body).chain(own.iter().map(|&(_, code)| code)).collect();
@@ -363,6 +381,35 @@ pub(crate) fn recover(
         objects,
         lines, names, slots, results, aliases, constants: plan.constants.into_values().collect(), votes: rendered.votes, var_relaxed: rendered.var_relaxed, checked,
         records, constructors,
+    })
+}
+
+// A caller made entirely of immediate, string, PUSH BP, CALL groups
+// supplies a frame even when its child never dereferences the link.
+fn literal_sequence(
+    bodies: &[crate::exe::LinkedProcedureBody], index: usize, params: &[ParamSlotMirror],
+    (lo, hi): (i64, i64), records: &[crate::exe::LinkedString],
+) -> Option<()> {
+    let child = bodies.get(index)?;
+    let owner = bodies.get(index + 1)?;
+    let ([scalar], string) = crate::nested::literal_links::signature(params, child.return_bytes, false)?
+        else { return None };
+    if child.far || owner.special.is_some() || child.special.is_some() || owner.body_start == owner.start
+        || child.stack_check != owner.stack_check || owner.instructions.len() % 6 != 0
+        || child.instructions.iter().any(|i| crate::param_recovery::parameter_operands(i).iter()
+            .any(|&(offset, width)| offset < 6 && offset + width > 4))
+    {
+        return None;
+    }
+    for group in owner.instructions.chunks_exact(6) {
+        let n = crate::s1b_help::push_immediate(&group[0])?;
+        crate::s1b_help::immediate_argument(n, scalar)?;
+        if group[5].branch_target != Some(child.start) || group[2].raw != [0x0e] { return None; }
+    }
+    crate::nested::literal_links::repeated_calls(bodies, owner.start, child.start, |offset| {
+        (lo..hi).contains(&offset) && records.iter().any(|r| r.offset == offset
+            && !r.code_overlap && !r.ambiguous_overlap && r.bytes.len() as i64 <= string.capacity.unwrap_or(255)
+            && offset + 1 + r.bytes.len() as i64 <= hi)
     })
 }
 

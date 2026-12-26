@@ -36,7 +36,7 @@ fn reaches_grandparent(child: &LinkedProcedureBody, frame_size: i64) -> bool {
 
 /// Require a single BP source, an adjacent owner and repeated literal
 /// calls. Local strings may also be passed, but do not count as literals.
-fn repeated_calls(
+pub(crate) fn repeated_calls(
     bodies: &[LinkedProcedureBody], owner: i64, target: i64, literal: impl Fn(i64) -> bool,
 ) -> Option<()> {
     let mut literals = 0;
