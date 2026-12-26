@@ -367,6 +367,25 @@ mod tests {
     }
 
     #[test]
+    fn signed_row_remainder_requires_the_same_field() {
+        let row = b"\x8a\x46\xff\x98\x69\xc0\x9d\x01\x8b\x7e\x04\x36\x8b\x7d\x04\x03\xf8";
+        for (prefix, adjust, expected) in [
+            (&[][..], &b"\x05\x03\x00"[..], "+ 3"),
+            (&b"\xa0\xda\x04\x30\xe4\x8b\xd0"[..], &b"\x03\xc2\x48\x48"[..], "+ V - 2"),
+        ] {
+            let mut code = [&b"\xa0\xda\x04\x30\xe4\x40\x8b\xc8"[..], prefix, row,
+                b"\x36\x8a\x85\x26\xdb\x98", adjust, b"\x99\xf7\xf9\x92\x8a\xd0", row,
+                b"\x36\x88\x95\x26\xdb"].concat();
+            let mut engine = example(&code, 2);
+            assert!(engine.unit_row_store(0).is_some());
+            assert!(engine.found.flats[&0].1.join(" ").contains(&format!("{expected}) mod (V + 1)")));
+            let n = code.len();
+            code[n - 2] += 1;
+            assert!(example(&code, 2).unit_row_store(0).is_none());
+        }
+    }
+
+    #[test]
     fn row_remainder_needs_the_staged_low_byte() {
         // Static TPC 7.0 {$G+}: positive and wrapping steps into a byte row.
         let divisor = b"\xa0\xcd\x04\x30\xe4\x40\x8b\xc8";

@@ -59,7 +59,30 @@ impl Engine {
             "shortint" => format!("Byte({name})"),
             _ => return None,
         };
-        let (numerator, tail) = if first.raw == load.raw && code.get(5)?.raw == clear.raw {
+        let repeated = first.raw == load.raw && code.get(5)?.raw == clear.raw;
+        let (numerator, tail) = if row && (!repeated || code.get(6)?.raw == [0x8b, 0xd0])
+            && code.get(if repeated { 7 } else { 4 })?.raw.first() == Some(&0x8a)
+        {
+            // The row store registers the destination alias. Only reuse
+            // that declaration when the numerator reads the same cell.
+            let field = self.unit_row_field(pos + if repeated { 7 } else { 4 })?;
+            let at = field.access as usize;
+            if !matches!(self.insns[at].raw.as_slice(), [0x36, 0x8a, 0x45 | 0x85, ..])
+                || self.insns.get(at + 1)?.raw != [0x98] { return None; }
+            let (adjust, tail) = if repeated {
+                let [add, dec, again] = self.insns.get(at + 2..at + 5)? else { return None };
+                if add.raw != [3, 0xc2] || dec.raw != [0x48] || again.raw != dec.raw { return None; }
+                (format!("+ {size} - 2"), field.access + 5)
+            } else {
+                let &[5, lo, hi] = self.insns.get(at + 2)?.raw.as_slice() else { return None };
+                let step = i16::from_le_bytes([lo, hi]);
+                if step < 3 { return None; }
+                (format!("+ {step}"), field.access + 3)
+            };
+            let dst = self.unit_row_field(tail + 4)?;
+            if dst.key != field.key || dst.text != field.text { return None; }
+            (format!("ShortInt({}) {adjust}", field.text), tail)
+        } else if repeated {
             // The unsigned byte is loaded first; the signed Word is the
             // memory source of ADD, not a second AX load.
             let (base, at) = if let Some(base) = self.far_base(pos + 6) {

@@ -14,6 +14,9 @@ use crate::value_records::alias_name;
 #[path = "word_mask.rs"]
 mod word_mask;
 
+#[path = "remainder_poll.rs"]
+mod remainder_poll;
+
 #[cfg(test)]
 mod retry_byte_set {
     use super::*;
@@ -161,6 +164,7 @@ impl Engine {
 
     pub fn attempt_range_test(&mut self, pos: i64) -> RowVerdict {
         self.word_mask_test(pos).or_else(|| self.repeat_byte_set(pos))
+            .or_else(|| self.remainder_poll(pos))
             .or_else(|| self.commit_range_test(pos))
             .or_else(|| self.commit_membership(pos))
             .map_or(RowVerdict::Next, RowVerdict::Commit)
