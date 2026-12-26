@@ -53,6 +53,40 @@ fn move_requires_a_resolved_pointer_and_matching_scalar_width() {
 }
 
 #[test]
+fn move_into_masked_grid_fields_preserves_the_field_offset() {
+    // Static TPC 7.0 {$G+}, DIGIWARR TPD174C.P068B, rebased table and locals.
+    let grid = |offset: &[u8], count: u8| {
+        let address: &[u8] = &[
+            0x8a, 0x86, 0x7f, 0xff, 0x24, 31, 0x30, 0xe4,
+            0x8b, 0xf0, 0xd1, 0xe0, 0xd1, 0xe0, 1, 0xf0, 0x8b, 0xd0,
+            0x6b, 0x46, 0xfc, 45, 0x8b, 0x7e, 0xfe, 0xc1, 0xe7, 2,
+            0xc4, 0xbd, 0x40, 2, 3, 0xf8, 3, 0xfa,
+        ];
+        let code = [&COPY[..12], address, offset, &[6, 0x57, 0x6a, count],
+            &COPY[COPY.len() - 5..]].concat();
+        let mut e = sample(&code, 8);
+        e.ctx.frame_locals.insert(2, ("X".into(), "word".into()));
+        e.ctx.program_gaps.insert(0x200, 128);
+        e
+    };
+    for (field, count) in [(0, 2), (2, 1), (3, 2)] {
+        let add = [0x81, 0xc7, field, 0];
+        let mut e = grid(if field == 0 { &[] } else { &add }, count);
+        assert!(matches!(e.attempt_move(0), RowVerdict::Commit(_)));
+        assert_eq!(e.found.flats[&0].1[0], format!(
+            "  Move(String(U.P^)[J], PChar(@PChar(@PChar(Ptrs0240.A[X])[I*45])[(B and 31)*5])[{field}], {count});"));
+    }
+    let mut entered = grid(&[], 2);
+    entered.jumpers.insert(12, vec![100]);
+    let mut signed = grid(&[], 2);
+    signed.ctx.frame_locals.get_mut(&129).unwrap().1 = "shortint".into();
+    for mut bad in [entered, signed, grid(&[0x83, 0xc7, 2], 1), grid(&[0x81, 0xc7, 4, 0], 2)] {
+        assert!(matches!(bad.attempt_move(0), RowVerdict::Next));
+        assert!(bad.ctx.index_views.is_empty() && bad.consumed.is_empty());
+    }
+}
+
+#[test]
 fn move_into_a_scaled_gap_requires_a_complete_element() {
     // Static TPC 7.0 {$G+}, DIGIWARR TPD174C.P068B: byte, word,
     // and 80-byte record destinations, with the DS displacement rebased.

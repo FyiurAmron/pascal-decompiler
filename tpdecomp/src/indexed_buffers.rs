@@ -95,10 +95,38 @@ impl Engine {
         Some((format!("{name}[{index}].Buf^"), Some((name, view))))
     }
 
+    // A masked Byte column is widened before scaling. Taking the address
+    // of a nonzero field adds its offset with a full-width immediate.
+    fn move_grid_field(&self, code: &[MInsn]) -> Option<(Buffer, i64)> {
+        let [load, mask, extend, ..] = code else { return None };
+        let [0x8a, operand @ ..] = load.raw.as_slice() else { return None };
+        let (0, ImulSource::Frame(d)) = s1b_help::index_operand(None, operand)? else { return None };
+        let &[0x24, bits @ 1..=254] = mask.raw.as_slice() else { return None };
+        if d >= 0 || extend.raw != [0x30, 0xe4] { return None }
+        let index = widen_name(&self.ctx, "local", -d, &["byte"])?;
+        let column = format!("({index} and {bits})");
+        let (addr, name, decl) = self.far_grid_address(code.get(3..14)?, &column)?;
+        let (field, at) = match code.get(14)?.raw.as_slice() {
+            &[0x81, 0xc7, n @ 1..=4, 0] => (i64::from(n), 15),
+            &[6] => (0, 14),
+            _ => return None,
+        };
+        let count = push_immediate(code.get(at + 2)?)?;
+        if code[at].raw != [6] || code[at + 1].raw != [0x57] || !(1..=5-field).contains(&count) {
+            return None;
+        }
+        Some((Buffer {
+            text: format!("{addr}[{field}]"), used: at + 3, view: Some((name, decl)),
+        }, count))
+    }
+
     // G+ Move into a complete DS element. TPC scales a Word subscript
     // directly in DI, then adds the folded displacement before PUSH DS:DI.
     fn move_element(&self, code: &[MInsn]) -> Option<(Buffer, i64)> {
         let first = code.first()?;
+        if first.raw.first() == Some(&0x8a) {
+            return self.move_grid_field(code);
+        }
         let (source, stride, at) = if let [0x8b, operand @ ..] = first.raw.as_slice() {
             let (7, source) = s1b_help::index_operand(None, operand)? else { return None };
             if code.get(1)?.raw == [0xd1, 0xe7] {

@@ -1,4 +1,4 @@
-//! G+ byte assignments with a single DI scale and an immediate or DL source.
+//! G+ indexed byte assignments with an immediate or DL source.
 use crate::index_expr::signed_byte_scale;
 use crate::s1b::{Engine, STATEMENT_CAP};
 use crate::s1b_help::{self, ImulSource};
@@ -75,8 +75,66 @@ impl Engine {
         Some(stop)
     }
 
+    // Nested PChar subscripts force TPC to save column*5 in DX before
+    // computing the row in AX and loading the far pointer through DI.
+    pub(super) fn far_grid_address(&self, code: &[crate::s6::MInsn], column: &str)
+        -> Option<(String, String, String)>
+    {
+        let [save, shift, double, add, dx, row, table, scale, les, ax_add, dx_add] = code
+            else { return None };
+        if save.raw != [0x8b, 0xf0]
+            || shift.raw != [0xd1, 0xe0] || double.raw != shift.raw || add.raw != [1, 0xf0]
+            || dx.raw != [0x8b, 0xd0] || scale.raw != [0xc1, 0xe7, 2]
+            || ax_add.raw != [3, 0xf8] || dx_add.raw != [3, 0xfa]
+        {
+            return None;
+        }
+        let (0, ImulSource::Frame(y), stride) = s1b_help::imul_immediate(row)? else { return None };
+        if stride <= 6 || (stride as u64).is_power_of_two() { return None }
+        let [0x8b, operand @ ..] = table.raw.as_slice() else { return None };
+        let (7, ImulSource::Frame(x)) = s1b_help::index_operand(None, operand)? else { return None };
+        let &[0xc4, 0xbd, lo, hi] = les.raw.as_slice() else { return None };
+        let word = |d: i64| {
+            let (name, ty) = self.ctx.frame_locals.get(&-d)?;
+            (d < 0 && ty == "word").then_some(name)
+        };
+        let base = i64::from(u16::from_le_bytes([lo, hi]));
+        let (ptr, name, view) = self.ds_index_view(base, 4, 1, word(x)?, "Pointer", false)?;
+        let addr = format!("PChar(@PChar(@PChar({ptr})[{}*{stride}])[{column}*5])", word(y)?);
+        Some((addr, name, view))
+    }
+
+    fn scaled_far_grid_store(&mut self, pos: i64) -> Option<i64> {
+        let code = self.insns.get(pos as usize..)?;
+        let [0x8b, operand @ ..] = code.first()?.raw.as_slice() else { return None };
+        let (0, ImulSource::Frame(z)) = s1b_help::index_operand(None, operand)? else { return None };
+        let (column, ty) = self.ctx.frame_locals.get(&-z)?;
+        if z >= 0 || ty != "word" { return None }
+        let store = code.get(12)?;
+        let (field, value) = match store.raw.as_slice() {
+            &[0x26, 0xc6, 5, value] => (0, value),
+            &[0x26, 0xc6, 0x45, field @ 1..=4, value] => (field, value),
+            _ => return None,
+        };
+        let stop = self.straight_group(pos, 13)?;
+        if stop != pos + 13 || code[..13].windows(2).any(|p|
+            p[0].end() != p[1].addr || self.label_addrs.contains(&p[1].addr))
+        {
+            return None;
+        }
+        let (addr, name, view) = self.far_grid_address(&code[1..12], column)?;
+        let line = format!("  {addr}[{field}] := #{value};");
+        if line.len() > STATEMENT_CAP { return None }
+        self.ctx.index_views.insert(name, view);
+        self.commit_flat(pos, stop, line);
+        Some(stop)
+    }
+
     pub(super) fn scaled_byte_store(&mut self, pos: i64) -> Option<i64> {
         if !self.ctx.g_plus { return None }
+        if let Some(stop) = self.scaled_far_grid_store(pos) {
+            return Some(stop);
+        }
         if let Some(stop) = self.scaled_immediate_byte(pos) {
             return Some(stop);
         }
@@ -160,6 +218,38 @@ mod tests {
         0xa0, 0x60, 0xc5, 0x98, 0x6b, 0xf8, 9, 0xc6, 0x85, 0xa7, 0xc5, 0,
         0xa0, 0x60, 0xc5, 0x98, 0x6b, 0xf8, 9, 0xc6, 0x85, 0xa8, 0xc5, 0,
     ];
+
+    #[test]
+    fn far_grid_fields_require_matching_address_and_word_indices() {
+        let address: &[u8] = &[
+            0x8b, 0x46, 0xfa, 0x8b, 0xf0, 0xd1, 0xe0, 0xd1, 0xe0, 1, 0xf0, 0x8b, 0xd0,
+            0x6b, 0x46, 0xfc, 45, 0x8b, 0x7e, 0xfe, 0xc1, 0xe7, 2, 0xc4, 0xbd, 0x40, 2,
+            3, 0xf8, 3, 0xfa,
+        ];
+        let make = |store: &[u8]| {
+            let bytes = [address, store, &[0x90]].concat();
+            let mut ctx = SpanCtx { g_plus: true, body_end: bytes.len() as i64, ..Default::default() };
+            ctx.program_gaps.insert(0x200, 128);
+            for (depth, name) in [(2, "X"), (4, "Y"), (6, "Z")] {
+                ctx.frame_locals.insert(depth, (name.into(), "word".into()));
+            }
+            Engine::new(crate::s6::disassemble_rs(&bytes, 0, &Default::default()), ctx, false)
+        };
+        for (store, suffix) in [
+            (&[0x26, 0xc6, 5, 255][..], "0] := #255;"),
+            (&[0x26, 0xc6, 0x45, 4, 0][..], "4] := #0;"),
+        ] {
+            let mut e = make(store);
+            assert_eq!(e.attempt_byte_table_store(0), RowVerdict::Commit(13));
+            assert_eq!(e.found.flats[&0].1,
+                [format!("  PChar(@PChar(@PChar(Ptrs0240.A[X])[Y*45])[Z*5])[{suffix}")]);
+            let mut e = make(store);
+            e.ctx.frame_locals.shift_remove(&4);
+            assert_eq!(e.scaled_byte_store(0), None);
+            assert!(e.ctx.index_views.is_empty());
+        }
+        assert_eq!(make(&[0x26, 0xc6, 0x45, 0, 1]).scaled_byte_store(0), None);
+    }
 
     fn immediate() -> Engine {
         let mut ctx = SpanCtx { g_plus: true, body_end: IMMEDIATE.len() as i64, ..Default::default() };
