@@ -19687,7 +19687,9 @@ impl Engine {
         let indexed = self.insns.get(pos as usize + 6)
             .filter(|i| i.raw.first() == Some(&0x3c))
             .and_then(|_| self.array_first_char(pos as usize));
+        let mut retained_al = false;
         if let Some((text, kind, chain)) = self.retained_case_selector(pos as usize) {
+            retained_al = matches!(kind.as_str(), "byte" | "char" | "shortint");
             require_multiple_arms = true;
             sel_text = Some(text);
             sel_kind = Some(kind);
@@ -19885,11 +19887,13 @@ impl Engine {
             arms_raw.iter()
         {
             // TPC compares a Byte selector with `cmp al`, as a Char.
-            if *form != matches!(sel_kind.as_str(), "char" | "byte") {
+            if *form != matches!(sel_kind.as_str(), "char" | "byte" | "shortint") {
                 return RowVerdict::Next;
             }
             let label = if sel_kind == "char" {
                 s1a::char_literal(*value)
+            } else if sel_kind == "shortint" {
+                (*value as i8).to_string()
             } else if sel_kind == "integer" && *value >= 0x8000 {
                 (*value - 0x10000).to_string()
             } else if sel_kind == "word" && *value < 0 {
@@ -19946,6 +19950,9 @@ impl Engine {
                 }
                 claim.insert(epos.unwrap());
             }
+        }
+        if retained_al && !self.valid_al_dispatch(pos, &arms, &claim) {
+            return RowVerdict::Next;
         }
         if claim.iter().any(|k| self.consumed.contains(k)) {
             return RowVerdict::Next;

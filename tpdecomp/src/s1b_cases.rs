@@ -21,6 +21,9 @@ use crate::s1b::{CaseArm, Engine, RowVerdict, STATEMENT_CAP};
 use crate::s6::MInsn;
 use crate::x86_ids::{X86_INS_JMP};
 
+#[path = "retained_al.rs"]
+mod retained_al;
+
 #[cfg(all(test, not(feature = "python")))]
 mod long_parameter_tests {
     use crate::model::ParamSlotMirror;
@@ -167,6 +170,7 @@ fn finish(labels: Vec<Label>, hits: Vec<i64>, body: i64, miss: i64, count: usize
 fn spell(label: Label, kind: &str) -> String {
     let value = |value: i64| match kind {
         "char" => crate::s1a::char_literal(value),
+        "shortint" => (value as i8).to_string(),
         "integer" if value >= 0x8000 => (value - 0x10000).to_string(),
         _ => value.to_string(),
     };
@@ -188,9 +192,14 @@ impl Engine {
         match load.raw.as_slice() {
             &[0xa0 | 0xa1, lo, hi] if matches!(rows.get(1)?.raw.first(), Some(0x3c | 0x3d | 0x83)) => {
                 let offset = i64::from(u16::from_le_bytes([lo, hi]));
-                let (name, kind, _) = crate::s1b_help::record_field_at(&self.ctx, offset)?;
+                let (name, kind, _) = crate::s1b_help::record_field_at(&self.ctx, offset)
+                    .or_else(|| {
+                        let entry = self.ctx.variables.get(&offset)?;
+                        (load.raw[0] == 0xa0 && matches!(entry.1.as_str(), "byte" | "shortint"))
+                            .then(|| (crate::s1b_help::var_text(&self.ctx, offset, entry), entry.1.clone(), None))
+                    })?;
                 match (load.raw[0], kind.as_str()) {
-                    (0xa0, "byte" | "char") | (0xa1, "word" | "integer") =>
+                    (0xa0, "byte" | "char" | "shortint") | (0xa1, "word" | "integer") =>
                         Some((name, kind, pos as i64 + 1)),
                     _ => None,
                 }
@@ -212,6 +221,7 @@ impl Engine {
                 };
                 Some((format!("{lhs} mod {divisor}"), "integer".into(), pos as i64 + 5))
             }
+            [0xc4, ..] | [0x8b, 0x7e, 4] | [0x26, 0x8a, ..] => self.far_case_selector(pos as i64),
             _ => None,
         }
     }
@@ -252,12 +262,20 @@ impl Engine {
     }
 
     fn commit_case_ranges(&mut self, pos: usize) -> Option<usize> {
-        if !self.ctx.compose {
+        let unit = !self.ctx.compose;
+        if unit && !self.ctx.g_plus {
             return None;
         }
-        let (text, kind, byte) = self.case_selector(pos)?;
-        let signed = kind == "integer";
+        let (mut text, mut kind, byte) = self.case_selector(pos)?;
         let v = &self.insns;
+        if unit {
+            // A signed range over a local Byte retains AL on each miss.
+            if kind != "byte" || !matches!(v[pos].raw.as_slice(), [0x8a, 0x46, 128..=255])
+                || v.get(pos + 2)?.raw.first() != Some(&0x7c) { return None; }
+            text = format!("ShortInt({text})");
+            kind = "shortint".into();
+        }
+        let signed = matches!(kind.as_str(), "integer" | "shortint");
         let index = |addr: i64| self.by_addr.get(&addr).map(|&at| at as usize);
         let span_end = v.last()?.end();
         let mut arms: Vec<CaseArm> = Vec::new();
@@ -271,7 +289,7 @@ impl Engine {
             let test = arm_test(v, cur, byte, signed)?;
             for label in &test.labels {
                 let (low, high) = match *label { Label::Value(x) => (x, x), Label::Range(a, b) => (a, b) };
-                if high - low > 4096 || !(low..=high).all(|value| seen.insert(value)) {
+                if unit && high > 127 || high - low > 4096 || !(low..=high).all(|value| seen.insert(value)) {
                     return None;
                 }
             }
@@ -320,6 +338,12 @@ impl Engine {
             return None;
         }
         let end = end?;
+        if unit && (arms.len() < 2 || claim.iter().any(|&at| self.ctx.unlifted_sites.contains(&v[at].addr))
+            || claim.iter().any(|&at| self.jumpers.get(&v[at].addr).is_some_and(|sources| {
+                at != pos && sources.iter().any(|&addr| index(addr).is_none_or(|i| !claim.contains(&i)))
+            }))) {
+            return None;
+        }
         if !ranged || end > self.ctx.body_end || index(end).is_none() && end != span_end {
             return None;
         }
@@ -352,6 +376,24 @@ impl Engine {
 #[cfg(all(test, not(feature = "python")))]
 mod native_tests {
     use super::*;
+
+    #[test]
+    fn signed_byte_ranges_leave_arm_bodies_available() {
+        let bytes = [0x8a, 0x46, 0xfe,
+            0x3c, 0, 0x7c, 7, 0x3c, 2, 0x7f, 3, 0x90, 0xeb, 9,
+            0x3c, 3, 0x7c, 5, 0x3c, 10, 0x7f, 1, 0x90, 0x90];
+        let mut ctx = crate::s1b::SpanCtx {
+            g_plus: true, body_end: bytes.len() as i64, ..Default::default()
+        };
+        ctx.frame_locals.insert(2, ("I".into(), "byte".into()));
+        let mut e = Engine::new(crate::s6::disassemble_rs(&bytes, 0, &Default::default()), ctx, false);
+        e.jumpers.entry(14).or_default().push(11);
+        assert_eq!(e.commit_case_ranges(0), None);
+        e.jumpers.get_mut(&14).unwrap().pop();
+        assert_eq!(e.commit_case_ranges(0), Some(1));
+        assert_eq!(e.found.cases[&0].2, "  case ShortInt(I) of");
+        assert!(!e.consumed.contains(&5) && !e.consumed.contains(&11));
+    }
 
     #[test]
     fn integer_arms_with_ranges_and_lists() {
