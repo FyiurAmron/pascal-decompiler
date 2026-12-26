@@ -1819,6 +1819,38 @@ impl Engine {
         Some(pos + 2)
     }
 
+    // A deep local can also use CMP r/m16, imm8 before a forward
+    // call guard. Keep every comparison separate: the call can change W.
+    fn deep_word_call_guard(&mut self, pos: i64) -> Option<i64> {
+        let [cmp, skip] = self.insns.get(pos as usize..pos as usize + 2)? else {
+            return None;
+        };
+        let &[0x83, 0xbe, lo, hi, value] = cmp.raw.as_slice() else { return None };
+        let depth = -i64::from(i16::from_le_bytes([lo, hi]));
+        if depth <= 128 || value >= 128 || cmp.reloc || skip.reloc
+            || !matches!(skip.raw.as_slice(), [0x75, 1..=127])
+        {
+            return None;
+        }
+        let (name, kind) = self.ctx.frame_locals.get(&depth)?;
+        let target = skip.branch_target?;
+        let join = if target == self.ctx.body_end {
+            self.insns.len()
+        } else {
+            *self.by_addr.get(&target)? as usize
+        };
+        let (call, args) = self.insns.get(pos as usize + 2..join)?.split_last()?;
+        if kind != "word" || call.raw.first() != Some(&0x9a) || call.far_call.is_none()
+            || args.iter().any(|i| i.branch_target.is_some() || i.far_call.is_some())
+        {
+            return None;
+        }
+        let cond = format!("{name} = {value}");
+        let got = ("mem".into(), depth, i64::from(value), true, 1,
+                   "jne".into(), target, skip.end() - cmp.addr);
+        self.commit_cond(Some(got), pos, Some(&cond))
+    }
+
     /// Twin of `attempt_local_if`: frame-local compare-skip.
     pub fn attempt_local_if(&mut self, pos: i64) -> RowVerdict {
         if let Some(stop) = self.deep_word_goto(pos) {
@@ -1830,7 +1862,8 @@ impl Engine {
         .ok()
         .flatten();
         let Some(got) = got else {
-            return self.array_char_if(pos).map_or(RowVerdict::Next, RowVerdict::Commit);
+            return self.deep_word_call_guard(pos).or_else(|| self.array_char_if(pos))
+                .map_or(RowVerdict::Next, RowVerdict::Commit);
         };
         let depth = got.1;
         let entry = match self.ctx.frame_locals.get(&depth) {
