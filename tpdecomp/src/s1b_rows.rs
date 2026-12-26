@@ -14126,6 +14126,45 @@ impl Engine {
         Some((push as i64 + 1, vec![local.clone(), format!("{mult} * {field}")]))
     }
 
+    /// TPC pushes Word(G) directly from the low half of G. Require the
+    /// same global as a var LongInt in this call (tests/native_low_word_arg.rs).
+    fn low_word_alias(
+        &self, slots: &[&crate::model::ParamSlotMirror], args: &[(&str, i64, i64)],
+    ) -> Option<(i64, i64, String)> {
+        if slots.len() != args.len() {
+            return None;
+        }
+        for (slot, &(kind, pushes, value)) in slots.iter().zip(args) {
+            if (kind, pushes) != ("word", 1) || slot.is_var || slot.size != 2
+                || slot.typename != "Word"
+            {
+                continue;
+            }
+            let [0xff, 0x36, lo, hi] = self.insns[value as usize].raw.as_slice() else {
+                continue;
+            };
+            let addr = i64::from(u16::from_le_bytes([*lo, *hi]));
+            let Some(entry) = self.ctx.variables.get(&addr) else { continue };
+            if entry.1 != "longint" {
+                continue;
+            }
+            for (dest, &(shape, count, reference)) in slots.iter().zip(args) {
+                if (shape, count) != ("far", 2) || !dest.is_var || dest.size != 4
+                    || dest.typename != "LongInt"
+                {
+                    continue;
+                }
+                let i = reference as usize;
+                if self.insns[i].raw == [0xbf, *lo, *hi]
+                    && self.insns[i + 1].raw == [0x1e] && self.insns[i + 2].raw == [0x57]
+                {
+                    return Some((value, reference, s1b_help::var_text(&self.ctx, addr, entry)));
+                }
+            }
+        }
+        None
+    }
+
     /// Twin of `attempt_param_call`: recovered-signature call.
     pub fn attempt_param_call(&mut self, pos: i64) -> RowVerdict {
         if (self.ctx.params.is_empty() && self.ctx.cross_slots.is_empty())
@@ -14213,10 +14252,21 @@ impl Engine {
         } else {
             args
         };
+        let alias = self.low_word_alias(&declarable, &args);
         let mut record_arg = false;
         for (slot, (kind, pushes, start)) in
             declarable.iter().skip(items.len()).zip(args.iter())
         {
+            if let Some((value, reference, name)) = &alias {
+                if start == value {
+                    items.push(format!("Word({name})"));
+                    continue;
+                }
+                if start == reference {
+                    items.push(name.clone());
+                    continue;
+                }
+            }
             if *kind == "ptable" {
                 let Some(((space, id, adjust, factor, base), field, _)) =
                     crate::m1::ptr_table_push_arm(&self.insns, *start)
@@ -14295,7 +14345,7 @@ impl Engine {
                 Some(&mut provisional),
                 Some(&self.ctx.param_temps),
             );
-            if record_arg && text.is_none() && provisional.len() > before
+            if (record_arg || alias.is_some()) && text.is_none() && provisional.len() > before
                 && slot.is_var && slot.typename == "Word"
             {
                 if let Some(crate::s1b::VsinkVote::Var(addr, need)) = provisional.last() {
