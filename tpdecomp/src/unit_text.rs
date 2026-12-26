@@ -731,9 +731,30 @@ pub(crate) fn emit_locals(lines: &mut Vec<String>, locals: &[(String, String, i6
     }
 }
 
+/// Drop the block around single statements. Lines of a `$D+` body are placed.
+fn elide_blocks(statements: Vec<String>) -> Vec<String> {
+    let same_line = match crate::config::active().elide_begin_end {
+        crate::config::Elide::None => return statements,
+        crate::config::Elide::NextLine => false,
+        crate::config::Elide::SameLine => true,
+    };
+    let code = crate::reindent::blank_lines(&statements);
+    let mut asm = false;
+    let tape = statements.into_iter().zip(&code).map(|(text, code)| {
+        let word = code.trim();
+        let opens = word == "asm";
+        // Inside a block, only a complete one-line statement can lose it.
+        let stmt = !asm && !opens && !word.is_empty() && !(text.contains('{') && word.is_empty())
+            && !word.ends_with(':');
+        if opens { asm = true } else if asm && word == "end;" { asm = false }
+        crate::s4::MirrorLine { text, stmt, ..Default::default() }
+    }).collect();
+    crate::s4::elide_begin_end(tape, same_line).into_iter().map(|line| line.text).collect()
+}
+
 fn assemble_scopes(
     mut lines: Vec<String>,
-    procedures: Vec<ProcedureText>,
+    mut procedures: Vec<ProcedureText>,
     init: Option<i64>,
     special: &BTreeMap<i64, String>,
     near_forwards: &HashSet<i64>,
@@ -741,6 +762,11 @@ fn assemble_scopes(
     near: &HashSet<i64>,
     owners: &HashMap<i64, i64>,
 ) -> String {
+    if procedures.iter().all(|procedure| procedure.recorded_line.is_none()) {
+        for procedure in &mut procedures {
+            procedure.statements = elide_blocks(std::mem::take(&mut procedure.statements));
+        }
+    }
     let mut children = crate::nested::unit::scope_forwards(&mut lines, &procedures, near_forwards, owners);
     let mut checking = true;
     for (index, procedure) in procedures.iter().enumerate() {

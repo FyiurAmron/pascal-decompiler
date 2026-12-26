@@ -304,7 +304,7 @@ fn a_unit_text_that_is_only_opened_and_closed_is_declared() {
     // `Assign(T, N); Reset(T); if IOResult <> 0 then Exit; Close(T)` in unit CU.
     let bundle = large("7.0d", "A8");
     let unit = &bundle.sources["TPD002A.PAS"];
-    for line in ["G00A2: Text; { ds:00A2h }", "Assign(G00A2, A0);", "Reset(G00A2);", "Exit;", "Close(G00A2);"] {
+    for line in ["G00A2: Text; { ds:00A2h }", "Assign(G00A2, A0);", "Reset(G00A2);", "if IOResult <> 0 then Exit;", "Close(G00A2);"] {
         assert!(unit.lines().any(|text| text.trim() == line), "{line}\n{unit}");
     }
 }
@@ -330,7 +330,7 @@ fn unit_function_compares_two_integer_parameters() {
     let bundle = large("7.0d", "A8");
     let unit = &bundle.sources["TPD002A.PAS"];
     for line in ["function P00DD(A0: Integer; A1: Integer): Word;", "if A0 > A1 then begin", "P00DD := A0;",
-        "end else begin", "P00DD := A1;"] {
+        "end else P00DD := A1;"] {
         assert!(unit.lines().any(|text| text.trim() == line), "{line}\n{unit}");
     }
 }

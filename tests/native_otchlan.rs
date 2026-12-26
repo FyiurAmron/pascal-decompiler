@@ -804,8 +804,7 @@ fn one_sided_boolean_result_on_both_native_routes() {
             concat!("G46D0[L1281].F0006 := ",
                 "K0002[G586A] + K0030[G586C] + ",
                 "L1024 + K005E[G5870] + ';';"),
-            "if G46D0[L1281].F0006 = 'le345;' then begin",
-            "G46D0[L1281].F0006 := 'ld345;';",
+            "if G46D0[L1281].F0006 = 'le345;' then G46D0[L1281].F0006 := 'ld345;';",
         ] {
             assert!(unit.contains(line), "{line}");
         }
@@ -890,7 +889,7 @@ fn one_sided_boolean_result_on_both_native_routes() {
             assert!(main_source().contains(line), "{line}");
         }
         for line in ["  if L524 = A0 then begin", "  if (G46D0[L264].F0006 = A0) and ", "  until L512 = A0;",
-            "  if G3048[L514]^.F0000 = A1 then begin", "  if A0 = L772 then begin", "  until G2E3A = L516;",
+            "  if G3048[L514]^.F0000 = A1 then P3234(", "  if A0 = L772 then begin", "  until G2E3A = L516;",
             "  if (L272 = ';') and (L282 = L794) then begin", "  P6912 := L256;"] {
             assert!(host().contains(line), "{line}");
         }
@@ -940,7 +939,7 @@ fn one_sided_boolean_result_on_both_native_routes() {
     fn case_dispatches_render() {
         let unit = &plan().sources["TPD17C6.PAS"];
         assert!(unit.contains("case Trunc(10 * G46D0[L513].F0000 / (20 * G46D0[L513].F0002)) of"));
-        assert!(unit.contains("10: begin"));
+        assert!(unit.contains("10: WriteLn("));
         for line in ["case G0302 of", "else WriteLn('kicha');", "'t': B37B0 := 1;"] {
             assert!(main_source().contains(line), "{line}");
         }
@@ -986,7 +985,7 @@ fn one_sided_boolean_result_on_both_native_routes() {
 
     #[test]
     fn lone_inc_spells_inc_call() {
-        assert!(plan().sources["TPD13ED.PAS"].contains("  for L257 := 1 to 30 do begin\n    G3732[L257] := 0;\n  end;"));
+        assert!(plan().sources["TPD13ED.PAS"].contains("  for L257 := 1 to 30 do G3732[L257] := 0;\n"));
         assert!(host().contains("for G31E4 := 1 to 100 do"));
     }
 
@@ -1004,9 +1003,9 @@ fn one_sided_boolean_result_on_both_native_routes() {
     fn boolean_call_condition_game_sites() {
         let text = &plan().sources["TPD17C6.PAS"];
         assert!(!text.contains("Partial reconstruction"));
-        assert!(text.contains("if TPD13ED.P3645('a', G457B[L514 - 200]) then begin"));
+        assert!(text.contains("if TPD13ED.P3645('a', G457B[L514 - 200]) then G587C := L514;"));
         assert!(text.contains(concat!("if (G37AD[L770 + 1000] <> 0) and ",
-            "(not TPD13ED.P3645('w', L768)) then begin")));
+            "(not TPD13ED.P3645('w', L768)) then ")));
     }
 
     #[test]
@@ -1015,7 +1014,7 @@ fn one_sided_boolean_result_on_both_native_routes() {
         assert!(unit.contains("    G37AD[L1 + 1000] := 0;\n"));
         assert!(unit.contains("    G37AD[L1 + 1000] := 1;\n"));
         assert_eq!(unit.matches(concat!("    if (G37AD[L770 + 1000] <> 0) and ",
-            "(not TPD13ED.P3645('w', L768)) then begin\n")).count(), 3);
+            "(not TPD13ED.P3645('w', L768)) then ")).count(), 3);
         assert!(unit.contains("  if (G46D0[L513].F0006 = A1) and (G37AD[L513 + 1000] <> 0) then begin\n"));
         assert!(host().contains(concat!("  if (G46D0[L1546].F0006 = A3) and ",
             "(G37AD[L1546 + 1000] <> 0) and (TPD13ED.P3645('s', L1536)) then begin\n")));
@@ -1039,7 +1038,7 @@ fn one_sided_boolean_result_on_both_native_routes() {
         let unit = &plan().sources["TPD17C6.PAS"];
         assert!(unit.contains("  for Integer(L514) := L516 to L518 do begin\n"));
         assert!(!unit.contains("L1640: Word;"));
-        assert_eq!(unit.matches("      G587C := L514;\n").count(), 2);
+        assert_eq!(unit.matches("G587C := L514;\n").count(), 2);
         assert!(unit.contains("  goto L290B;\n"));
     }
 
@@ -1090,13 +1089,13 @@ fn one_sided_boolean_result_on_both_native_routes() {
 
     #[test]
     fn unit_0d57_callres_streq_threads_result() {
-        assert_eq!(host().matches("if (L92 = ';') and (L84 = P6912(A2)) then begin").count(), 2);
+        assert_eq!(host().matches("if (L92 = ';') and (L84 = P6912(A2)) then ").count(), 2);
         assert_eq!(host().matches("call TPDR1BAE + 0B5Bh").count(), 0);
     }
 
     #[test]
     fn unit_0d57_charelem_streq_threads_char() {
-        assert!(host().contains("if A1[L516] = A0 then begin"));
+        assert!(host().contains("if A1[L516] = A0 then L518 := L518 + 1;"));
         assert!(host().contains("for L516 := 1 to Length(A1) do begin"));
         assert_eq!(host().matches("call TPDR1BAE + 0B5Bh").count(), 0);
     }
@@ -1278,10 +1277,10 @@ fn one_sided_boolean_result_on_both_native_routes() {
     #[test]
     fn ifield_byte_field_spells_byte() {
         let unit = &plan().sources["TPD13ED.PAS"];
-        for line in ["    if G31EA[L259].F0001 > 100 then begin\n",
+        for line in ["    if G31EA[L259].F0001 > 100 then G31EA[L259].F0001 := 100;\n",
             "(G31EA[L259].F0001 < 100) and (L261 = 1) then begin\n",
             "    if G31EA[L516].F0001 < 75 then begin\n",
-            "    G31EA[L257].F0001 := 1;\n", "    G31EA[L1].F0021 := 0;\n"] {
+            "    G31EA[L257].F0001 := 1;\n", "G31EA[L1].F0021 := 0;\n"] {
             assert!(unit.contains(line), "{line}");
         }
     }
@@ -1298,8 +1297,8 @@ fn one_sided_boolean_result_on_both_native_routes() {
         let user = &plan().sources["TPD13ED.PAS"];
         assert!(host().contains("G31EA: array[1..39] of T31EA; { ds:31EAh }"));
         assert!(host().contains("G3732: array[0..60] of Integer absolute F3732;"));
-        assert!(user.contains("      WriteLn(L514, G3732[L257]);"));
-        assert!(user.contains("      ReadLn(L514, G3732[L257]);"));
+        assert!(user.contains(" do WriteLn(L514, G3732[L257]);"));
+        assert!(user.contains(" do ReadLn(L514, G3732[L257]);"));
         for helper in ["09EC", "0840", "0800", "0990", "04F4"] {
             assert_eq!(user.matches(&format!("call TPDR1BAE + {helper}h")).count(), 0, "{helper}");
         }
@@ -1850,13 +1849,11 @@ fn otchlan_patched_crt_declares_signature_params() {
 }
 
 #[test]
-fn otchlan_host_aliases_the_system_randseed_cells() {
+fn otchlan_host_uses_system_randseed() {
     let host = &source_plan().sources["TPD0D57.PAS"];
-    assert!(host.contains("  G00C4: array[0..1] of Integer absolute System.RandSeed;"));
-    let (public, private) = host.split_once("\nimplementation\n").unwrap();
-    assert!(!public.contains("System.RandSeed"));
-    assert!(private.contains("  G00C4: array[0..1] of Integer absolute System.RandSeed;"));
-    assert!(!host.contains("  G00C4: Integer;"));
+    assert!(source_plan().sources.values().all(|source| !source.contains("G00C4")));
+    let (public, _) = host.split_once("\nimplementation\n").unwrap();
+    assert!(!public.contains("RandSeed"));
     assert!(!public.contains("  F00C8:"));
     assert!(host.contains("  B00D8: Byte; { ds:00D8h }"));
     if std::env::var_os("TPDECOMP_PER_OWNER_LINK").as_deref() == Some("1".as_ref()) {
@@ -1923,12 +1920,12 @@ fn copy_length_index_compare_breaks() {
 fn random_call_arg_and_seed_rows() {
     let text = &source_plan().sources["TPD0D57.PAS"];
     for needle in [
-        "  Delay(Random(9));", "LongInt(G00C4) := Random(5235);",
-        "LongInt(G00C4) := Random(52539);", "  P66A7 := Random(A0);",
+        "  Delay(Random(9));", "  RandSeed := Random(5235);",
+        "  RandSeed := Random(52539);", "  P66A7 := Random(A0);",
     ] {
         assert!(text.contains(needle), "{needle}");
     }
-    assert_eq!(text.matches("LongInt(G00C4) := Random(").count(), 2);
+    assert_eq!(text.matches("RandSeed := Random(").count(), 2);
 }
 
 #[test]
@@ -1983,8 +1980,7 @@ fn scalar_unit_functions_leave_their_result_reload_to_tpc() {
 #[test]
 fn randseed_constant_pair_is_one_longint_store() {
     let text = &source_plan().sources["TPD0D57.PAS"];
-    assert_eq!(text.matches("LongInt(G00C4) := 52539;").count(), 2);
-    assert!(!text.contains("G00C4[1] := 0;"));
+    assert_eq!(text.matches("  RandSeed := 52539;").count(), 2);
 }
 
 #[test]

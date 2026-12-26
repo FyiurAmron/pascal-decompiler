@@ -502,6 +502,31 @@ pub fn system_aliases(
     (names, vec![line])
 }
 
+/// Use System.RandSeed itself where every access takes the whole LongInt.
+pub fn name_random_seed(sources: &mut IndexMap<String, String>) {
+    static VIEW: LazyLock<Regex> = LazyLock::new(|| Regex::new(
+        r"(?m)^  (G[0-9A-F]{4}): array\[0\.\.1\] of Integer absolute System\.RandSeed;\n",
+    ).unwrap());
+    let names: HashSet<String> = sources.values()
+        .flat_map(|source| VIEW.captures_iter(source).map(|found| found[1].to_owned())).collect();
+    for name in names {
+        let whole = format!("LongInt({name})");
+        let view = format!("  {name}: array[0..1] of Integer absolute System.RandSeed;\n");
+        // A word of the seed, an assembler operand or a qualified use in any
+        // source keeps the view that they all share.
+        if sources.values().any(|source| {
+            source.matches(&name).count() != source.matches(&whole).count() + source.matches(&view).count()
+        }) {
+            continue;
+        }
+        for source in sources.values_mut() {
+            if source.contains(&name) {
+                *source = source.replace(&view, "").replace(&whole, "RandSeed");
+            }
+        }
+    }
+}
+
 pub(crate) fn system_seed_offset(items: &[DataItem], range: Option<Range<i64>>) -> Option<i64> {
     let seed = range?.start + 0x3c;
     let word = |address| items.iter().rev().find(|item| item.1 == address)

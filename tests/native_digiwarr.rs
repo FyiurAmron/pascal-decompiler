@@ -60,7 +60,7 @@ fn linked_loops_keep_branch_targets_across_new_pascal_statements() {
         ("TPD0176.PAS", "L16", 14, ' ', 2),
         ("TPD0C6B.PAS", "L10", 8, 'd', 1),
     ] {
-        let body = format!("while Length({local}) < {limit} do begin\n{local} := {local} + '{pad}';\nend;");
+        let body = format!("while Length({local}) < {limit} do {local} := {local} + '{pad}';");
         let text = files[unit].lines().map(str::trim).collect::<Vec<_>>().join("\n");
         assert_eq!(text.matches(&body).count(), count, "{unit}: {body}");
     }

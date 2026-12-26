@@ -296,6 +296,7 @@ pub fn elide_begin_end(mut items: Vec<MirrorLine>, same_line: bool) -> Vec<Mirro
             if !open.stmt || !(standalone || fused.is_some())
                 || !(body.stmt || body.call_to.is_some()) || body.main_branch_target
                 || body.text.trim_start_matches(crate::span::py_space).starts_with("if ")
+                || body.text.trim_matches(crate::span::py_space) == "end;"
                 || !close.stmt || close.text.trim_matches(crate::span::py_space) != "end;"
                 || !close.refs.is_empty() || close.defs.iter().any(|target| *target >= 0)
             {
