@@ -66,12 +66,12 @@ impl Layout {
 
     pub(crate) fn declare(&mut self, text: &mut ProcedureText, sub_sp: i64) {
         self.declare_views(text, sub_sp);
-        // A provisional packed view may still need its original pad.
-        if self.views.get(&text.start).is_some_and(|(_, aliases)| !aliases.is_empty()) {
-            return;
-        }
+        let aliases = self.views.get(&text.start).map_or(&[][..], |(_, views)| views.as_slice());
         if let Some(strings) = self.strings.remove(&text.start) {
-            strings.declare(&mut text.locals, sub_sp, &text.statements);
+            strings.declare(&mut text.locals, sub_sp, &text.statements, aliases);
+        }
+        if !aliases.is_empty() {
+            return;
         }
         if let Some(fixed) = self.fixed.remove(&text.start) {
             fixed.declare(&mut text.locals, sub_sp, &text.statements);

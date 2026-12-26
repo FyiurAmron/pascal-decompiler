@@ -1,4 +1,4 @@
-//! Direct bounded string assignments through a nested procedure's link.
+//! Bounded string assignments and comparisons through a nested procedure's link.
 
 use crate::s1b::{Engine, STATEMENT_CAP};
 use crate::s1b_help;
@@ -102,11 +102,19 @@ impl Engine {
             (end, self.outer_row(arm, stride)?.text, stride)
         } else {
             let (index, stride, at) = if let [0x8a, 0x46 | 0x86, disp @ ..] = first.raw.as_slice() {
-                if code.get(1)?.raw != [0x30, 0xe4] { return None; }
-                let name = self.scalar_local_text(crate::frame_layout::displacement(disp)?, &["byte"])?;
-                let dec = code.get(2)?.raw == [0x48];
-                let mul = 2 + usize::from(dec);
-                let index = if dec { format!("{name} - 1") } else { name };
+                let offset = crate::frame_layout::displacement(disp)?;
+                let mut index = match code.get(1)?.raw.as_slice() {
+                    [0x30, 0xe4] => self.scalar_local_text(offset, &["byte"])?,
+                    [0x98] => self.scalar_local_text(offset, &["shortint"]).or_else(|| {
+                        self.scalar_local_text(offset, &["byte"]).map(|name| format!("ShortInt({name})"))
+                    })?,
+                    _ => return None,
+                };
+                let mul = match code.get(2)?.raw.as_slice() {
+                    [0x40] => { index.push_str(" + 1"); 3 }
+                    [0x48] => { index.push_str(" - 1"); 3 }
+                    _ => 2,
+                };
                 (index, row_stride(code.get(mul)?)?, mul + 1)
             } else {
                 let (0, s1b_help::ImulSource::Frame(offset), stride @ 2..=256) =
@@ -127,6 +135,25 @@ impl Engine {
             (end, format!("{name}[{index}]"), stride)
         };
         Some(Endpoint { next: pos + end as i64, text, capacity: stride - 1, outer: true, literal: None })
+    }
+
+    pub(super) fn outer_row_relation(&self, pos: i64) -> Option<(String, String, i64, i64, &'static str)> {
+        if !self.ctx.g_plus || self.ctx.outer_frames.is_empty() || !self.has_link() {
+            return None;
+        }
+        let lhs = self.declared_row(pos)?;
+        let rhs = self.declared_row(lhs.next)?;
+        let rows = self.insns.get(pos as usize..rhs.next as usize + 2)?;
+        if rows[..rows.len() - 2].iter().any(|i| i.reloc)
+            || rows.windows(2).any(|p| p[0].end() != p[1].addr || self.label_addrs.contains(&p[1].addr)
+                || self.jumpers.contains_key(&p[1].addr))
+        {
+            return None;
+        }
+        let (target, len, op) = crate::s1a::str_relation_tail(
+            &self.insns, pos, rhs.next, &self.helper_names, true,
+        )?;
+        Some((lhs.text, rhs.text, target, len, op))
     }
 
     fn string_endpoint(&self, pos: i64, write: bool) -> Option<Endpoint> {
@@ -232,6 +259,49 @@ mod tests {
         e.ctx.string_caps.insert(0x1234, 8);
         assert_eq!(e.outer_string_assignment(0), Some(8));
         assert_eq!(e.found.flats[&0].1, ["  S := L258;"]);
+    }
+
+    #[test]
+    fn ordered_rows_require_the_declared_ancestor_and_system_call() {
+        let mut e = example(b"\x6b\x46\xfc\x1b\x8b\x7e\x04\x36\x8b\x7d\x04\x03\xf8\x81\xc7\xe5\xfd\x16\x57\
+            \x6b\x46\xfe\x1b\x8b\x7e\x04\x36\x8b\x7d\x04\x03\xf8\x81\xc7\xe5\xfd\x16\x57\
+            \x9a\x01\x00\x03\x00\x73\x01\x90");
+        e.helper_names.insert(1, "str_eq".into());
+        e.ctx.frame_locals.insert(2, ("L2".into(), "word".into()));
+        e.ctx.frame_locals.insert(4, ("L4".into(), "word".into()));
+        e.ctx.outer_frames.insert(1, crate::nested::frame_of(&[
+            ("L200".into(), "array[1..4] of string[26]".into(), 108),
+        ]));
+        e.ctx.nested_owners.insert(0, 1);
+        assert!(e.outer_row_relation(0).is_none());
+        e.ctx.nested_owners.insert(1, 2);
+        e.ctx.system_seg = Some(4);
+        assert!(matches!(e.attempt_str_pair(0), crate::s1b::RowVerdict::Next));
+        e.ctx.system_seg = Some(3);
+        assert!(matches!(e.attempt_str_pair(0), crate::s1b::RowVerdict::Commit(16)));
+        assert_eq!(e.found.conds[&0].1, "  if L200[L4] < L200[L2] then");
+    }
+
+    #[test]
+    fn signed_local_moves_a_string_to_the_next_grandparent_row() {
+        let body = b"\x8a\x46\xff\x98\x6b\xc0\x09\x8b\x7e\x04\x36\x8b\x7d\x04\
+            \x03\xf8\x81\xc7\xd3\xff\x16\x57\
+            \x8a\x46\xff\x98\x40\x6b\xc0\x09\x8b\x7e\x04\x36\x8b\x7d\x04\
+            \x03\xf8\x81\xc7\xd3\xff\x16\x57\x6a\x08";
+        let mut e = example(body);
+        e.ctx.nested_owners.extend([(0, 1), (1, 2)]);
+        e.ctx.outer_frames.insert(1, crate::nested::frame_of(&[
+            ("L24".into(), "array[1..4] of string[8]".into(), 36),
+        ]));
+        e.ctx.frame_locals.insert(1, ("L1".into(), "word".into()));
+        assert_eq!(e.outer_string_assignment(0), None);
+        e.ctx.frame_locals.insert(1, ("L1".into(), "byte".into()));
+        let target = e.insns[9].addr;
+        e.label_addrs.insert(target);
+        assert_eq!(e.outer_string_assignment(0), None);
+        e.label_addrs.remove(&target);
+        assert_eq!(e.outer_string_assignment(0), Some(21));
+        assert_eq!(e.found.flats[&0].1, ["  L24[ShortInt(L1) + 1] := L24[ShortInt(L1)];"]);
     }
 
     #[test]

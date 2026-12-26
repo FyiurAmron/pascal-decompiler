@@ -16718,19 +16718,14 @@ impl Engine {
         })
         .ok()
         .flatten();
-        let Some((left_arm, right_arm, target, byte_length, text)) = got
+        let Some((left, right, target, byte_length, text)) = got
+            .and_then(|(lhs, rhs, target, len, op)| {
+                Some((self.operand_side_text(&lhs)?, self.operand_side_text(&rhs)?, target, len, op))
+            })
+            .or_else(|| self.outer_row_relation(pos))
         else {
             return RowVerdict::Next;
         };
-        let left = self.operand_side_text(&left_arm);
-        if left.is_none() {
-            return RowVerdict::Next;
-        }
-        let right = self.operand_side_text(&right_arm);
-        if right.is_none() {
-            return RowVerdict::Next;
-        }
-        let (left, right) = (left.unwrap(), right.unwrap());
         let stop = self.take_rtl(pos, byte_length);
         let Some(stop) = stop else {
             return RowVerdict::Next;

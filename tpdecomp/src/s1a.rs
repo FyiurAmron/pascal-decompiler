@@ -7312,6 +7312,13 @@ pub(crate) fn str_pair_relation(
     let mut pos = index + operand_arm_used(&left);
     let right = crate::m1::str_operand_arm(v, pos)?;
     pos += operand_arm_used(&right);
+    let (target, length, text) = str_relation_tail(v, index, pos, helper_names, ordered)?;
+    Some((left, right, target, length, text))
+}
+
+pub(crate) fn str_relation_tail(
+    v: &[MInsn], index: i64, pos: i64, helper_names: &HashMap<i64, String>, ordered: bool,
+) -> Option<(i64, i64, &'static str)> {
     if pos + 2 > v.len() as i64 {
         return None;
     }
@@ -7340,7 +7347,7 @@ pub(crate) fn str_pair_relation(
         .iter()
         .map(|m| m.raw.len() as i64)
         .sum();
-    Some((left, right, jump.branch_target.unwrap(), length, text))
+    Some((jump.branch_target.unwrap(), length, text))
 }
 
 /// The consumed length (`arm[2]`) of an operand arm hit.
