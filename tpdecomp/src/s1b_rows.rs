@@ -9786,6 +9786,21 @@ impl Engine {
     /// Twin of `attempt_byte_const`: byte constant stores.
     pub fn attempt_byte_const(&mut self, pos: i64) -> RowVerdict {
         let first = crate::span::at(&self.insns, pos);
+        // A Byte value occupies one stack word, but assignment only
+        // writes its low byte. Leave negative displacements to locals.
+        if let &[0xc6, 0x46, disp @ 1..=127, value] = first.raw.as_slice() {
+            if first.reloc {
+                return RowVerdict::Next;
+            }
+            let Some((name, slot)) = s1b_help::value_param(&self.ctx, i64::from(disp)) else {
+                return RowVerdict::Next;
+            };
+            if slot.size != 2 || slot.typename != "Byte" {
+                return RowVerdict::Next;
+            }
+            self.commit_flat(pos, pos + 1, format!("  {name} := {value};"));
+            return RowVerdict::Commit(pos + 1);
+        }
         let bhit = std::panic::catch_unwind(|| {
             s1a::byte_const_assign(first)
         })
