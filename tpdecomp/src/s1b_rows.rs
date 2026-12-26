@@ -2277,6 +2277,48 @@ impl Engine {
         (line.len() <= crate::s1b::STATEMENT_CAP).then_some(line)
     }
 
+    /// TPC keeps ES:DI across the assignment and the signed upper clamp.
+    /// A Word addend needs an Integer cast to avoid LongInt arithmetic.
+    /// See tests/native_tripled_sum_clamp.rs for the compiler bytes.
+    fn tripled_sum_clamp(&self, pos: i64) -> Option<Vec<String>> {
+        let code = self.insns.get(pos as usize..)?.get(..12)?;
+        let raw = |n: usize| code[n].raw.as_slice();
+        let &[0x8b, 0x46, x @ 1..=127] = raw(0) else { return None };
+        let &[0x03, 0x46, y @ 1..=127] = raw(4) else { return None };
+        let &[0xc4, 0x7e, dst @ 1..=127] = raw(5) else { return None };
+        let &[0x3b, 0x46, bound @ 1..=127] = raw(8) else { return None };
+        if raw(1) != [0x8b, 0xf0] || raw(2) != [0xd1, 0xe0] || raw(3) != [0x01, 0xf0]
+            || raw(6) != [0x26, 0x89, 0x05] || raw(7) != [0x26, 0x8b, 0x05]
+            || raw(9) != [0x7e, 6] || raw(10) != [0x8b, 0x46, bound] || raw(11) != raw(6)
+            || code[9].branch_target != Some(code[11].end())
+            || code.iter().any(|i| i.reloc)
+            || code[1..].iter().any(|i| self.jumpers.contains_key(&i.addr))
+            || self.take(pos, 32)? != pos + 12
+        {
+            return None;
+        }
+        let value = |offset: u8, allow_word: bool| {
+            let (name, slot) = s1b_help::value_param(&self.ctx, i64::from(offset))?;
+            match (slot.size, slot.typename.as_str()) {
+                (2, "Integer") => Some(name),
+                (2, "Word") if allow_word => Some(format!("Integer({name})")),
+                _ => None,
+            }
+        };
+        let x = value(x, false)?;
+        let y = value(y, true)?;
+        let bound = value(bound, false)?;
+        let index = self.ctx.slots.iter().position(|s| {
+            s.offset == i64::from(dst) && s.is_var && s.size == 4
+                && s.typename == "Integer" && !s.is_link && !s.is_result
+        })?;
+        let dest = s1b_help::param_slot_name(index as i64);
+        Some(vec![
+            format!("  {dest} := {x} * 3 + {y};"),
+            format!("  if {dest} > {bound} then {dest} := {bound};"),
+        ])
+    }
+
     /// Twin of `attempt_far_param_store`.
     pub fn attempt_far_store(&mut self, pos: i64) -> RowVerdict {
         if let Some(statement) = self.far_word_global(pos) {
@@ -5745,6 +5787,14 @@ impl Engine {
 
     /// Twin of `attempt_arith_if`.
     pub fn attempt_arith_if(&mut self, pos: i64) -> RowVerdict {
+        if let Some(lines) = self.tripled_sum_clamp(pos) {
+            let stop = pos + 12;
+            let first = self.insns[pos as usize].addr;
+            let end = self.insns[stop as usize - 1].end();
+            self.consumed.extend(pos..stop);
+            self.found.flats.insert(first, (end, lines));
+            return RowVerdict::Commit(stop);
+        }
         if let Some((text, target, length, mnemonic)) = self.double_compare(pos) {
             let header = ("double".into(), 0, 0, false, 2, mnemonic, target, length);
             return match self.commit_cond(Some(header), pos, Some(&text)) {
