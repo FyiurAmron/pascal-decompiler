@@ -3,6 +3,9 @@
 use super::{field, Base, Engine, STATEMENT_CAP};
 use crate::{s1a, s1b_help};
 
+#[path = "captured_triple_copy.rs"]
+mod captured_triple_copy;
+
 fn captured(base: &Base) -> bool {
     base.hops > 0 && base.is_var && base.typename == "Byte"
 }
@@ -118,9 +121,15 @@ impl Engine {
     pub(super) fn captured_byte_update(&mut self, pos: i64) -> Option<i64> {
         if self.ctx.nested_owners.is_empty() { return None }
         let first = self.insns.get(pos as usize)?;
+        let start = first.addr;
         let (stop, lines) = match first.raw.as_slice() {
             [0x8b, 0x7e, 4] => {
                 let base = self.far_base(pos)?;
+                if self.ctx.g_plus && self.insns.get(base.end as usize)?.raw == [0x26, 0x8a, 5] {
+                    if let Some(stop) = self.captured_triple_copy(pos) {
+                        return Some(stop);
+                    }
+                }
                 let access = self.insns.get(base.end as usize)?;
                 if !captured(&base) { return None }
                 if access.raw.starts_with(&[0x26, 0x8a]) {
@@ -154,11 +163,11 @@ impl Engine {
         };
         self.far_span(pos, stop)?;
         let end = self.insns[stop as usize - 1].end();
-        if lines.iter().any(|line| line.len() > STATEMENT_CAP) || self.take(pos, end - first.addr)? != stop {
+        if lines.iter().any(|line| line.len() > STATEMENT_CAP) || self.take(pos, end - start)? != stop {
             return None;
         }
         self.consumed.extend(pos..stop);
-        self.found.flats.insert(first.addr, (end, lines));
+        self.found.flats.insert(start, (end, lines));
         Some(stop)
     }
 }
