@@ -121,8 +121,13 @@ impl Scan<'_> {
             (left, right)
         } else {
             let second = self.cell(0x3a)?;
-            if first.1 != "shortint" || second.1 != "shortint" || !self.link {
+            if first.1 != second.1 || !self.link {
                 return None;
+            }
+            match first.1.as_str() {
+                "shortint" => {}
+                "byte" if matches!(self.engine.insns.get(self.at)?.raw.as_slice(), [0x74 | 0x75, _]) => {}
+                _ => return None,
             }
             (first.0, second.0)
         };
@@ -213,6 +218,34 @@ mod tests {
     }
 
     #[test]
+    fn byte_remap_keeps_the_second_test_inside_else() {
+        let mut e = engine(b"\x80\xbe\xfd\xfe\x08\x75\x07\xc6\x86\xfd\xfe\x0a\xeb\x0c\
+            \x80\xbe\xfd\xfe\x0a\x75\x05\xc6\x86\xfd\xfe\x08");
+        e.ctx.frame_locals.insert(259, ("N".into(), "byte".into()));
+        assert_eq!(e.attempt_local_if(0), crate::s1b::RowVerdict::Commit(2));
+        assert_eq!(e.found.elses[&0], (14, 26, 12));
+        assert_eq!(e.found.conds[&0].1, "  if N = 8 then");
+        assert!(!e.consumed.contains(&4));
+    }
+
+    #[test]
+    fn captured_byte_comparison_and_update_use_the_same_owner() {
+        let mut e = engine(b"\x8a\x86\xfd\xfe\x8b\x7e\x04\x36\x3a\x85\xef\xe6\x74\x0c\
+            \x8a\x86\xfd\xfe\x8b\x7e\x04\x36\x88\x85\xef\xe6");
+        e.ctx.spans.push(0);
+        e.ctx.slots.push(ParamSlotMirror {
+            offset: 4, size: 2, is_var: false, typename: "Word".into(),
+            capacity: None, is_link: true, is_result: false,
+        });
+        e.ctx.frame_locals.insert(259, ("Current".into(), "byte".into()));
+        e.ctx.outer_frames.entry(0).or_default().insert(6417, ("Saved".into(), "byte".into()));
+        assert_eq!(e.frame_relation_guard(0), Some(4));
+        assert_eq!(e.found.conds[&0].1, "  if Current <> Saved then");
+        assert_eq!(e.linked_byte_copy(4), Some(7));
+        assert_eq!(e.found.flats[&14].1, ["  Saved := Current;"]);
+    }
+
+    #[test]
     fn outer_shortint_requires_visible_owner() {
         let mut e = engine(&[0x8b, 0x7e, 4, 0x36, 0x8a, 0x45, 0xff, 0x3a, 0x46, 0xfe, 0x7f, 3, 0xfe, 0x46, 0xff]);
         e.ctx.spans.push(0);
@@ -228,6 +261,36 @@ mod tests {
 }
 
 impl Engine {
+    // Two adjacent equality tests with distinct byte replacements. The
+    // unconditional skip prevents the second test seeing the first store.
+    pub(super) fn byte_remap_arms(&self, pos: i64, depth: i64, target: i64) -> Option<()> {
+        let code = self.insns.get(pos as usize..pos as usize + 7)?;
+        let (a, _, width) = crate::s1a::frame_byte_const(&code[2])?;
+        let (b, _, other) = crate::s1a::frame_byte_const(&code[6])?;
+        let second = crate::s1a::local_cmp_cond(&self.insns, pos + 4)?;
+        (a == depth && b == depth && width == other && (width == 4) == (depth <= 128)
+            && second.1 == depth && second.4 == 0 && second.5 == "jne"
+            && code[4].addr == target && code[4].raw.len() == width as usize
+            && code[3].raw.first() == Some(&0xeb) && code[3].branch_target? == second.6
+            && second.6 == code[6].end()).then_some(())
+    }
+
+    pub(super) fn linked_byte_copy(&mut self, pos: i64) -> Option<i64> {
+        if !self.ctx.g_plus || !self.has_link() { return None; }
+        let mut scan = Scan { engine: self, at: pos as usize, link: false };
+        let (src, kind) = scan.cell(0x8a)?;
+        let from_parent = scan.link;
+        if !matches!(kind.as_str(), "byte" | "shortint") { return None; }
+        let (dst, target_kind) = scan.cell(0x88)?;
+        if !scan.link || kind != target_kind || scan.at != pos as usize + 3
+            || from_parent == self.insns[scan.at - 1].raw.starts_with(&[0x36])
+        {
+            return None;
+        }
+        let stop = self.straight_group(pos, 3)?;
+        self.commit_line(pos, stop, format!("  {dst} := {src};"))
+    }
+
     pub(super) fn frame_relation_guard(&mut self, pos: i64) -> Option<i64> {
         if !self.ctx.g_plus || !matches!(self.insns.get(pos as usize)?.raw.first(), Some(0x8a | 0x8b)) {
             return None;

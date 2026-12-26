@@ -1353,6 +1353,9 @@ impl Engine {
 
     /// Twin of `attempt_byte_copy`.
     pub fn attempt_byte_copy(&mut self, pos: i64) -> RowVerdict {
+        if let Some(stop) = self.linked_byte_copy(pos) {
+            return RowVerdict::Commit(stop);
+        }
         if let Some(line) = self.low_byte_to_local(pos) {
             self.commit_flat(pos, pos + 2, line);
             return RowVerdict::Commit(pos + 2);
@@ -2737,6 +2740,13 @@ impl Engine {
         let mut single = HashMap::with_capacity(1);
         single.insert(depth, entry);
         let cond = s1a::if_cond_text(owned.clone(), &single, "");
+        if self.ctx.g_plus && byte_test && owned.5 == "jne" && (depth <= 128) == (owned.7 == 6)
+            && self.byte_remap_arms(pos, depth, owned.6).is_some()
+        {
+            if let Some(stop) = cond.as_deref().and_then(|text| self.commit_cond_else(pos, &owned, text)) {
+                return RowVerdict::Commit(stop);
+            }
+        }
         if byte_test && owned.2 == 0 && owned.5 == "je" && (depth <= 128) == (owned.7 == 6)
             && self.flag_threshold_else(pos).is_some()
         {
