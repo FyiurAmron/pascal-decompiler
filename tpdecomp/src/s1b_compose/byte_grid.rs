@@ -139,6 +139,9 @@ impl Engine {
     }
 
     pub(crate) fn byte_grid_store(&mut self, pos: i64) -> Option<i64> {
+        if let Some(stop) = self.signed_row_store(pos) {
+            return Some(stop);
+        }
         if self.ctx.frame_buffers.is_empty() && self.ctx.outer_buffers.is_empty() {
             return None;
         }

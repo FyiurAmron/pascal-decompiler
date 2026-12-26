@@ -64,6 +64,21 @@ fn complete_linked_calls_share_an_absolute_view() {
 }
 
 #[test]
+fn owner_zero_extends_a_row_byte_for_a_word_child() {
+    let template = example(false);
+    let mut bytes: Vec<_> = template.insns[..7].iter().flat_map(|i| i.raw.clone()).collect();
+    bytes.extend([0x26, 0x8a, 5, 0x30, 0xe4, 0x50, 0x55, 0xe8, 0xd6, 0xff]);
+    let mut ctx = template.ctx;
+    ctx.body_end = ctx.body_start + bytes.len() as i64;
+    let mut e = Engine::new(disassemble_rs(&bytes, ctx.body_start, &Default::default()), ctx, false);
+    assert_eq!(e.attempt_near_call(0), RowVerdict::Next);
+    assert!(e.ctx.index_views.is_empty());
+    e.ctx.params.get_mut(&0xce).unwrap()[0].typename = "Word".into();
+    assert_eq!(e.attempt_near_call(0), RowVerdict::Commit(12));
+    assert_eq!(e.found.flats[&0xde].1, ["  P00CE(RowsA0[A0, 0]);"]);
+}
+
+#[test]
 fn sibling_results_keep_the_store_width() {
     for (tail, text) in [
         (&b"\x8b\x7e\x04\x57\xe8\xac\xff\x88\x46\xff"[..], "  N := Ord(P0040(RowsA0[A0, 0]));"),

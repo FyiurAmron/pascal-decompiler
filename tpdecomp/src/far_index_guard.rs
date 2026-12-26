@@ -28,15 +28,7 @@ impl Engine {
             if !base.is_var || base.typename != "Byte" { return None }
             let leaf = self.far_leaf_at(&base, base.end)?;
             if leaf.width != 1 || leaf.index != Some(0) { return None }
-            // TPC folds the first subscript's lower bound into the
-            // displacement. In particular S[A,2] at low=1 gives DI-1.
-            let (low, name) = match leaf.disp {
-                -3..=-1 => (1, format!("PrevRows{}", base.name)),
-                0..=2 => (0, format!("Rows{}", base.name)),
-                _ => return None,
-            };
-            let field = format!("{name}[{}, {}]", base.name, leaf.disp + low * 3);
-            let decl = format!("array[{low}..255, 0..2] of Byte absolute {}", base.name);
+            let (field, name, decl) = self.triple_view(&base.name, leaf.disp)?;
             let mut guard = match leaf.reg {
                 1 => self.far_matrix_test(pos, leaf.end, field)?,
                 0 => self.far_lookup_test(pos, leaf.end, &field)?,
@@ -195,6 +187,26 @@ mod tests {
         ctx.variables.insert(0x451, ("Y".into(), "byte".into()));
         ctx.program_gaps.insert(80, 1024);
         Engine::new(disassemble_rs(bytes, 0, &Default::default()), ctx, false)
+    }
+
+    #[test]
+    fn signed_row_assignment_and_previous_row_membership() {
+        let mut bytes = LOOKUP[..16].to_vec();
+        bytes.extend([0x26, 0x8a, 0x45, 1, 0x98, 0x89, 0x46, 0xfc]);
+        let mut e = scan(&bytes);
+        e.ctx.frame_locals.insert(4, ("N".into(), "word".into()));
+        e.label_addrs.insert(20);
+        assert_eq!(e.signed_row_store(0), None);
+        assert!(e.ctx.index_views.is_empty());
+        e.label_addrs.remove(&20);
+        assert_eq!(e.signed_row_store(0), Some(10));
+        assert_eq!(e.found.flats[&0].1, ["  N := ShortInt(RowsA0[A0, 1]);"]);
+
+        let mut bytes = LOOKUP[..20].to_vec();
+        bytes.extend([0x3c, 5, 0x74, 4, 0x3c, 9, 0x75, 4, 0xc6, 0x46, 0xff, 1]);
+        let mut e = scan(&bytes);
+        assert_eq!(e.attempt_range_test(0), RowVerdict::Commit(12));
+        assert_eq!(e.ctx.index_views["PrevRowsA0"], "array[1..255, 0..2] of Byte absolute A0");
     }
 
     fn real_scan(store: bool) -> Engine {

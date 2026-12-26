@@ -72,18 +72,52 @@ impl Engine {
             return None;
         }
         let leaf = self.far_leaf_at(&base, base.end)?;
-        if leaf.index != Some(0) || leaf.width != 1 || leaf.reg != 0 || !(0..=2).contains(&leaf.disp) {
+        if leaf.index != Some(0) || leaf.width != 1 || leaf.reg != 0 {
             return None;
         }
-        let name = format!("Rows{}", base.name);
-        let ty = format!("array[0..255, 0..2] of Byte absolute {}", base.name);
-        if self.ctx.index_views.get(&name).is_some_and(|prior| prior != &ty) {
-            return None;
-        }
+        let (text, name, ty) = self.triple_view(&base.name, leaf.disp)?;
         Some(Indexed {
-            text: format!("{name}[{}, {}]", base.name, leaf.disp), load: leaf.end as usize - 1,
+            text, load: leaf.end as usize - 1,
             view: Some((name, ty)), key: None,
         })
+    }
+
+    pub(crate) fn triple_view(&self, anchor: &str, disp: i64) -> Option<(String, String, String)> {
+        // The lower bound of the first subscript is folded into DI's displacement.
+        let (low, prefix) = match disp {
+            -3..=-1 => (1, "PrevRows"),
+            0..=2 => (0, "Rows"),
+            _ => return None,
+        };
+        let name = format!("{prefix}{anchor}");
+        let ty = format!("array[{low}..255, 0..2] of Byte absolute {anchor}");
+        let text = format!("{name}[{anchor}, {}]", disp + low * 3);
+        self.available_index_view(&name, &ty).then_some((text, name, ty))
+    }
+
+    pub(crate) fn widened_row_field(&self, pos: i64) -> Option<(String, i64, (String, String))> {
+        let member = self.triple_member(pos)?;
+        Some((member.text, member.load as i64 + 1, member.view?))
+    }
+
+    pub(crate) fn signed_row_store(&mut self, pos: i64) -> Option<i64> {
+        let code = self.insns.get(pos as usize..)?;
+        if code.len() < 10 || !code[0].raw.starts_with(&[0xc4, 0x7e]) || code[8].raw != [0x98] {
+            return None;
+        }
+        let (field, at, (name, view)) = self.widened_row_field(pos)?;
+        if at != pos + 8 { return None }
+        let depth = -self.frame_disp(at + 1, 0x89, 0)?;
+        let local = self.scalar_local_text(depth, &["word", "integer"])?;
+        let stop = at + 2;
+        self.far_span(pos, stop)?;
+        let line = format!("  {local} := ShortInt({field});");
+        if line.len() > crate::s1b::STATEMENT_CAP || self.straight_group(pos, 10)? != stop {
+            return None;
+        }
+        self.ctx.index_views.insert(name, view);
+        self.commit_flat(pos, stop, line);
+        Some(stop)
     }
 
     fn grid_member(&self, pos: i64) -> Option<Indexed> {

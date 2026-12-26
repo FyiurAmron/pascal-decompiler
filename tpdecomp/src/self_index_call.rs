@@ -82,10 +82,10 @@ impl Engine {
     }
 
     fn row_callee(&self, call: &MInsn, owner: i64, inner: bool, arity: usize) -> Option<String> {
-        self.row_target(call, owner, inner, arity, false)
+        self.row_target(call, owner, inner, arity, None)
     }
 
-    fn row_target(&self, call: &MInsn, owner: i64, inner: bool, arity: usize, flag: bool) -> Option<String> {
+    fn row_target(&self, call: &MInsn, owner: i64, inner: bool, arity: usize, last: Option<&str>) -> Option<String> {
         let target = call.branch_target?;
         let slots = self.ctx.params.get(&target)?;
         let (link, args) = slots.split_last()?;
@@ -97,8 +97,10 @@ impl Engine {
             || !link.is_link || link.offset != 4 || link.size != 2 || link.is_result || link.is_var
             || args.len() != arity || args.iter().rev().enumerate().any(|(i, s)| {
                 s.offset != 6 + 2 * i as i64 || s.size != 2 || s.is_var || s.is_result || s.is_link
-                    || if flag && i == 0 { s.typename != "Boolean" }
-                        else { !matches!(s.typename.as_str(), "Byte" | "ShortInt") }
+                    || match (i, last) {
+                        (0, Some(kind)) => s.typename != kind,
+                        _ => !matches!(s.typename.as_str(), "Byte" | "ShortInt"),
+                    }
             })
         {
             return None;
@@ -111,6 +113,23 @@ impl Engine {
         let outer = rest.first()?.raw == PARENT;
         if !outer && !rest[0].raw.starts_with(&[0xc4, 0x7e]) {
             return None;
+        }
+        if !outer && rest.get(8)?.raw == [0x30, 0xe4] {
+            let (field, at, (name, view)) = self.widened_row_field(pos)?;
+            let [clear, push, link, call, ..] = self.insns.get(at as usize..)? else { return None };
+            if clear.raw != [0x30, 0xe4] || push.raw != [0x50] || link.raw != [0x55] {
+                return None;
+            }
+            let procedure = self.row_target(call, self.own_start()?, false, 1, Some("Word"))?;
+            let stop = at + 4;
+            self.far_span(pos, stop)?;
+            let line = format!("  {procedure}({field});");
+            if line.len() > STATEMENT_CAP || self.take(pos, call.end() - rest[0].addr)? != stop {
+                return None;
+            }
+            self.ctx.index_views.insert(name, view);
+            self.commit_flat(pos, stop, line);
+            return Some(stop);
         }
         let count = if !outer {
             if rest.get(9)?.raw.first() == Some(&0x6a) { 12 } else { 11 }
@@ -183,7 +202,7 @@ impl Engine {
             format!("  {procedure}({}, Ord({function}({})));", arg(column), arg(second))
         } else if count == 12 {
             if code[10].raw != [0x55] { return None; }
-            let procedure = self.row_target(&code[11], owner, false, 2, true)?;
+            let procedure = self.row_target(&code[11], owner, false, 2, Some("Boolean"))?;
             let slots = self.ctx.params.get(&code[11].branch_target?)?;
             let flag = crate::s1b_help::immediate_argument(crate::s1b_help::push_immediate(&code[9])?, &slots[1])?;
             format!("  {procedure}({}, {flag});", arg(column))
