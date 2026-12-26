@@ -3340,9 +3340,55 @@ impl Engine {
         Some(stop)
     }
 
+    /// TPC loads the frame Word first for both `until I = A` and
+    /// `if I = A then Exit`. Only the latter skips a jump to the epilogue.
+    fn local_word_param_eq(&mut self, pos: i64) -> Option<i64> {
+        let seq = self.insns.get(pos as usize..)?;
+        let [load, cmp, jne, ..] = seq else { return None };
+        let &[0x8b, 0x86, lo, hi] = load.raw.as_slice() else { return None };
+        let &[0x3b, 0x46, disp @ 1..=127] = cmp.raw.as_slice() else { return None };
+        let depth = -i64::from(i16::from_le_bytes([lo, hi]));
+        let (local, kind) = self.ctx.frame_locals.get(&depth)?;
+        let (param, slot) = s1b_help::value_param(&self.ctx, i64::from(disp))?;
+        if depth <= 128 || kind != "word" || slot.size != 2 || slot.typename != "Word"
+            || !matches!(jne.raw.as_slice(), [0x75, _]) || load.reloc
+            || [cmp, jne].iter().any(|i| i.reloc || self.jumpers.contains_key(&i.addr))
+        {
+            return None;
+        }
+        let target = jne.branch_target?;
+        let start = load.addr;
+        let stop = if target < start {
+            let end = jne.end();
+            let line = format!("  until {local} = {param};");
+            if line.len() > crate::s1b::STATEMENT_CAP || !self.loop_ok(target, pos, end)
+                || self.jumpers.contains_key(&start) || self.take(pos, end - start)? != pos + 3
+            {
+                return None;
+            }
+            self.found.repeats.insert(start, (target, end, line));
+            pos + 3
+        } else {
+            let jump = seq.get(3)?;
+            let exit = jump.branch_target?;
+            let line = format!("  if {local} = {param} then Exit;");
+            if !matches!(jump.raw.as_slice(), [0xeb, _]) || jump.reloc
+                || self.jumpers.contains_key(&jump.addr) || target != jump.end()
+                || exit != self.ctx.body_end || exit <= target
+                || line.len() > crate::s1b::STATEMENT_CAP || self.take(pos, target - start)? != pos + 4
+            {
+                return None;
+            }
+            self.found.gotos.insert(start, (exit, line, target));
+            pos + 4
+        };
+        self.consumed.extend(pos..stop);
+        Some(stop)
+    }
+
     /// Twin of `attempt_local_repeat`.
     pub fn attempt_local_repeat(&mut self, pos: i64) -> RowVerdict {
-        if let Some(stop) = self.repeat_word_pair(pos) {
+        if let Some(stop) = self.repeat_word_pair(pos).or_else(|| self.local_word_param_eq(pos)) {
             return RowVerdict::Commit(stop);
         }
         let first = crate::span::at(&self.insns, pos);
@@ -19644,6 +19690,43 @@ impl Engine {
             (body_start, tail_start, end, header, Some(idepth), signed, ldepth),
         );
         RowVerdict::Commit(head_stop)
+    }
+}
+
+#[cfg(all(test, not(feature = "python")))]
+mod local_word_param_eq_tests {
+    use super::*;
+    use crate::model::ParamSlotMirror;
+    use crate::s1b::SpanCtx;
+
+    #[test]
+    fn repeat_and_exit_compare_same_value_parameter() {
+        // TPC 7.01, far P(A: Word); var S: string; I: Word;
+        // repeat I := I + 1 until I = A; if I = A then Exit; Inc(I)
+        let code = [
+            0x8b, 0x86, 0xfe, 0xfe, 0x40, 0x89, 0x86, 0xfe, 0xfe,
+            0x8b, 0x86, 0xfe, 0xfe, 0x3b, 0x46, 6, 0x75, 0xee,
+            0x8b, 0x86, 0xfe, 0xfe, 0x3b, 0x46, 6, 0x75, 2, 0xeb, 4,
+            0xff, 0x86, 0xfe, 0xfe,
+        ];
+        let mut ctx = SpanCtx::default();
+        ctx.body_end = code.len() as i64;
+        ctx.frame_locals.insert(258, ("I".into(), "word".into()));
+        ctx.slots.push(ParamSlotMirror {
+            offset: 6, size: 2, typename: "Word".into(), capacity: None,
+            is_var: false, is_link: false, is_result: false,
+        });
+        let mut engine = Engine::new(crate::s6::disassemble_rs(&code, 0, &Default::default()), ctx, false);
+        engine.ctx.slots[0].is_var = true;
+        assert_eq!(engine.local_word_param_eq(3), None);
+        engine.ctx.slots[0].is_var = false;
+        engine.ctx.body_end += 1;
+        assert_eq!(engine.local_word_param_eq(6), None);
+        engine.ctx.body_end -= 1;
+        assert_eq!(engine.local_word_param_eq(3), Some(6));
+        assert_eq!(engine.found.repeats[&9], (0, 18, "  until I = A0;".into()));
+        assert_eq!(engine.local_word_param_eq(6), Some(10));
+        assert_eq!(engine.found.gotos[&18], (33, "  if I = A0 then Exit;".into(), 29));
     }
 }
 
