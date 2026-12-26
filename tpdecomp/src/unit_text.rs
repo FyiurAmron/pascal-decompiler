@@ -4,6 +4,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use indexmap::IndexMap;
 
+#[path = "forwarded_slots.rs"]
+mod forwarded_slots;
+
 pub struct UnitPreamble<'a> {
     pub unit_name: &'a str,
     pub source: Option<(&'a str, &'a str)>,
@@ -266,6 +269,11 @@ pub(crate) fn render_linked_procedures_with_relay(
     // Unit children precede their owners. Convert owners first so the same
     // declared frame metadata used by program procedures is available here.
     let owners_first = !context.compose && !context.nested_owners.is_empty();
+    let forwarded = if owners_first && origin == SpanOrigin::LinkedUnit && bodies.gplus {
+        forwarded_slots::collect(&bodies.procedures, &context, &plan.entries, options.assembly)
+    } else {
+        Default::default()
+    };
     let mut arrays = crate::nested::unit_arrays::Layout::observe(&bodies.procedures, &context);
     let mut ordered = bodies.procedures;
     if owners_first {
@@ -423,6 +431,9 @@ pub(crate) fn render_linked_procedures_with_relay(
             text.result = Some("Integer".into());
         }
         if owners_first {
+            if let Some(changes) = forwarded.get(&start) {
+                forwarded_slots::apply(changes, &text.locals, &mut context);
+            }
             for (&child, &owner) in &context.nested_owners {
                 if owner == start {
                     context.outer_frames.insert(child, crate::nested::frame_of(&text.locals));

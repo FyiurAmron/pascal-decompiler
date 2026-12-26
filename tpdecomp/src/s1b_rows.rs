@@ -54,7 +54,7 @@ mod self_index_call;
 #[path = "linked_buffers.rs"]
 mod linked_buffers;
 #[path = "forward_pair.rs"]
-mod forward_pair;
+pub(crate) mod forward_pair;
 #[path = "linked_string_tail.rs"]
 mod linked_string_tail;
 #[path = "matrix_call.rs"]

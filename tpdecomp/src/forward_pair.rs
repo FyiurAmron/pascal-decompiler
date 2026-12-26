@@ -4,7 +4,7 @@ use crate::s1b::{Engine, STATEMENT_CAP};
 use crate::s1b_help as help;
 use crate::span::{i_le, u_le, MInsn};
 
-fn frame_push(ins: &MInsn, outer: bool) -> Option<i64> {
+pub(crate) fn frame_push(ins: &MInsn, outer: bool) -> Option<i64> {
     let raw = ins.raw.as_slice();
     let raw = if outer { raw.strip_prefix(&[0x36])? } else { raw };
     match (outer, raw) {
