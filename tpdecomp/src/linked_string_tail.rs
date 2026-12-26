@@ -33,19 +33,22 @@ fn length_tail(code: &[MInsn], depth: i64, name: &str) -> Option<String> {
 impl Engine {
     // When DI supplies both the argument loads and the link, only exact
     // SS loads and scalar pushes may intervene before PUSH DI.
-    fn string_tail_link(&self, pos: usize, actuals: &mut Vec<Actual>) -> Option<(i64, i64)> {
+    pub(crate) fn string_tail_link(
+        &self, pos: usize, values: &mut Vec<(String, String)>, allow_pointer: bool,
+    ) -> Option<(i64, i64)> {
         if let Some(call) = self.scalar_link_target(pos) {
             return Some(call);
         }
         let code = self.insns.get(pos..)?;
         let hops = matrix_call::link(code)?;
-        if !self.has_link() || code.get(hops)?.raw == [0x57] {
+        let legacy = self.ctx.nested_owners.is_empty();
+        if !self.has_link() || legacy && hops != 1 {
             return None;
         }
         let mut at = hops;
         while code.get(at)?.raw != [0x57] {
             let (width, disp) = if let Some(d) = matrix_call::ss(&code[at], 0x8a, 0x45) {
-                if code.get(at + 1)?.raw != [0x50] {
+                if legacy || code.get(at + 1)?.raw != [0x50] {
                     return None;
                 }
                 at += 2;
@@ -53,9 +56,20 @@ impl Engine {
             } else {
                 let d = forward_pair::frame_push(&code[at], true)?;
                 at += 1;
+                if allow_pointer && d < 0 && self.ancestor_local(hops, d).is_none() {
+                    let low = forward_pair::frame_push(code.get(at)?, true)?;
+                    let (name, kind) = self.ancestor_local(hops, low)?;
+                    if low + 2 != d || kind != "pointer" {
+                        return None;
+                    }
+                    values.push((name, kind));
+                    at += 1;
+                    continue;
+                }
                 (2, d)
             };
             let (name, kind) = if disp > 0 {
+                if legacy { return None }
                 self.ancestor_scalar(hops, disp, width)?
             } else {
                 self.ancestor_local(hops, disp)?
@@ -65,13 +79,17 @@ impl Engine {
             {
                 return None;
             }
-            actuals.push(Actual::Scalar(name, kind));
+            values.push((name, kind));
         }
         let call = code.get(at + 1)?;
         let target = call.branch_target?;
-        let owner = crate::nested::parameters::owners(&self.ctx, self.own_start()?).nth(hops - 1)?;
-        (matches!(call.raw.as_slice(), [0xe8, _, _]) && self.ctx.nested_owners.get(&target) == Some(&owner))
-            .then_some((target, call.end()))
+        if !legacy {
+            let owner = crate::nested::parameters::owners(&self.ctx, self.own_start()?).nth(hops - 1)?;
+            if self.ctx.nested_owners.get(&target) != Some(&owner) {
+                return None;
+            }
+        }
+        matches!(call.raw.as_slice(), [0xe8, _, _]).then_some((target, call.end()))
     }
 
     pub(super) fn linked_string_tail(&mut self, pos: i64) -> Option<i64> {
@@ -80,10 +98,18 @@ impl Engine {
         }
         let code = self.insns.get(usize::try_from(pos).ok()?..)?;
         let mut actuals = Vec::new();
-        while let Some(value) = push_immediate(code.get(actuals.len())?) {
-            actuals.push(Actual::Literal(value));
+        let mut at = 0;
+        loop {
+            if let Some(value) = push_immediate(code.get(at)?) {
+                actuals.push(Actual::Literal(value));
+                at += 1;
+            } else if let Some((text, next)) = self.pushed_coordinate(pos as usize + at) {
+                actuals.push(Actual::Scalar(text, "word".into()));
+                at = next - pos as usize;
+            } else {
+                break;
+            }
         }
-        let mut at = actuals.len();
         let string_pos = pos + at as i64;
         let (source, id, 3) = crate::s1a::string_ptr_arm(code, at as i64)? else { return None };
         let local = match source {
@@ -111,7 +137,9 @@ impl Engine {
             actuals.push(Actual::Literal(value));
             at += 1;
         }
-        let (target, end) = self.string_tail_link(pos as usize + at, &mut actuals)?;
+        let mut values = Vec::new();
+        let (target, end) = self.string_tail_link(pos as usize + at, &mut values, false)?;
+        actuals.extend(values.into_iter().map(|(name, kind)| Actual::Scalar(name, kind)));
         if actuals.len() == before_tail {
             return None;
         }
@@ -283,6 +311,21 @@ mod tests {
         e.ctx.params[&0][2].is_link = true;
         assert_eq!(e.linked_string_tail(0), Some(6));
         assert_eq!(e.found.flats[&32].1, ["  P0000('Test', -1);"]);
+    }
+
+    #[test]
+    fn computed_word_before_string_and_byte_tail() {
+        let args = [0x8a, 0x46, 6, 0x30, 0xe4, 0x40, 0x50, 0xbf, 16, 0, 0x0e, 0x57,
+            0x6a, 4, 0x8b, 0x7e, 4];
+        for kind in ["Byte", "Word"] {
+            let mut e = example(&args, &[kind, "string", "Byte"]);
+            let slot = ParamSlotMirror { offset: 6, is_link: false, typename: "Byte".into(), ..e.ctx.slots[0].clone() };
+            e.ctx.slots.insert(0, slot);
+            assert_eq!(e.linked_string_tail(0).is_some(), kind == "Word");
+            if kind == "Word" {
+                assert_eq!(e.found.flats[&32].1, ["  P0000(A0 + 1, 'Test', 4);"]);
+            }
+        }
     }
 
     #[test]

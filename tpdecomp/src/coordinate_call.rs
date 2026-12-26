@@ -4,7 +4,7 @@ use crate::s1b_help::{self as help, ImulSource};
 use crate::s1a;
 
 impl Engine {
-    pub(in crate::s1b_rows) fn pushed_coordinate(&self, pos: usize) -> Option<(String, usize)> {
+    pub(crate) fn pushed_coordinate(&self, pos: usize) -> Option<(String, usize)> {
         let code = self.insns.get(pos..)?;
         let load = code.first()?;
         if let Some(("local", depth, 1)) = s1a::index_counter_load(load) {
@@ -32,6 +32,11 @@ impl Engine {
                 return None;
             }
             (format!("{name} * {factor}"), 1)
+        } else if let Some(("param", offset, 1)) = s1a::index_counter_load(load) {
+            let (name, slot) = help::value_param(&self.ctx, offset)?;
+            if slot.size != 2 || slot.typename != "Byte" || (offset <= 127) != (load.raw.len() == 3)
+                || code.get(1)?.raw != [0x30, 0xe4] { return None; }
+            (name, 2)
         } else {
             let ("local", depth, width) = s1a::index_counter_load(load)? else { return None };
             let (name, kind) = self.ctx.frame_locals.get(&depth)?;
@@ -145,6 +150,18 @@ mod tests {
             insns[0].reloc = true;
             assert!(help::shift_immediate(&insns[0]).is_none());
         }
+    }
+
+    #[test]
+    fn widened_byte_parameter_before_literal() {
+        let mut e = example(&[0x8a, 0x46, 6, 0x30, 0xe4, 0x40], true);
+        let slot = ParamSlotMirror { offset: 6, is_link: false, typename: "Byte".into(), ..e.ctx.slots[0].clone() };
+        e.ctx.slots.insert(0, slot);
+        e.ctx.slots[0].is_var = true;
+        assert_eq!(e.linked_literal_call(0), None);
+        e.ctx.slots[0].is_var = false;
+        assert_eq!(e.linked_literal_call(0), Some(e.insns.len() as i64));
+        assert_eq!(e.found.flats[&256].1, ["  P0000(1, A0 + 1, 'text');"]);
     }
 
     #[test]
