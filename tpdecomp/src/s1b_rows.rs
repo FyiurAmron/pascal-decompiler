@@ -2348,6 +2348,9 @@ impl Engine {
 
     /// Twin of `attempt_param_cond`.
     pub fn attempt_param_cond(&mut self, pos: i64) -> RowVerdict {
+        if let Some(stop) = self.word_pair_equality(pos) {
+            return RowVerdict::Commit(stop);
+        }
         if self.ctx.slots.is_empty() || pos + 1 >= self.insns.len() as i64 {
             return RowVerdict::Next;
         }
@@ -2422,6 +2425,26 @@ impl Engine {
                 None => RowVerdict::Next,
             },
         }
+    }
+
+    /// MOV AX,[BP+a]; CMP AX,[BP+b]; JNE past a then arm.
+    fn word_pair_equality(&mut self, pos: i64) -> Option<i64> {
+        let [load, cmp, skip] = self.insns.get(pos as usize..pos as usize + 3)? else {
+            return None;
+        };
+        let [0x8b, 0x46, a @ 4..=127] = load.raw.as_slice() else { return None };
+        let [0x3b, 0x46, b @ 4..=127] = cmp.raw.as_slice() else { return None };
+        if load.reloc || cmp.reloc || skip.reloc || !matches!(skip.raw.as_slice(), [0x75, 1..=127]) {
+            return None;
+        }
+        let word = |off: u8| {
+            let (name, slot) = s1b_help::value_param(&self.ctx, i64::from(off))?;
+            (slot.size == 2 && slot.typename == "Word").then_some(name)
+        };
+        let text = format!("{} = {}", word(*a)?, word(*b)?);
+        let got = ("param".into(), 0, 0, true, 2, "jne".into(),
+                   skip.branch_target?, insn_end(skip) - load.addr);
+        self.commit_cond_scoped(Some(got), pos, Some(&text), false, true)
     }
 
     /// Twin of `attempt_random_int_self`.
@@ -7407,6 +7430,16 @@ impl Engine {
         if index.1 != "byte" {
             return None;
         }
+        // A constant record index folds the field address into CMP AL,[disp16].
+        let direct = self.insns.get(pos as usize + 1)?;
+        if let [0x3a, 0x06, lo, hi] = direct.raw.as_slice() {
+            if direct.reloc {
+                return None;
+            }
+            let addr = i64::from(u16::from_le_bytes([*lo, *hi]));
+            let (field, kind, _) = s1b_help::record_field_at(&self.ctx, addr)?;
+            return (kind == "byte").then(|| (index.0.clone(), kind, field, pos + 1));
+        }
         let (inner, stride, mut end) =
             crate::m1::ifield_scaled(&self.insns, pos, self.insns.len() as i64)?;
         let crate::m1::ScaledInner::Counter(counter) = inner else {
@@ -7424,7 +7457,7 @@ impl Engine {
             [0x8a, 0x85, _, _] => {
                 let depth = self.frame_disp(end + 1, 0x3a, 0)?;
                 // TPC uses disp8 through BP-128, then disp16.
-                if (depth <= 128) != (cmp.raw.len() == 3) {
+                if cmp.reloc || (depth <= 128) != (cmp.raw.len() == 3) {
                     return None;
                 }
                 let local = self.ctx.frame_locals.get(&depth)?;
