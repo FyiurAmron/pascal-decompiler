@@ -148,7 +148,13 @@ impl Engine {
     }
 
     pub(super) fn outer_string_assignment(&mut self, pos: i64) -> Option<i64> {
-        if !self.ctx.g_plus || self.ctx.outer_frames.is_empty() || !self.has_link() {
+        if !self.ctx.g_plus { return None; }
+        if self.insns.get(pos as usize)?.raw.first() == Some(&0x8d)
+            && self.insns.get(pos as usize + 3)?.raw.first() == Some(&0xbf)
+        {
+            if let Some(stop) = self.local_to_global_string(pos) { return Some(stop); }
+        }
+        if self.ctx.outer_frames.is_empty() || !self.has_link() {
             return None;
         }
         if let Some(stop) = self.indexed_outer_assignment(pos) {
@@ -173,6 +179,20 @@ impl Engine {
         }
         self.commit_flat(pos, stop, line);
         Some(stop)
+    }
+
+    fn local_to_global_string(&mut self, pos: i64) -> Option<i64> {
+        let ("lea", depth, _) = self.fixed_string_arm(pos)? else { return None };
+        let ("mov", offset, _) = self.fixed_string_arm(pos + 3)? else { return None };
+        let (_, source) = self.frame_string(depth)?;
+        let target = s1b_help::widen_name(&self.ctx, "global", offset, &["string"])?;
+        let cap = self.ctx.string_caps.get(&offset).copied().unwrap_or(255);
+        let code = self.insns.get(pos as usize..pos as usize + 8)?;
+        if s1b_help::push_immediate(&code[6])? != cap || !self.is_helper(&code[7], "str_insert")
+            || code[1..].iter().any(|i| self.label_addrs.contains(&i.addr) || self.jumpers.contains_key(&i.addr))
+        { return None; }
+        let stop = self.take_rtl(pos, code[7].end() - code[0].addr)?;
+        self.commit_line(pos, stop, format!("  {target} := {source};"))
     }
 }
 
@@ -200,6 +220,18 @@ mod tests {
         ctx.record_text.insert(12, b"Hi".to_vec());
         ctx.frame_locals.insert(258, ("L258".into(), "string".into()));
         Engine::new(crate::s6::disassemble_rs(&code, 0, &Default::default()), ctx, false)
+    }
+
+    #[test]
+    fn local_string_to_global_uses_destination_capacity() {
+        let mut e = example(b"\x8d\xbe\xfe\xfe\x16\x57\xbf\x34\x12\x1e\x57\x6a\x08");
+        e.ctx.slots.clear();
+        e.ctx.outer_frames.clear();
+        e.ctx.variables.insert(0x1234, ("S".into(), "string".into()));
+        assert_eq!(e.outer_string_assignment(0), None);
+        e.ctx.string_caps.insert(0x1234, 8);
+        assert_eq!(e.outer_string_assignment(0), Some(8));
+        assert_eq!(e.found.flats[&0].1, ["  S := L258;"]);
     }
 
     #[test]
