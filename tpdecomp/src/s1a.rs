@@ -4857,6 +4857,31 @@ pub fn far_field_dest(
     Some(((counter, factor, base, field), end))
 }
 
+/// Twin of `disasm.frame_char_store` (probes/py/frame_idx_store.py).
+pub fn frame_char_store(
+    v: &[MInsn],
+    index: i64,
+) -> Option<(i64, i64, i64, bool, i64)> {
+    let load = v.get(index as usize)?;
+    if load.reloc || load.raw.len() != 4 || load.raw[0] != 0x8a {
+        return None;
+    }
+    let ((_, _, counter), widened, pos) = byte_counter_load(v, index + 1, None)?;
+    let store = v.get(pos as usize)?;
+    let (reg, dest) = if widened { (0x96, 0x93) } else { (0x86, 0x83) };
+    if store.reloc || store.raw.len() != 4 || load.raw[1] != reg
+        || !store.raw.starts_with(&[0x88, dest])
+    {
+        return None;
+    }
+    let source = -i_le(&load.raw[2..]);
+    let base = -i_le(&store.raw[2..]);
+    if source.min(base).min(counter) <= 128 {
+        return None;
+    }
+    Some((base, counter, source, widened, store.end() - load.addr))
+}
+
 /// Twin of `disasm._byte_counter_load_adjust`.
 pub fn byte_counter_load_adjust(
     v: &[MInsn],
@@ -11155,6 +11180,33 @@ pub enum IdxVal {
     Var(&'static str, i64),
 }
 
+/// Same-position character equality (probes/py/same_idx_cmp.py).
+pub fn same_idx_char_cmp(
+    v: &[MInsn], index: i64,
+) -> Option<(i64, i64, &'static str, i64, i64)> {
+    let start = usize::try_from(index).ok()?;
+    let header = v.get(start..start + 5)?;
+    let [load, left, reload, right, skip] = header else { return None };
+    if load.raw.len() != 4 || !load.raw.starts_with(b"\x8b\xbe")
+        || reload.raw != load.raw || header.iter().any(|i| i.reloc)
+        || left.raw.len() != 4 || !left.raw.starts_with(b"\x8a\x83")
+        || right.raw.len() != 4 || skip.raw.len() != 2 || skip.raw[0] != 0x75
+    {
+        return None;
+    }
+    let idx = -i_le(&load.raw[2..]);
+    let lhs = -i_le(&left.raw[2..]);
+    if idx <= 0 || lhs <= 0 {
+        return None;
+    }
+    let (space, rhs) = match &right.raw[..2] {
+        b"\x3a\x85" => ("global", u_le(&right.raw[2..])),
+        b"\x3a\x83" if i_le(&right.raw[2..]) < 0 => ("frame", -i_le(&right.raw[2..])),
+        _ => return None,
+    };
+    Some((idx, lhs, space, rhs, skip.branch_target?))
+}
+
 /// Twin of `disasm.str_idx_char_cmp`.
 pub fn str_idx_char_cmp(
     v: &[MInsn],
@@ -11219,31 +11271,16 @@ pub fn str_idx_char_cmp(
             return str_idx_tail(v, index, total, temp, idxtype, idxval, pos);
         }
     }
+    // A frame Word goes straight to DI (probes/py/frame_idx_cmp.py).
+    if let Some(((_, _, depth), widened, next)) = byte_counter_load(v, index, None) {
+        let kind = if widened { "var" } else { "word" };
+        return str_idx_tail(v, index, total, None, kind, IdxVal::Var("frame", depth), next);
+    }
     let load = at(v, index);
-    if load.reloc {
+    if load.reloc || load.raw.first() != Some(&0xa0) || load.raw.len() != 3 {
         return None;
     }
-    let (space, ident);
-    if load.raw.first() == Some(&0xa0) && load.raw.len() == 3 {
-        space = "global";
-        ident = u_le(&load.raw[1..3]);
-    } else if load.raw.starts_with(b"\x8a\x46") && load.raw.len() == 3 {
-        let disp = i_le(&load.raw[2..3]);
-        if disp >= 0 {
-            return None;
-        }
-        space = "frame";
-        ident = -disp;
-    } else if load.raw.starts_with(b"\x8a\x86") && load.raw.len() == 4 {
-        let disp = i_le(&load.raw[2..4]);
-        if disp >= 0 {
-            return None;
-        }
-        space = "frame";
-        ident = -disp;
-    } else {
-        return None;
-    }
+    let ident = u_le(&load.raw[1..3]);
     if index + 3 > total {
         return None;
     }
@@ -11257,7 +11294,7 @@ pub fn str_idx_char_cmp(
     if to_di.raw.as_slice() != b"\x8b\xf8" || to_di.raw.len() != 2 {
         return None;
     }
-    str_idx_tail(v, index, total, None, "var", IdxVal::Var(space, ident), index + 3)
+    str_idx_tail(v, index, total, None, "var", IdxVal::Var("global", ident), index + 3)
 }
 
 /// The shared cmp/jcc/jmp tail of `str_idx_char_cmp`.
@@ -11284,7 +11321,7 @@ fn str_idx_tail(
         return None;
     }
     let [cmp_, jcc, jump] = slice3(v, pos);
-    if cmp_.reloc || jcc.reloc || jump.reloc {
+    if cmp_.reloc || jcc.reloc {
         return None;
     }
     if cmp_.raw.len() != 5 || cmp_.raw[0] != 0x80 {
@@ -11298,7 +11335,7 @@ fn str_idx_tail(
         }
         basekind = "frame";
         baseval = -disp;
-    } else if cmp_.raw[1] == 0xbd {
+    } else if cmp_.raw[1] == 0xbd && idxtype != "word" {
         basekind = "global";
         baseval = u_le(&cmp_.raw[2..4]);
     } else {
@@ -11310,7 +11347,19 @@ fn str_idx_tail(
     {
         return None;
     }
-    if (jump.id != X86_INS_JMP || has_pfx(&jump.raw, &[0xF2]))
+    let cond = if jcc.id == X86_INS_JNE { "=" } else { "<>" };
+    // probes/py/frame_idx_if.py: the direct branch skips a block.
+    if jump.id != X86_INS_JMP && basekind == "frame" && baseval > 128
+        && matches!(&idxval, IdxVal::Var("frame", depth)
+            if *depth > 128 || at(v, index).raw.len() == 3)
+        && jcc.branch_target? > jcc.end()
+    {
+        return Some((
+            temp, "var_block", idxval, basekind, baseval, cmp_.raw[4] as i64,
+            jcc.branch_target?, cond, jcc.end() - at(v, index).addr,
+        ));
+    }
+    if jump.reloc || (jump.id != X86_INS_JMP || has_pfx(&jump.raw, &[0xF2]))
         || jump.branch_target.is_none()
         || (jump.raw.len() != 2 && jump.raw.len() != 3)
     {
@@ -11321,7 +11370,6 @@ fn str_idx_tail(
     {
         return None;
     }
-    let cond = if jcc.id == X86_INS_JNE && !has_pfx(&jcc.raw, &[0xF2]) { "=" } else { "<>" };
     let length: i64 = slice_span(v, index, pos + 3)
         .iter()
         .map(|m| m.raw.len() as i64)

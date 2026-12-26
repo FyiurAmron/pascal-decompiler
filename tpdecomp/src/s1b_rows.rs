@@ -1712,6 +1712,26 @@ impl Engine {
         }
         let cond = match self.param_cond_text(pos, pos + 1) {
             Some(cond) => cond,
+            // Compare the first character in a by-value string copy.
+            None if jump.raw[0] == 0x75 && !first.reloc && first.raw.len() == 5
+                && first.raw.starts_with(&[0x80, 0xbe]) =>
+            {
+                let disp = i16::from_le_bytes([first.raw[2], first.raw[3]]) as i64;
+                let Some(("lea", depth, _, _, length)) =
+                    s1a::delete_call(&self.insns, pos + 2, &self.helper_names)
+                else {
+                    return RowVerdict::Next;
+                };
+                if disp >= -128 || depth != 1 - disp
+                    || jump.branch_target != Some(jump.addr + 2 + length)
+                {
+                    return RowVerdict::Next;
+                }
+                let Some(name) = self.ctx.param_temps.get(&depth) else {
+                    return RowVerdict::Next;
+                };
+                format!("{name}[1] = {}", s1b_help::pas_string_literal(&first.raw[4..]))
+            }
             None => return RowVerdict::Next,
         };
         let length = first.raw.len() as i64 + jump.raw.len() as i64;
@@ -5201,7 +5221,33 @@ impl Engine {
         {
             return RowVerdict::Next;
         }
-        let first_addr = crate::span::at(&self.insns, pos).addr;
+        let first = crate::span::at(&self.insns, pos);
+        let first_addr = first.addr;
+        // Empty literals test the length byte (probes/py/frame_empty_probe.py).
+        if let [0x80, 0xbe, lo, hi, 0] = first.raw.as_slice() {
+            let depth = -i64::from(i16::from_le_bytes([*lo, *hi]));
+            if first.reloc || depth <= 128 || pos + 1 >= self.insns.len() as i64 {
+                return RowVerdict::Next;
+            }
+            let Some((_, name)) = self.frame_string(depth) else {
+                return RowVerdict::Next;
+            };
+            let jump = crate::span::at(&self.insns, pos + 1);
+            let Some(target) = jump.branch_target else {
+                return RowVerdict::Next;
+            };
+            let rel = match jump.raw.as_slice() {
+                [0x74, _] if !jump.reloc => "<>",
+                [0x75, _] if !jump.reloc => "=",
+                _ => return RowVerdict::Next,
+            };
+            let got = ("length".to_string(), depth, 0, true, 1, jump.mnemonic.clone(), target, 7);
+            let cond = format!("{name} {rel} ''");
+            return match self.commit_cond(Some(got), pos, Some(&cond)) {
+                Some(stop) => RowVerdict::Commit(stop),
+                None => RowVerdict::Next,
+            };
+        }
         let cond = std::panic::catch_unwind(|| {
             s1a::str_eq_cmp(&self.insns, pos, &self.helper_names, true, None)
         })
@@ -6862,10 +6908,24 @@ impl Engine {
         })
         .ok()
         .flatten();
-        let Some((part, field, value, byte_length)) = cond else {
+        let Some((part, field, value, count)) = cond else {
             return RowVerdict::Next;
         };
-        if value != 0 {
+        // The matcher counts instructions. Require the direct DI word
+        // index, two shifts, LES and field compare.
+        let stop = pos + count;
+        let index = if part.0 == "local" {
+            self.ctx.frame_locals.get(&part.1)
+        } else {
+            self.ctx.variables.get(&part.1)
+        };
+        if value != 0 || count != 5 || field > 127
+            || !matches!(self.insns[pos as usize].raw.as_slice(), [0x8b, 0x3e | 0xbe | 0x7e, ..])
+            || index.is_none_or(|v| !matches!(v.1.as_str(), "word" | "integer"))
+            || stop >= self.insns.len() as i64
+            || (pos + 1..=stop).any(|n| self.consumed.contains(&n)
+                || self.jumpers.contains_key(&self.insns[n as usize].addr))
+        {
             return RowVerdict::Next;
         }
         let side = s1b_help::ptr_table_field(
@@ -6881,14 +6941,9 @@ impl Engine {
             return RowVerdict::Next;
         }
         let text = side.unwrap().0;
-        let stop = self.take(pos, byte_length);
-        if stop.is_none_or(|stop| stop >= self.insns.len() as i64) {
-            return RowVerdict::Next;
-        }
-        let stop = stop.unwrap();
         let jcc = crate::span::at(&self.insns, stop);
         if jcc.reloc
-            || ((jcc.id != X86_INS_JE || has_pfx(&jcc.raw, &[0xF2])) && (jcc.id != X86_INS_JNE || has_pfx(&jcc.raw, &[0xF2])))
+            || !matches!(jcc.raw.as_slice(), [0x74 | 0x75, _])
             || jcc.branch_target.is_none()
         {
             return RowVerdict::Next;
@@ -6903,7 +6958,10 @@ impl Engine {
             let jump_end = insn_end(jump);
             if join.is_none()
                 || jcc.branch_target != Some(jump_end)
-                || join.is_some_and(|join| join <= jump_end)
+                || jump.raw.first() != Some(&0xe9)
+                || join.is_some_and(|join| join - jump_end <= 122)
+                || self.jumpers.contains_key(&jump.addr)
+                || self.consumed.contains(&(stop + 1))
             {
                 return RowVerdict::Next;
             }
@@ -6921,12 +6979,73 @@ impl Engine {
             self.found.conds.insert(first_addr, (join, header, jump_end));
             return RowVerdict::Commit(stop + 2);
         }
-        if jcc.id != X86_INS_JNE || has_pfx(&jcc.raw, &[0xF2]) {
-            return RowVerdict::Next;
+        // Taken JE skips another empty test or a string equality
+        // on this field (probes/py/ptr_empty_probe.py).
+        if jcc.raw[0] == 0x74 {
+            let cur = stop + 1;
+            let body = jcc.branch_target.unwrap();
+            let Some(&end) = self.by_addr.get(&body) else {
+                return RowVerdict::Next;
+            };
+            if end <= cur || (cur..end).any(|n| self.consumed.contains(&n)) {
+                return RowVerdict::Next;
+            }
+            let last = &self.insns[(end - 1) as usize];
+            let Some(join) = last.branch_target else {
+                return RowVerdict::Next;
+            };
+            if last.reloc || last.raw.first() != Some(&0x75) || join <= body
+                || (join != self.ctx.body_end && !self.by_addr.contains_key(&join))
+                || !self.or_chain_ok(pos, end, body, join, body)
+            {
+                return RowVerdict::Next;
+            }
+            let rhs = if let Some((key, offset, imm, size)) =
+                s1a::ptr_table_empty_cmp(&self.insns, cur)
+            {
+                if key != part || imm != 0 || offset > 127 || size != count
+                    || cur + size + 1 != end
+                    || self.insns[cur as usize].raw != self.insns[pos as usize].raw
+                {
+                    return RowVerdict::Next;
+                }
+                let Some(name) = s1b_help::ptr_table_text(
+                    &self.ctx, key.0, key.1, key.2, key.3, key.4, offset, None,
+                ) else {
+                    return RowVerdict::Next;
+                };
+                format!("({name} = '')")
+            } else {
+                let Some((left, right, target, size, rel)) =
+                    s1a::str_pair_cmp(&self.insns, cur, &self.helper_names)
+                else {
+                    return RowVerdict::Next;
+                };
+                if target != join || rel != "=" || self.take(cur, size) != Some(end)
+                    || self.operand_side_text(&left).as_deref() != Some(text.as_str())
+                {
+                    return RowVerdict::Next;
+                }
+                let Some(name) = self.operand_side_text(&right) else {
+                    return RowVerdict::Next;
+                };
+                format!("({text} = {name})")
+            };
+            let header = s1a::fold_call(
+                "  if ", &[format!("({text} = '')"), rhs], " then", " or",
+                100, crate::s1b::STATEMENT_CAP as i64,
+            );
+            if header.iter().any(|line| line.len() > crate::s1b::STATEMENT_CAP) {
+                return RowVerdict::Next;
+            }
+            self.consumed.extend(pos..end);
+            self.found.ors.insert(first_addr, (body, join, header));
+            return RowVerdict::Commit(end);
         }
         let join = jcc.branch_target.unwrap();
         if join <= then_start
             || (join != self.ctx.body_end && !self.by_addr.contains_key(&join))
+            || !self.or_chain_ok(pos, stop + 1, then_start, join, then_start)
         {
             return RowVerdict::Next;
         }
@@ -8546,6 +8665,34 @@ impl Engine {
 
     /// Twin of `attempt_indexed_assign`: `T[C] := 'lit'`.
     pub fn attempt_indexed_assign(&mut self, pos: i64) -> RowVerdict {
+        if let Some((depth, counter, source, widened, length)) =
+            s1a::frame_char_store(&self.insns, pos)
+        {
+            let (Some(stop), Some((_, base)), Some(idx), Some(value)) = (
+                self.take(pos, length),
+                self.frame_string(depth),
+                self.ctx.frame_locals.get(&counter),
+                self.ctx.frame_locals.get(&source),
+            ) else {
+                return RowVerdict::Next;
+            };
+            let types_ok = if widened {
+                idx.1 == "byte" && value.1 == "byte"
+            } else {
+                (idx.1 == "word" || idx.1 == "integer") && value.1 == "integer"
+            };
+            if !types_ok || (pos + 1..stop)
+                .any(|m| self.jumpers.contains_key(&self.insns[m as usize].addr))
+            {
+                return RowVerdict::Next;
+            }
+            let line = format!("  {base}[{}] := Chr({});", idx.0, value.0);
+            if line.len() > crate::s1b::STATEMENT_CAP {
+                return RowVerdict::Next;
+            }
+            self.commit_flat(pos, stop, line);
+            return RowVerdict::Commit(stop);
+        }
         let first_addr = crate::span::at(&self.insns, pos).addr;
         let got = std::panic::catch_unwind(|| {
             s1a::indexed_str_assign(&self.insns, pos, &self.helper_names)
@@ -10470,6 +10617,34 @@ impl Engine {
 
     /// Twin of `attempt_str_idx_cmp`: indexed char if-goto.
     pub fn attempt_str_idx_cmp(&mut self, pos: i64) -> RowVerdict {
+        if let Some((depth, lhs, space, rhs, target)) = s1a::same_idx_char_cmp(&self.insns, pos) {
+            let Some((idx, kind)) = self.ctx.frame_locals.get(&depth) else {
+                return RowVerdict::Next;
+            };
+            if !matches!(kind.as_str(), "integer" | "word") {
+                return RowVerdict::Next;
+            }
+            let Some((_, left)) = self.frame_string(lhs) else {
+                return RowVerdict::Next;
+            };
+            let name = if space == "frame" {
+                let Some((_, right)) = self.frame_string(rhs) else {
+                    return RowVerdict::Next;
+                };
+                right
+            } else {
+                let Some(var) = self.ctx.variables.get(&rhs).filter(|v| v.1 == "string") else {
+                    return RowVerdict::Next;
+                };
+                format!("{}{}", self.ctx.prefix, var.0)
+            };
+            let cond = format!("{left}[{idx}] = {name}[{idx}]");
+            let got = ("char".into(), lhs, rhs, false, 1, "jne".into(), target, 18);
+            return match self.commit_cond_scoped(Some(got), pos, Some(&cond), false, true) {
+                Some(stop) => RowVerdict::Commit(stop),
+                None => RowVerdict::Next,
+            };
+        }
         let first_addr = crate::span::at(&self.insns, pos).addr;
         let got = std::panic::catch_unwind(|| {
             s1a::str_idx_char_cmp(&self.insns, pos, &self.helper_names)
@@ -10494,13 +10669,15 @@ impl Engine {
         let Some(stop) = stop else {
             return RowVerdict::Next;
         };
-        let idx_text = if idxtype == "var" {
+        let block = idxtype == "var_block";
+        let idx_text = if matches!(idxtype, "var" | "word") || block {
             let s1a::IdxVal::Var(space, ident) = idxval else {
                 return RowVerdict::Next;
             };
             if space == "frame" {
                 let entry = self.ctx.frame_locals.get(&ident);
-                if entry.is_none_or(|entry| entry.1 != "byte") {
+                let expected = if idxtype == "word" { "word" } else { "byte" };
+                if entry.is_none_or(|entry| entry.1 != expected) {
                     return RowVerdict::Next;
                 }
                 entry.unwrap().0.clone()
@@ -10596,10 +10773,14 @@ impl Engine {
             }
         }
         let literal = s1b_help::pas_string_literal(&[imm as u8]);
-        let statement = format!(
-            "  if {base_text}[{idx_text}] {cond} {literal} \
-             then goto L{target:04X};"
-        );
+        let mut test = format!("{base_text}[{idx_text}] {cond} {literal}");
+        if idxtype == "word" {
+            test = format!("({test})");
+        }
+        let mut statement = format!("  if {test} then");
+        if !block {
+            statement.push_str(&format!(" goto L{target:04X};"));
+        }
         if statement.len() > crate::s1b::STATEMENT_CAP {
             return RowVerdict::Next;
         }
@@ -10617,7 +10798,11 @@ impl Engine {
             self.ctx.chain_temps.push((temp, level));
         }
         let end = insn_end(&self.insns[(stop - 1) as usize]);
-        self.found.gotos.insert(first_addr, (target, statement, end));
+        if block {
+            self.found.conds.insert(first_addr, (target, statement, end));
+        } else {
+            self.found.gotos.insert(first_addr, (target, statement, end));
+        }
         RowVerdict::Commit(stop)
     }
 
