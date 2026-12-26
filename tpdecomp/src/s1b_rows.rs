@@ -4133,7 +4133,8 @@ impl Engine {
     /// Twin of `attempt_near_call`.
     pub fn attempt_near_call(&mut self, pos: i64) -> RowVerdict {
         if self.ctx.g_plus && !self.ctx.nested_owners.is_empty() {
-            if let Some(stop) = self.self_index_call(pos).or_else(|| self.linked_buffer_call(pos)) {
+            if let Some(stop) = self.self_index_call(pos).or_else(|| self.linked_buffer_call(pos))
+                .or_else(|| self.unit_link_updates(pos)) {
                 return RowVerdict::Commit(stop);
             }
         }

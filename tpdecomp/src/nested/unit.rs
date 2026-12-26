@@ -5,6 +5,8 @@ use super::{mark_link, reads_link, Engine, LinkedProcedureBody, MInsn};
 use crate::s1b::SpanCtx;
 use std::collections::{HashMap, HashSet};
 
+mod live;
+
 /// Return (frames traversed, call index). A step through a near frame
 /// must use SS and the same link slot, never a general pointer field.
 fn path(code: &[MInsn]) -> Option<(usize, usize)> {
@@ -15,10 +17,7 @@ fn path(code: &[MInsn]) -> Option<(usize, usize)> {
             while code.get(depth)?.raw == [0x36, 0x8b, 0x7d, 4] {
                 depth += 1;
             }
-            if code[depth].raw != [0x57] {
-                return None;
-            }
-            (depth, depth + 1)
+            (depth, live::link_push(code, depth)? + 1)
         }
         _ => return None,
     };
@@ -44,23 +43,39 @@ pub(super) fn ancestor(owners: &HashMap<i64, i64>, mut caller: i64, depth: usize
 #[derive(Clone, Copy, PartialEq)]
 enum Usage { Access, Forward, Unused }
 
+/// A direct SS access or an outer address passed as SS:DI. Neither a
+/// DI adjustment alone nor a DS address proves use of the frame.
+fn frame_access(code: &[MInsn], labels: &HashSet<i64>) -> bool {
+    let at = 1 + code[1..].iter().take_while(|i| matches!(i.raw.as_slice(), [0x03, 0xf8 | 0xfa])).count();
+    let last = match &code[at..] {
+        [mem, ..] if mem.raw.first() == Some(&0x36) && mem.op_str.contains("ss:[di") => at,
+        [add, ss, di, ..] if matches!(add.raw.as_slice(), [0x81, 0xc7, _, 0x80..=0xff])
+            && ss.raw == [0x16] && di.raw == [0x57] => at + 2,
+        _ => return false,
+    };
+    code[..=last].windows(2).all(|p| {
+        !p[1].reloc && p[0].end() == p[1].addr && !labels.contains(&p[1].addr)
+    })
+}
+
 fn usage(child: &LinkedProcedureBody) -> Option<Usage> {
     let code = &child.instructions;
     if !reads_link(child) {
         return code.iter().all(|i| crate::param_recovery::parameter_operands(i).iter()
             .all(|&(offset, width)| offset >= 6 || offset + width <= 4)).then_some(Usage::Unused);
     }
+    let labels: HashSet<_> = code.iter().filter_map(|i| i.branch_target).collect();
     let mut usage = None;
     for (at, load) in code.iter().enumerate() {
         if load.raw != [0x8b, 0x7e, 4] {
             continue;
         }
-        let tail = &code[at + 1..];
-        let access = tail.iter().find(|i| i.reloc || !matches!(i.raw.as_slice(), [0x03, 0xf8 | 0xfa]));
-        if access.is_some_and(|i| !i.reloc && i.raw.first() == Some(&0x36) && i.op_str.contains("ss:[di")) {
+        if frame_access(&code[at..], &labels) {
             return Some(Usage::Access);
         }
-        if path(&code[at..]).is_some_and(|(depth, _)| depth == 1) {
+        if path(&code[at..]).is_some_and(|(depth, call)| {
+            depth == 1 && code[at + 1..=at + call].iter().all(|i| !labels.contains(&i.addr))
+        }) {
             usage = Some(Usage::Forward);
         }
     }
@@ -77,8 +92,9 @@ struct Candidate {
 }
 
 /// A cycle of sibling calls cannot establish an owner by itself. Require
-/// reachability from BP, and prove forwarding-only leaves by following
-/// their link into a sibling which accesses the frame.
+/// reachability from BP. A validated DI pass equates two links: either
+/// endpoint can witness use of the shared frame. This also covers a
+/// callee which never uses the word but receives it from several peers.
 fn closed(group: &[Candidate]) -> bool {
     let mut anchored = HashSet::new();
     let mut used = HashSet::new();
@@ -96,7 +112,8 @@ fn closed(group: &[Candidate]) -> bool {
             if child.siblings.iter().any(|s| anchored.contains(s)) {
                 anchored.insert(child.start);
             }
-            if used.contains(&child.start) {
+            if used.contains(&child.start) || child.siblings.iter().any(|s| used.contains(s)) {
+                used.insert(child.start);
                 used.extend(child.siblings.iter().copied());
             }
         }
@@ -106,8 +123,30 @@ fn closed(group: &[Candidate]) -> bool {
     }
     anchored.len() == group.len() && group.iter().all(|child| {
         child.siblings.iter().all(|s| anchored.contains(s))
-            && (child.usage == Usage::Unused || used.contains(&child.start))
-    }) && group.last().is_some_and(|first| first.usage != Usage::Unused)
+            && (child.usage == Usage::Unused && child.siblings.is_empty() || used.contains(&child.start))
+    }) && group.last().is_some_and(|first| used.contains(&first.start))
+}
+
+/// An unused final word can belong to a nested helper. For one call
+/// demand a complete argument push count and either visible arguments
+/// or an immediate use of a recovered function result.
+fn single_call(caller: &LinkedProcedureBody, child: &LinkedProcedureBody, ctx: &SpanCtx) -> bool {
+    let code = &caller.instructions;
+    let Some(at) = code.iter().position(|i| {
+        i.raw.first() == Some(&0xe8) && i.branch_target == Some(child.start)
+    }) else { return false };
+    if crate::s3::call_push_total(&code[..at], false) != child.return_bytes {
+        return false;
+    }
+    let Some(first) = code[..at].iter().rev().filter(|i| i.id == crate::x86_ids::X86_INS_PUSH)
+        .nth(child.return_bytes as usize / 2 - 1) else { return false };
+    if code.iter().any(|i| i.branch_target.is_some_and(|t| first.addr < t && t <= code[at].end())) {
+        return false;
+    }
+    child.return_bytes > 2 || ctx.results.contains_key(&child.start) && code.get(at + 1).is_some_and(|next| {
+        next.addr == code[at].end() && !next.reloc
+            && matches!(next.raw.as_slice(), [0x3c, _] | [0x08 | 0x0a, 0xc0] | [0x50] | [0x88, 0x46, _])
+    })
 }
 
 /// TPC emits children immediately before their parent. Accept the longest
@@ -133,16 +172,20 @@ pub(crate) fn recover(
             }
         }
     }
+    let mut pending = HashMap::new();
     for (index, owner) in bodies.iter().enumerate() {
         if owner.special.is_some() || owner.body_start == owner.start || Some(owner.start) == init {
             continue;
         }
-        let mut group = Vec::new();
+        let mut group = Vec::<Candidate>::new();
         let mut accepted = 0;
-        for child in bodies[..index].iter().rev() {
+        for (child_index, child) in bodies[..index].iter().enumerate().rev() {
             let start = child.start;
             if ctx.nested_owners.contains_key(&start) {
                 continue; // A previously accepted sibling's subtree.
+            }
+            if group.last().and_then(|c| pending.get(&c.start)) == Some(&start) {
+                continue;
             }
             let Some(calls) = incoming.get(&start) else { break };
             if child.far || child.special.is_some() || child.return_bytes < 2
@@ -172,10 +215,34 @@ pub(crate) fn recover(
             }) {
                 break;
             }
-            // A dead word alone cannot prove a link. Require repeated
-            // direct BP calls and a proved earlier sibling enclosing it.
-            if usage == Usage::Unused && (calls.len() < 2 || !candidate.siblings.is_empty()) {
-                break;
+            candidate.siblings.sort_unstable();
+            candidate.siblings.dedup();
+            if usage == Usage::Unused {
+                if candidate.direct && calls.len() == 1 && group.is_empty() {
+                    // A single adjacent BP call is not a standalone proof.
+                    // Reserve this child only if its owner itself becomes
+                    // part of a proved outer group, and there is evidence
+                    // for the visible arguments or a function result.
+                    if single_call(owner, child, ctx) {
+                        pending.insert(owner.start, start);
+                    }
+                    break;
+                }
+                if !candidate.direct && candidate.siblings.len() < 2 {
+                    // A wrapper can be the sole caller of the immediately
+                    // preceding leaf. Require its link to be corroborated
+                    // by independent siblings and passed on unchanged.
+                    let wrapper = &bodies[child_index + 1];
+                    if calls.as_slice() != [(wrapper.start, Some(1))]
+                        || !group.last().is_some_and(|c| c.start == wrapper.start
+                            && c.usage == Usage::Forward && c.siblings.iter().filter(|&&s| s != c.start).count() >= 2)
+                        || !single_call(wrapper, child, ctx)
+                    {
+                        break;
+                    }
+                } else if calls.len() < 2 {
+                    break;
+                }
             }
             group.push(candidate);
             if closed(&group) {
@@ -185,6 +252,10 @@ pub(crate) fn recover(
         for child in &group[..accepted] {
             mark_link(ctx.params.get_mut(&child.start).unwrap());
             ctx.nested_owners.insert(child.start, owner.start);
+            if let Some(helper) = pending.remove(&child.start) {
+                mark_link(ctx.params.get_mut(&helper).unwrap());
+                ctx.nested_owners.insert(helper, child.start);
+            }
         }
     }
 }
@@ -253,6 +324,90 @@ mod tests {
             params: bodies.iter().map(|b| (b.start, vec![slot.clone()])).collect(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn indexed_outer_address_requires_uninterrupted_ss_di() {
+        let mut child = body(0, &[]);
+        let mut raw = [
+            0x8b, 0x7e, 4, 0x03, 0xf8, 0x03, 0xfa, 0x81, 0xc7, 0xaa, 0xef, 0x16, 0x57,
+        ];
+        let decode = |bytes: &[u8]| crate::s6::disassemble_rs(bytes, 4, &Default::default());
+        child.instructions = decode(&raw);
+        assert!(usage(&child) == Some(Usage::Access));
+        child.instructions.push(MInsn::from_text(17, vec![0xeb, 0xfc], "jmp", "0xf", None));
+        child.instructions.last_mut().unwrap().branch_target = Some(15);
+        assert!(usage(&child).is_none());
+        raw[11] = 0x1e; // push ds
+        child.instructions = decode(&raw);
+        assert!(usage(&child).is_none());
+        raw[11] = 0x16;
+        raw[4] = 0xf9; // unverified index
+        child.instructions = decode(&raw);
+        assert!(usage(&child).is_none());
+    }
+
+    #[test]
+    fn dormant_function_link_needs_a_result_use_and_a_proved_parent() {
+        let mut bodies = [body(0, &[]), body(64, &[]), body(128, &[(0, 64)]),
+            body(192, &[(0, 0), (0, 128)])];
+        bodies[1].instructions.clear();
+        let caller = &mut bodies[2].instructions;
+        let after = caller.last().unwrap().end();
+        caller.push(MInsn::from_text(after, vec![0x3c, 13], "cmp", "al, 13", None));
+        let mut base = context(&bodies);
+        base.results.insert(64, "Boolean".into());
+        let mut ctx = base.clone();
+        recover(&bodies, &mut ctx, &HashSet::new(), None);
+        assert_eq!(ctx.nested_owners, HashMap::from([(0, 192), (64, 128), (128, 192)]));
+        let mut detached = base.clone();
+        recover(&bodies[..3], &mut detached, &HashSet::new(), None);
+        assert!(detached.nested_owners.is_empty());
+        bodies[2].instructions.pop();
+        recover(&bodies, &mut base, &HashSet::new(), None);
+        assert!(!base.nested_owners.contains_key(&64));
+        assert!(!base.nested_owners.contains_key(&0));
+    }
+
+    #[test]
+    fn independent_frame_users_prove_a_forwarded_unused_link() {
+        let mut bodies = [
+            body(0, &[]), body(64, &[(1, 0)]), body(128, &[(1, 0)]),
+            body(192, &[(0, 64), (0, 128)]),
+        ];
+        bodies[0].instructions.clear();
+        let mut ctx = context(&bodies);
+        recover(&bodies, &mut ctx, &HashSet::new(), None);
+        assert_eq!(ctx.nested_owners.get(&0), Some(&192));
+        assert!(ctx.params[&0][0].is_link);
+        // A single sibling's repeated calls cannot replace a second witness.
+        bodies[1] = body(64, &[(1, 0), (1, 0)]);
+        bodies[2] = body(128, &[]);
+        let mut repeated = context(&bodies);
+        recover(&bodies, &mut repeated, &HashSet::new(), None);
+        assert!(!repeated.nested_owners.contains_key(&0));
+    }
+
+    #[test]
+    fn a_single_forwarder_needs_independent_callers_and_complete_pushes() {
+        let mut bodies = [
+            body(0, &[]), body(64, &[]), body(128, &[(1, 64)]),
+            body(192, &[(1, 64)]), body(256, &[(0, 128), (0, 192)]),
+        ];
+        bodies[0].return_bytes = 4;
+        bodies[0].instructions.clear();
+        bodies[1].instructions = crate::s6::disassemble_rs(
+            &[0x50, 0x8b, 0x7e, 4, 0x57, 0xe8, 0xb4, 0xff], 68, &Default::default(),
+        );
+        let mut base = context(&bodies);
+        let visible = ParamSlotMirror { offset: 6, ..base.params[&0][0].clone() };
+        base.params.get_mut(&0).unwrap().insert(0, visible);
+        let mut ctx = base.clone();
+        recover(&bodies, &mut ctx, &HashSet::new(), None);
+        assert_eq!(ctx.nested_owners.get(&0), Some(&256));
+        bodies[1].instructions.remove(0);
+        recover(&bodies, &mut base, &HashSet::new(), None);
+        assert!(!base.nested_owners.contains_key(&0));
     }
 
     #[test]
@@ -342,15 +497,30 @@ impl Engine {
             return None;
         }
         let code = self.insns.get(pos as usize..)?;
-        let (depth, at) = path(code)?;
+        let (depth, at) = if code.first()?.raw == [0x57] {
+            (self.committed_link_depth(pos)?, 1)
+        } else {
+            let (depth, at) = path(code)?;
+            // Argument loads, updates and tests are provenance only.
+            if at != depth + 1 {
+                return None;
+            }
+            (depth, at)
+        };
+        let target = self.link_only_target(code, depth, at)?;
+        Some((target, code[at].end() - code[0].addr))
+    }
+
+    fn link_only_target(&self, code: &[MInsn], depth: usize, at: usize) -> Option<i64> {
         let target = code[at].branch_target?;
         let [link] = self.ctx.params.get(&target)?.as_slice() else { return None };
-        if !link.is_link || self.ctx.results.contains_key(&target)
+        if !link.is_link || link.offset != 4 || link.size != 2 || link.is_result || link.is_var
+            || self.ctx.results.contains_key(&target) || self.ctx.constructors.contains(&target)
             || ancestor(&self.ctx.nested_owners, self.own_start()?, depth)? != *self.ctx.nested_owners.get(&target)?
             || code[1..=at].iter().any(|insn| self.label_addrs.contains(&insn.addr))
         {
             return None;
         }
-        Some((target, code[at].end() - code[0].addr))
+        Some(target)
     }
 }
