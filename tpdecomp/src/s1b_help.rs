@@ -72,6 +72,57 @@ mod native_tpu_helpers;
 #[path = "../../tests/native_helpers/long_var_arg.rs"]
 mod long_var_arg;
 
+/// Non-indexed sources of the three-operand G+ IMUL.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ImulSource {
+    Register(u8),
+    Frame(i64),
+    Global(i64),
+    Outer(i64),
+}
+
+/// Destination register, source and signed factor. The caller checks G+.
+/// TPC uses 6B whenever sign extension gives the same word as 69.
+pub(crate) fn imul_immediate(insn: &MInsn) -> Option<(u8, ImulSource, i64)> {
+    if insn.reloc {
+        return None;
+    }
+    let (ss, raw) = match insn.raw.as_slice() {
+        [0x36, rest @ ..] => (true, rest),
+        raw => (false, raw),
+    };
+    let (operand, factor) = match raw {
+        [0x6b, operand @ .., imm] => (operand, i64::from(*imm as i8)),
+        [0x69, operand @ .., lo, hi] => {
+            let factor = i16::from_le_bytes([*lo, *hi]);
+            if i8::try_from(factor).is_ok() {
+                return None;
+            }
+            (operand, i64::from(factor))
+        }
+        _ => return None,
+    };
+    let (&modrm, disp) = operand.split_first()?;
+    let source = match (ss, modrm & 0xc7, disp) {
+        (false, 0xc0..=0xc7, []) => ImulSource::Register(modrm & 7),
+        (false, 0x06, [lo, hi]) => ImulSource::Global(i64::from(u16::from_le_bytes([*lo, *hi]))),
+        (false, 0x46, [_]) | (true, 0x45, [_])
+        | (false, 0x86, [_, _]) | (true, 0x85, [_, _]) => {
+            let offset = match disp {
+                [lo] => i64::from(*lo as i8),
+                [lo, hi] => i64::from(i16::from_le_bytes([*lo, *hi])),
+                _ => return None,
+            };
+            if disp.len() == 2 && i8::try_from(offset).is_ok() {
+                return None;
+            }
+            if ss { ImulSource::Outer(offset) } else { ImulSource::Frame(offset) }
+        }
+        _ => return None,
+    };
+    Some(((modrm >> 3) & 7, source, factor))
+}
+
 /// Twin of `reconstruct.param_slot_name`: Pascal name of the
 /// index-th recovered parameter.
 pub fn param_slot_name(index: i64) -> String {
@@ -1760,7 +1811,7 @@ fn real_call_from(
     }
     // The caller is still parsing its own position, so an argument gets a
     // memo of its own.
-    let mut parses = real_parses_memo(ctx, insns, cursor, depth + 1, &mut HashMap::new(), helper_names);
+    let mut parses = real_parses_memo(ctx, insns, cursor, depth + 1, &mut HashMap::new(), helper_names, &HashMap::new());
     parses.retain(|(_, stop, _)| s1a::push_acc(insns, *stop));
     parses.sort_by_key(|(_, stop, _)| std::cmp::Reverse(*stop));
     for (text, stop, _) in parses {
@@ -2996,7 +3047,7 @@ pub fn real_parses(
     helper_names: &HashMap<i64, String>,
 ) -> Vec<(String, i64, i64)> {
     let mut memo = HashMap::new();
-    real_parses_memo(ctx, insns, pos, 0, &mut memo, helper_names)
+    real_parses_memo(ctx, insns, pos, 0, &mut memo, helper_names, &HashMap::new())
 }
 
 fn real_parses_memo(
@@ -3006,6 +3057,7 @@ fn real_parses_memo(
     depth: i64,
     memo: &mut HashMap<i64, Vec<(String, i64, i64)>>,
     helper_names: &HashMap<i64, String>,
+    indexed: &HashMap<i64, (String, i64)>,
 ) -> Vec<(String, i64, i64)> {
     if depth > 8 || pos >= insns.len() as i64 {
         return Vec::new();
@@ -3015,6 +3067,9 @@ fn real_parses_memo(
     }
     memo.insert(pos, Vec::new());
     let mut cands = Vec::new();
+    if let Some((text, stop)) = indexed.get(&pos) {
+        cands.push((text.clone(), *stop, 0));
+    }
     if let Some((text, stop)) = real_int_leaf(ctx, insns, pos) {
         let prec = s1a::leaf_prec(&text);
         cands.push((text, stop, prec));
@@ -3092,6 +3147,7 @@ fn real_parses_memo(
                     depth + 1,
                     memo,
                     helper_names,
+                    indexed,
                 );
                 for (ltext, mid2, lprec) in inner {
                     if !s1a::pop_arg(insns, mid2) || mid2 >= insns.len() as i64
@@ -3136,7 +3192,7 @@ fn real_parses_memo(
                 } else if own && real_negation(insns, mid) {
                     let text = if prec != 0 || text.starts_with('-') { format!("-({text})") } else { format!("-{text}") };
                     out.push((text, mid + 3, 2));
-                } else if own && !ins.reloc && ins.raw == [0x80, 0xe6, 0x7f] {
+                } else if (own || indexed.contains_key(&pos)) && !ins.reloc && ins.raw == [0x80, 0xe6, 0x7f] {
                     out.push((format!("Abs({text})"), mid + 1, 0));
                 }
             }
@@ -3181,7 +3237,20 @@ pub fn real_cmp_at(
     pos: i64,
     helper_names: &HashMap<i64, String>,
 ) -> Option<(String, String, String, i64, i64)> {
-    for (ltext, mid, _) in real_parses(ctx, insns, pos, helper_names) {
+    real_cmp_with_leaves(ctx, insns, pos, helper_names, &HashMap::new())
+}
+
+pub(crate) fn real_cmp_with_leaves(
+    ctx: &mut SpanCtx,
+    insns: &[MInsn],
+    pos: i64,
+    helper_names: &HashMap<i64, String>,
+    indexed: &HashMap<i64, (String, i64)>,
+) -> Option<(String, String, String, i64, i64)> {
+    let parse = |ctx: &mut SpanCtx, at| {
+        real_parses_memo(ctx, insns, at, 0, &mut HashMap::new(), helper_names, indexed)
+    };
+    for (ltext, mid, _) in parse(ctx, pos) {
         if let Some((atext, astop)) = real_second(ctx, insns, mid) {
             if astop < insns.len() as i64
                 && real_helper(ctx, crate::span::at(insns, astop))
@@ -3200,7 +3269,7 @@ pub fn real_cmp_at(
         if !s1a::push_acc(insns, mid) {
             continue;
         }
-        for (ltext2, mid2, _) in real_parses(ctx, insns, mid + 3, helper_names)
+        for (ltext2, mid2, _) in parse(ctx, mid + 3)
         {
             if !s1a::pop_arg(insns, mid2) || mid2 + 3 >= insns.len() as i64 {
                 continue;

@@ -1470,13 +1470,14 @@ impl Engine {
 
     /// Twin of `attempt_real_if`.
     pub fn attempt_real_if(&mut self, pos: i64) -> RowVerdict {
+        let mut views = indexmap::IndexMap::new();
         let Some((left, right, relation, stop, header_stop)) =
             s1b_help::real_cmp_at(
                 &mut self.ctx,
                 &self.insns,
                 pos,
                 &self.helper_names,
-            )
+            ).or_else(|| self.indexed_real_cmp(pos, &mut views))
         else {
             return RowVerdict::Next;
         };
@@ -1495,6 +1496,7 @@ impl Engine {
             return RowVerdict::Abort;
         }
         let first_addr = self.insns[pos as usize].addr;
+        self.ctx.index_views.extend(views);
         for n in pos..stop {
             self.consumed.insert(n);
         }
@@ -1556,6 +1558,12 @@ impl Engine {
     /// FUNC in `probes/py/realops_probe.py`). The data model of the Python
     /// implementation has no Real variable, so only program code reaches it.
     pub fn attempt_real_store(&mut self, pos: i64) -> RowVerdict {
+        if self.ctx.g_plus && (self.ctx.bundle_rows || self.ctx.compose) {
+            if let Some((line, stop)) = self.indexed_real_assignment(pos) {
+                self.commit_flat(pos, stop, line);
+                return RowVerdict::Commit(stop);
+            }
+        }
         if !self.ctx.compose {
             return RowVerdict::Next;
         }
