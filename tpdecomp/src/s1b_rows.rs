@@ -16,6 +16,8 @@ mod record_call;
 mod outer_string;
 #[path = "buffer_flags.rs"]
 mod buffer_flags;
+#[path = "word_inequality.rs"]
+mod word_inequality;
 #[path = "literal_call.rs"]
 mod literal_call;
 #[path = "linked_literal_call.rs"]
@@ -1765,9 +1767,9 @@ impl Engine {
         .ok()
         .flatten();
         let Some((offset, oper, arg, byte_length)) = hit else {
-            let toggle = self.boolean_toggle(pos);
-            let inversion = toggle.is_some();
-            let Some((stop, line)) = toggle.or_else(|| self.byte_adjust(pos)) else {
+            let boolean = self.boolean_toggle(pos).or_else(|| self.word_inequality(pos));
+            let has_skip = boolean.is_some();
+            let Some((stop, line)) = boolean.or_else(|| self.byte_adjust(pos)) else {
                 return RowVerdict::Next;
             };
             let start = self.insns[pos as usize].addr;
@@ -1775,8 +1777,8 @@ impl Engine {
             if self.take(pos, end - start) != Some(stop)
                 || line.len() > crate::s1b::STATEMENT_CAP
                 || (start + 1..end).any(|addr| self.jumpers.get(&addr).is_some_and(|sources| {
-                    !(inversion && addr == self.insns[stop as usize - 1].addr
-                        && sources.as_slice() == [self.insns[pos as usize + 2].addr])
+                    !(has_skip && addr == self.insns[stop as usize - 1].addr
+                        && sources.as_slice() == [self.insns[stop as usize - 3].addr])
                 }))
             {
                 return RowVerdict::Skip;
