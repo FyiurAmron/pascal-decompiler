@@ -4779,34 +4779,34 @@ impl Engine {
                 return RowVerdict::Commit(stop);
             }
         }
-        let got = std::panic::catch_unwind(|| {
-            s1a::byte_counter_load_adjust(
-                &self.insns,
-                pos,
-                Some("unit".to_string()),
-            )
-        })
-        .ok()
-        .flatten();
-        let Some((counter, widened, adjust, endpos)) = got else {
-            return RowVerdict::Next;
+        let first = crate::span::at(&self.insns, pos);
+        let (index, endpos) = if let Some(("global", key)) = s1a::index_di_load(first) {
+            let Some(name) = s1b_help::widen_name(&self.ctx, "global", key, &["word", "integer"]) else {
+                return RowVerdict::Next;
+            };
+            (name, pos + 1)
+        } else {
+            let Some((counter, widened, adjust, endpos)) =
+                s1a::byte_counter_load_adjust(&self.insns, pos, Some("unit".to_string()))
+            else {
+                return RowVerdict::Next;
+            };
+            let Some(entry) = self.ctx.frame_locals.get(&counter.2) else {
+                return RowVerdict::Next;
+            };
+            if !matches!(entry.1.as_str(), "byte" | "word" | "integer")
+                || (entry.1 == "byte") != widened
+            {
+                return RowVerdict::Next;
+            }
+            let index = if adjust == 0 { entry.0.clone() } else { format!("{} + {adjust}", entry.0) };
+            (index, endpos)
         };
-        let depth = counter.2;
-        let entry = self.ctx.frame_locals.get(&depth);
-        if entry.is_none_or(|entry| {
-            entry.1 != "byte" && entry.1 != "word" && entry.1 != "integer"
-        }) {
-            return RowVerdict::Next;
-        }
-        let entry = entry.unwrap();
-        if (entry.1 == "byte") != widened {
-            return RowVerdict::Next;
-        }
         if endpos >= self.insns.len() as i64 {
             return RowVerdict::Next;
         }
         let store = &self.insns[endpos as usize];
-        if store.reloc
+        if self.jumpers.contains_key(&store.addr) || store.reloc
             || store.id != X86_INS_MOV
             || store.raw.len() != 5
             || store.raw[0] != 0xc6
@@ -4827,11 +4827,6 @@ impl Engine {
             var.0.clone()
         } else {
             format!("{}{}", self.ctx.prefix, var.0)
-        };
-        let index = if adjust == 0 {
-            entry.0.clone()
-        } else {
-            format!("{} + {adjust}", entry.0)
         };
         let statement =
             format!("  {name}[{index}] := {};", store.raw[4]);
@@ -10829,6 +10824,36 @@ impl Engine {
 
     /// Twin of `attempt_for_global`: global-counter for loop.
     pub fn attempt_for_global(&mut self, pos: i64) -> RowVerdict {
+        if self.ctx.main_body {
+            let code = &self.insns[pos as usize..];
+            if let Some(store) = crate::main_arrays::byte_store_loop(code) {
+                let stop = pos + 9;
+                let start = code[0].addr;
+                let end = insn_end(&code[8]);
+                if let (Some(counter), Some(table), Some((count, 1, kind, _))) = (
+                    self.ctx.variables.get(&store.counter),
+                    self.ctx.variables.get(&store.base),
+                    self.ctx.table_layouts.get(&store.base),
+                ) {
+                    if matches!(counter.1.as_str(), "byte" | "shortint")
+                        && table.1 == "table" && kind == "byte" && *count > i64::from(store.high)
+                        && (pos..stop).all(|n| !self.consumed.contains(&n))
+                        && !self.jumpers.iter().any(|(target, origins)| {
+                            start < *target && *target < end && origins.iter().any(|origin|
+                                *origin != code[1].addr && *origin != code[8].addr)
+                        })
+                    {
+                        let name = s1b_help::var_text(&self.ctx, store.counter, counter);
+                        let dest = s1b_help::var_text(&self.ctx, store.base, table);
+                        let index = if counter.1 == "byte" { name.clone() } else { format!("Byte({name})") };
+                        let line = format!("  for {name} := {} to {} do {dest}[{index}] := {};",
+                                           store.low, store.high, store.value);
+                        self.commit_flat(pos, stop, line);
+                        return RowVerdict::Commit(stop);
+                    }
+                }
+            }
+        }
         // The reference main renderer fuses already lifted loop tails.
         // A raw short JNE stays in BASM; the unit row consumes it directly.
         // The standalone main takes the loop here when its tail stays raw.

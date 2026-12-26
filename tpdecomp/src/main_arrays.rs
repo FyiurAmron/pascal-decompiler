@@ -7,6 +7,36 @@ use crate::s6::MInsn;
 use indexmap::IndexMap;
 use std::collections::HashMap;
 
+/// Counted immediate stores through a widened global counter.
+/// See probes/py/global_byte_store.py.
+pub(crate) struct ByteStore {
+    pub counter: i64,
+    pub base: i64,
+    pub low: u8,
+    pub high: u8,
+    pub value: u8,
+}
+
+pub(crate) fn byte_store_loop(code: &[MInsn]) -> Option<ByteStore> {
+    let &[0xc6, 6, a, b, low] = code.first()?.raw.as_slice() else { return None };
+    let code = code.get(..9)?;
+    let &[0xc6, 0x85, x, y, value] = code[6].raw.as_slice() else { return None };
+    let &[0x80, 0x3e, c, d, high] = code[7].raw.as_slice() else { return None };
+    let counter = i64::from(u16::from_le_bytes([a, b]));
+    let base = i64::from(u16::from_le_bytes([x, y]));
+    let end = base + i64::from(high);
+    if [a, b] != [c, d] || low >= high || high > 127 || end > 65535
+        || (base..=end).contains(&counter) || code[1].raw != [0xeb, 4]
+        || code[2].raw != [0xfe, 6, a, b] || code[3].raw != [0xa0, a, b]
+        || code[4].raw != [0x30, 0xe4] || code[5].raw != [0x8b, 0xf8]
+        || code[8].raw != [0x75, 0xe9] || code.iter().any(|i| i.reloc)
+        || code.windows(2).any(|p| p[0].end() != p[1].addr)
+    {
+        return None;
+    }
+    Some(ByteStore { counter, base, low, high, value })
+}
+
 impl SpanCtx {
     pub(crate) fn system_call(&self, ins: &MInsn, name: &str) -> bool {
         ins.far_call.is_some_and(|(seg, off)| self.system_seg == Some(seg)

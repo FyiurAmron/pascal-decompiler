@@ -17003,6 +17003,7 @@ fn sweep_byte_overlays(
             && scope.is_truthy()?
             && scope.get_item(0)?.eq("pre")?
         {
+            uc.getattr("_word_index_fills")?.call1((body, &raw))?;
             continue;
         }
         if scope.eq("main")? {

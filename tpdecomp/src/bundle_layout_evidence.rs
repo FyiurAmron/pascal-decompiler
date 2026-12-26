@@ -191,6 +191,7 @@ impl<'a> LayoutEvidence<'a> {
     ) -> (IndexMap<i64, TableLayout>, IndexMap<i64, TableLayout>) {
         let mut words = BTreeMap::<_, TableEvidence>::new();
         let mut bytes = BTreeMap::<_, TableEvidence>::new();
+        let mut biased = BTreeMap::<i64, i64>::new();
         for body in &self.units {
             let bounds = s1a::sweep_table_bounds(body, None);
             let bound = |end, space: &str, offset| {
@@ -198,6 +199,10 @@ impl<'a> LayoutEvidence<'a> {
                     .or_else(|| bounds.get(&(None, space.into(), offset)).copied())
             };
             for (pos, insn) in body.iter().enumerate() {
+                if let Some((base, limit)) = biased_byte_use(body, pos) {
+                    let old = biased.entry(base).or_default();
+                    *old = (*old).max(limit);
+                }
                 let Some((_, (space, offset, _, 2, base), signed, _, _, len)) =
                     s1a::write_int_plaintable_call(body, pos as i64, helpers) else { continue };
                 if space == "param" {
@@ -222,6 +227,25 @@ impl<'a> LayoutEvidence<'a> {
                 }
             }
         }
+        for code in self.main.windows(9) {
+            if let Some(store) = crate::main_arrays::byte_store_loop(code) {
+                let cell = bytes.entry(store.base).or_default();
+                cell.elements.insert(("byte", None));
+                cell.bound = cell.bound.max(Some(i64::from(store.high)));
+            }
+        }
+        for body in &self.pre_entry {
+            for (base, bound) in body.windows(7).filter_map(word_index_fill) {
+                let cell = bytes.entry(base).or_default();
+                cell.elements.insert(("byte", None));
+                cell.bound = cell.bound.max(Some(bound));
+            }
+        }
+        for (base, bound) in biased {
+            if let Some(cell) = bytes.get_mut(&base) {
+                cell.bound = cell.bound.max(Some(bound));
+            }
+        }
         (unanimous_overlays(words, 2), unanimous_overlays(bytes, 1))
     }
 
@@ -230,6 +254,48 @@ impl<'a> LayoutEvidence<'a> {
             .chain(self.units.iter().map(|body| (false, body.as_slice())))
             .chain(self.pre_entry.iter().map(|body| (true, body.as_slice())))
     }
+}
+
+/// Direct word-indexed fill loops (probes/py/word_index_byte.py).
+fn word_index_fill(seq: &[MInsn]) -> Option<(i64, i64)> {
+    let [init, skip, inc, load, store, cmp, jump] = seq else { return None };
+    let [0xc6, 0x85, lo, hi, _] = store.raw.as_slice() else { return None };
+    if s1a::index_di_load(load)?.0 == "param" || seq.iter().any(|i| i.reloc) {
+        return None;
+    }
+    let mut increment = load.raw.clone();
+    increment[0] = 0xff;
+    increment[1] &= 0xc7;
+    let mut initial = increment.clone();
+    initial[0] = 0xc7;
+    initial.extend([1, 0]);
+    if init.raw != initial || inc.raw != increment
+        || skip.raw.first() != Some(&0xeb) || skip.branch_target != Some(load.addr)
+        || jump.raw.first() != Some(&0x75) || jump.branch_target != Some(inc.addr)
+        || cmp.raw.get(1..load.raw.len())? != &load.raw[1..]
+    {
+        return None;
+    }
+    let bound = match (cmp.raw[0], &cmp.raw[load.raw.len()..]) {
+        (0x83, [n]) => i64::from(*n as i8),
+        (0x81, [a, b]) => i64::from(i16::from_le_bytes([*a, *b])),
+        _ => return None,
+    };
+    let base = i64::from(u16::from_le_bytes([*lo, *hi]));
+    (bound > 0 && base + bound < 65536).then_some((base, bound))
+}
+
+fn biased_byte_use(body: &[MInsn], pos: usize) -> Option<(i64, i64)> {
+    if !matches!(body[pos].raw.as_slice(), [0x8b, 0x46 | 0x86, ..]) {
+        return None;
+    }
+    let ((_, _, offset), _, adjust, load) = s1a::byte_counter_load_adjust(body, pos as i64, None)?;
+    let cmp = body.get(load as usize)?;
+    let &[0x80, 0xbd, x, y, _] = cmp.raw.as_slice() else { return None };
+    if cmp.reloc || adjust == 0 { return None; }
+    let base = i64::from(u16::from_le_bytes([x, y]));
+    let limit = s1a::biased_byte_bound(body, pos, load as usize, offset, adjust)?;
+    (base + limit < 65536).then_some((base, limit))
 }
 
 fn unanimous_overlays(raw: BTreeMap<i64, TableEvidence>, stride: i64) -> IndexMap<i64, TableLayout> {

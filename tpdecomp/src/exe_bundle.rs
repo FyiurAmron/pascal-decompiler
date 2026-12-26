@@ -754,11 +754,8 @@ fn reconstruct_bundle_attempt(
                     .map(|(_, at, _)| *at));
             }
             let visible = main_symbols.uses.iter().cloned().collect();
-            // The main variable map names declared cells. Unit renderers
-            // also bind the byte-table aliases over scalar storage.
-            let main_overlays = overlays.iter().copied().filter(|offset| {
-                main_symbols.table_layouts[offset].2 != "byte"
-            });
+            // Pre-entry procedures also index declared byte aliases.
+            let main_overlays = overlays.iter().copied();
             let mut variables = bundle_variable_symbols(&model.items, main_overlays, |address, kind| {
                 partition.qualifier(address, kind, None, &layout.units, &visible)
             });

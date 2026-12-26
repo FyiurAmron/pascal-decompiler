@@ -8719,6 +8719,23 @@ pub(crate) fn table_enclosing_bound(
     })
 }
 
+/// BCMPWA in probes/py/bytetable_probe.py, with a long counted-loop tail.
+pub(crate) fn biased_byte_bound(
+    body: &[MInsn], pos: usize, load: usize, offset: i64, adjust: i64,
+) -> Option<i64> {
+    body.get(load + 2..)?.windows(3).take(254).find_map(|tail| {
+        let [cmp, skip, back] = tail else { return None };
+        if cmp.raw.first() != Some(&0x81) || skip.raw != [0x74, 3]
+            || back.reloc || back.raw.first() != Some(&0xe9)
+            || skip.branch_target != Some(back.end()) || back.branch_target? >= body[pos].addr
+        {
+            return None;
+        }
+        let (space, slot, bound) = table_loop_test(cmp, skip, true)?;
+        (space == "local" && slot == offset).then_some(adjust + bound)
+    })
+}
+
 /// Twin of `disasm.read_int_tablecell_call`.
 pub fn read_int_tablecell_call(
     v: &[MInsn],
