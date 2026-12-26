@@ -11794,6 +11794,31 @@ impl Engine {
             && prev.branch_target == Some(insn_end(exit))
     }
 
+    // The successful character comparison skips the mismatch store
+    // and exit, landing on the compiler-owned counter test.
+    fn string_match_continue(&self, pos: i64, target: i64) -> bool {
+        let Ok(at) = usize::try_from(pos) else { return false };
+        let Some(start) = at.checked_sub(7) else { return false };
+        let Some([yes, set, jump, no, clear, exit]) = self.insns.get(at - 2..at + 4)
+            else { return false };
+        if !matches!(yes.raw.as_slice(), [0xc4, 0x7e, 1..=127])
+            || yes.raw != no.raw || set.raw != [0x26, 0xc6, 5, 1]
+            || clear.raw != [0x26, 0xc6, 5, 0]
+            || jump.raw.first() != Some(&0xeb) || exit.raw.first() != Some(&0xeb)
+            || exit.end() != target || self.insns[at - 2..at + 4].iter().any(|i| i.reloc)
+        {
+            return false;
+        }
+        let Some((index, _, _, _, mismatch)) = s1a::same_idx_char_cmp(&self.insns, start as i64)
+            else { return false };
+        let body = self.insns[start].addr;
+        mismatch == no.addr && self.found.conds.contains_key(&body)
+            && self.found.fors.values().any(|row| {
+                row.0 == body && row.1 == target && row.4 == Some(index)
+                    && exit.branch_target == Some(row.2)
+            })
+    }
+
     /// Twin of `attempt_bare_goto`: source-level goto.
     pub fn attempt_bare_goto(&mut self, pos: i64) -> RowVerdict {
         let first = crate::span::at(&self.insns, pos);
@@ -11888,6 +11913,10 @@ impl Engine {
         }
         if ok {
             let stop = stop.unwrap();
+            if first_short && self.string_match_continue(pos, target) {
+                self.commit_flat(pos, stop, "  Continue;".into());
+                return RowVerdict::Commit(stop);
+            }
             for n in pos..stop {
                 self.consumed.insert(n);
             }
