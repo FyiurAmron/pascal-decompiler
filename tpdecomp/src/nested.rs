@@ -97,13 +97,13 @@ pub fn mark_link(slots: &mut [ParamSlotMirror]) -> bool {
 pub fn frame_of(locals: &[(String, String, i64)]) -> OuterFrame {
     let mut frame = OuterFrame::new();
     for (name, typ, size) in locals {
+        let Some(depth) = crate::frame_layout::declared_depth(name, typ) else { continue };
         // carve_frame_arrays names array depths in hex and folds the
         // lower bound into the displacement used by indexed accesses.
         if let Some((bounds, cap)) = typ.strip_prefix("array[")
             .and_then(|s| s.strip_suffix(']'))
             .and_then(|s| s.split_once("] of string["))
         {
-            let Some(depth) = name.strip_prefix('L').and_then(|s| i64::from_str_radix(s, 16).ok()) else { continue };
             let Some((lo, hi)) = bounds.split_once("..") else { continue };
             let (Ok(lo @ 0..=1), Ok(hi), Ok(cap @ 1..=255)) =
                 (lo.parse::<i64>(), hi.parse::<u16>(), cap.parse::<i64>()) else { continue };
@@ -124,9 +124,7 @@ pub fn frame_of(locals: &[(String, String, i64)]) -> OuterFrame {
             // An unsupported local can still shadow a more distant declaration.
             _ => "opaque",
         };
-        if let Some(depth) = name.strip_prefix('L').and_then(|digits| digits.parse::<i64>().ok()) {
-            frame.insert(depth, (name.clone(), kind.to_owned()));
-        }
+        frame.insert(depth, (name.clone(), kind.to_owned()));
     }
     frame
 }
@@ -177,7 +175,7 @@ impl Engine {
         self.ancestor_local(1, displacement)
     }
 
-    fn ancestor_local(&self, hops: usize, displacement: i64) -> Option<(String, String)> {
+    pub(crate) fn ancestor_local(&self, hops: usize, displacement: i64) -> Option<(String, String)> {
         if hops == 0 || displacement >= 0 {
             return None;
         }

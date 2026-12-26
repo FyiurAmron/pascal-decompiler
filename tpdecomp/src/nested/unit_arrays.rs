@@ -5,6 +5,7 @@ use super::{unit::ancestor, word_copy::{recognize, Element, Index, Source}};
 use crate::ancestor_arrays::{Arrays, Evidence};
 use crate::exe::LinkedProcedureBody;
 use crate::frame_layout::LocalDeclarations;
+use crate::frame_layout::outer_strings;
 use crate::s1b::{Engine, SpanCtx, STATEMENT_CAP};
 use crate::unit_text::ProcedureText;
 use std::collections::{HashMap, HashSet};
@@ -12,6 +13,7 @@ use std::collections::{HashMap, HashSet};
 #[derive(Default)]
 pub(crate) struct Layout {
     evidence: HashMap<i64, Evidence>,
+    strings: HashMap<i64, outer_strings::Evidence>,
     views: HashMap<i64, (Arrays, LocalDeclarations)>,
     pub(crate) used: HashSet<(i64, String)>,
 }
@@ -19,12 +21,15 @@ pub(crate) struct Layout {
 impl Layout {
     pub(crate) fn observe(bodies: &[LinkedProcedureBody], ctx: &SpanCtx) -> Self {
         let mut layout = Self::default();
-        if ctx.g_plus && !ctx.compose && !ctx.nested_owners.is_empty() {
+        if ctx.g_plus && !ctx.nested_owners.is_empty() {
             for body in bodies {
                 let mut child = body.start;
                 for hops in 1..=ctx.nested_owners.len() {
                     let Some(&owner) = ctx.nested_owners.get(&child) else { break };
-                    layout.evidence.entry(owner).or_default().observe(&body.instructions, hops);
+                    if !ctx.compose {
+                        layout.evidence.entry(owner).or_default().observe(&body.instructions, hops);
+                    }
+                    layout.strings.entry(owner).or_default().observe(&body.instructions, hops, ctx);
                     child = owner;
                 }
             }
@@ -33,15 +38,26 @@ impl Layout {
     }
 
     pub(crate) fn declare(&mut self, text: &mut ProcedureText, sub_sp: i64) {
+        self.declare_views(text, sub_sp);
+        // A provisional packed view may still need its original pad.
+        if self.views.get(&text.start).is_some_and(|(_, aliases)| !aliases.is_empty()) {
+            return;
+        }
+        if let Some(strings) = self.strings.remove(&text.start) {
+            strings.declare(&mut text.locals, sub_sp, &text.statements);
+        }
+    }
+
+    fn declare_views(&mut self, text: &mut ProcedureText, sub_sp: i64) {
         if let Some(evidence) = self.evidence.remove(&text.start) {
             // A saved loop bound or a string workspace may have been
             // trimmed from the bottom. Only treat missing bytes as leading
             // temporaries if a named local confirms the inferred depth.
             let mut depth = sub_sp;
             let mut anchored = false;
-            for (name, _, size) in text.locals.iter().rev() {
+            for (name, ty, size) in text.locals.iter().rev() {
                 if *size == 0 { continue }
-                if let Some(d) = name.strip_prefix('L').and_then(|n| n.parse::<i64>().ok()) {
+                if let Some(d) = crate::frame_layout::declared_depth(name, ty) {
                     if d != depth { return }
                     anchored = true;
                 }

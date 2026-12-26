@@ -4,10 +4,33 @@
 use super::{Engine, MInsn, s1b_help};
 use crate::span::i_le;
 
+const LINK: [u8; 3] = [0x8b, 0x7e, 4];
+
+// Only these instructions can change the lexical level of an already
+// proven DI. Neither form changes AX or a saved summand in DX.
+fn follow_links(mut code: &[MInsn], mut hops: usize) -> (usize, &[MInsn]) {
+    if code.first().is_some_and(|i| i.raw == LINK) {
+        hops = 1;
+        code = &code[1..];
+    }
+    while code.first().is_some_and(|i| i.raw == [0x36, 0x8b, 0x7d, 4]) {
+        hops += 1;
+        code = &code[1..];
+    }
+    (hops, code)
+}
+
+struct Row<'a> {
+    index: &'a [MInsn],
+    hops: usize,
+    bias: &'a [u8],
+    text: String,
+}
+
 impl Engine {
-    fn outer_row(&self, arm: &[MInsn], stride: i64) -> Option<String> {
-        let [link, rest @ .., add, bias, ss, di] = arm else { return None };
-        if link.raw != [0x8b, 0x7e, 4] || add.raw != [0x03, 0xf8]
+    fn outer_row<'a>(&self, arm: &'a [MInsn], stride: i64) -> Option<Row<'a>> {
+        let [prefix @ .., add, bias, ss, di] = arm else { return None };
+        if prefix.first()?.raw != LINK || arm.iter().any(|i| i.reloc) || add.raw != [0x03, 0xf8]
             || ss.raw != [0x16] || di.raw != [0x57]
         {
             return None;
@@ -16,15 +39,18 @@ impl Engine {
             [0x81, 0xc7, _, _] | [0x83, 0xc7, _] => -i_le(&bias.raw[2..]),
             _ => return None,
         };
-        let mut index = self.row_index_byte(rest.first()?, rest.get(1)?)?;
+        let (mut hops, rest) = follow_links(prefix, 0);
+        let mut index = self.row_index_at(hops, rest.first()?, rest.get(1)?)?;
         let mut rest = rest.get(2..)?;
         if rest.first()?.raw == [0x8b, 0xd0] {
-            let rhs = self.row_index_byte(rest.get(1)?, rest.get(2)?)?;
-            if rest.get(3)?.raw != [0x03, 0xc2] {
+            (hops, rest) = follow_links(&rest[1..], hops);
+            let left = self.row_index_at(hops, rest.first()?, rest.get(1)?)?;
+            if rest.get(2)?.raw != [0x03, 0xc2] {
                 return None;
             }
-            index.push_str(&format!(" + {rhs}"));
-            rest = &rest[4..];
+            // TPC evaluates the right operand first and saves it in DX.
+            index = format!("{left} + {index}");
+            rest = &rest[3..];
         }
         if rest.first()?.raw == [0x48] {
             index.push_str(" - 1");
@@ -36,16 +62,15 @@ impl Engine {
         if super::outer_string::row_stride(scale)? != stride {
             return None;
         }
-        // DI still names the immediate owner. For a more distant array
-        // TPC reloads the link, then walks the remaining SS:[DI+4] slots.
-        let hops = match links {
-            [] => 1,
-            [reload, more @ ..] if reload.raw == link.raw && !more.is_empty()
-                && more.iter().all(|i| i.raw == [0x36, 0x8b, 0x7d, 4]) => 1 + more.len(),
-            _ => return None,
-        };
+        let (hops, tail) = follow_links(links, hops);
+        if !tail.is_empty() {
+            return None;
+        }
         let name = self.outer_string_array(hops, folded, stride)?;
-        Some(format!("{name}[{index}]"))
+        Some(Row {
+            index: &prefix[..prefix.len() - links.len()],
+            hops, bias: &bias.raw, text: format!("{name}[{index}]"),
+        })
     }
 
     pub(super) fn outer_string_concat(&mut self, pos: i64) -> Option<i64> {
@@ -56,7 +81,7 @@ impl Engine {
         }
         let code = self.insns.get(pos as usize..)?;
         let (temp, _) = crate::m1::lea_str_arm(code, 0)?;
-        if !(256..=self.ctx.sub_sp).contains(&temp) || code.get(3)?.raw != [0x8b, 0x7e, 4] {
+        if !(256..=self.ctx.sub_sp).contains(&temp) || code.get(3)?.raw != LINK {
             return None;
         }
         let copy = 3 + code[3..].iter().position(|i| i.far_call.is_some())?;
@@ -69,20 +94,28 @@ impl Engine {
         if !self.helper_named(pos + append as i64, "str_append") {
             return None;
         }
-        let arm = &code[3..copy];
-        let push = append + 1 + arm.len();
-        let write = code.get(append + 1..push)?;
-        if !arm.iter().zip(write).all(|(a, b)| !a.reloc && !b.reloc && a.raw == b.raw) {
-            return None;
-        }
+        let write = append + 1;
+        let call_at = write + code.get(write..)?.iter().position(|i| i.far_call.is_some())?;
+        let push = call_at - 1;
         let capacity = s1b_help::push_immediate(code.get(push)?)?;
-        let call = code.get(push + 1)?;
-        if !(1..=255).contains(&capacity) || !self.helper_named(pos + push as i64 + 1, "str_insert") {
+        let call = code.get(call_at)?;
+        if !(1..=255).contains(&capacity) || !self.helper_named(pos + call_at as i64, "str_insert") {
             return None;
         }
-        let row = self.outer_row(arm, capacity + 1)?;
+        let read = self.outer_row(&code[3..copy], capacity + 1)?;
+        let write_arm = code.get(write..push)?;
+        let dest = self.outer_row(write_arm, capacity + 1)?;
+        // The link may be reloaded before ADD DI,AX or continued from
+        // the index frame. Require identical index evaluation through IMUL.
+        if read.hops != dest.hops || read.bias != dest.bias
+            || !read.index.iter().map(|i| &i.raw).eq(dest.index.iter().map(|i| &i.raw))
+        {
+            return None;
+        }
+        let row = read.text;
         let stop = self.take_rtl(pos, call.end() - code[0].addr)?;
-        if code[1..=push + 1].iter().any(|i| self.label_addrs.contains(&i.addr))
+        if code[..=call_at].windows(2).any(|p| p[0].end() != p[1].addr
+            || self.label_addrs.contains(&p[1].addr) || self.jumpers.contains_key(&p[1].addr))
             || (!self.temp_scratch_free(temp, Some(stop)) && !self.temp_dead_slot(temp, pos, stop))
         {
             return None;
@@ -109,6 +142,10 @@ mod tests {
     // TPD0C6B.PAS:4698 and :16556, with synthetic stack layouts, literal
     // offsets and System entry points. Both arrays have a lower bound of 1.
     fn scan(sum: bool) -> Engine {
+        scan_with(sum, None)
+    }
+
+    fn scan_with(sum: bool, write_links: Option<&[u8]>) -> Engine {
         let mut arm = vec![0x8bu8, 0x7e, 4];
         if sum {
             arm.extend([
@@ -122,11 +159,22 @@ mod tests {
                 0x8b, 0x7e, 4, 0x36, 0x8b, 0x7d, 4,
             ]);
         }
+        // A saved right operand survives the walk to the second index.
+        if sum {
+            if let Some(links) = write_links {
+                let save = arm.windows(2).position(|w| w == [0x8b, 0xd0]).unwrap();
+                arm.splice(save + 2..save + 2, links.iter().copied());
+            }
+        }
         let capacity = if sum { 26 } else { 28 };
         arm.extend([0x03, 0xf8, 0x81, 0xc7, 0xff - capacity, 0xfd, 0x16, 0x57]);
         let mut code = vec![0x8d, 0xbe, 0, 0xff, 0x16, 0x57];
         code.extend(&arm);
         code.extend([0x9a, 1, 0, 8, 0, 0xbf, 17, 0, 0x0e, 0x57, 0x9a, 2, 0, 8, 0]);
+        if let Some(links) = write_links.filter(|_| !sum) {
+            let reload = arm.windows(3).rposition(|w| w == LINK).unwrap();
+            arm.splice(reload..reload + 7, links.iter().copied());
+        }
         code.extend(arm);
         code.extend([0x6a, capacity, 0x9a, 3, 0, 8, 0, 0xeb, 0]);
         let mut ctx = SpanCtx {
@@ -163,7 +211,7 @@ mod tests {
 
     #[test]
     fn writes_back_and_leaves_jump() {
-        for (sum, index) in [(true, "L256 + L254 - 1"), (false, "L2")] {
+        for (sum, index) in [(true, "L254 + L256 - 1"), (false, "L2")] {
             let mut e = scan(sum);
             let jump = e.insns.len() as i64 - 1;
             assert!(matches!(e.attempt_expr_chain(0), RowVerdict::Commit(stop) if stop == jump));
@@ -172,6 +220,41 @@ mod tests {
             assert_eq!(e.ctx.chain_temps, [(256, 1)]);
             assert_eq!(e.found.order, [17]);
         }
+    }
+
+    #[test]
+    fn sum_resolves_each_operand_in_its_own_frame() {
+        let mut e = scan_with(true, Some(&[0x8b, 0x7e, 4, 0x36, 0x8b, 0x7d, 4]));
+        let mut grandparent = e.ctx.outer_frames[&0].clone();
+        grandparent.shift_remove(&256);
+        grandparent.get_mut(&254).unwrap().0 = "Base".into();
+        e.ctx.outer_frames.insert(1, grandparent);
+        e.ctx.outer_frames.get_mut(&0).unwrap().shift_remove(&512);
+        let jump = e.insns.len() as i64 - 1;
+        assert_eq!(e.outer_string_concat(0), Some(jump));
+        assert_eq!(e.found.flats[&0].1, ["  L200[Base + L256 - 1] := L200[Base + L256 - 1] + 'ab';"]);
+    }
+
+    #[test]
+    fn byte_declared_counter_preserves_cbw_across_link_reload() {
+        for links in [None, Some(&[0x36, 0x8b, 0x7d, 4][..])] {
+            let mut e = scan_with(false, links);
+            e.ctx.outer_frames.get_mut(&0).unwrap().insert(2, ("I".into(), "byte".into()));
+            let jump = e.insns.len() as i64 - 1;
+            assert_eq!(e.outer_string_concat(0), Some(jump));
+            assert_eq!(e.found.flats[&0].1, ["  L200[ShortInt(I)] := L200[ShortInt(I)] + 'ab';"]);
+            assert!(!e.consumed.contains(&jump));
+        }
+    }
+
+    #[test]
+    fn reject_changed_hop_even_when_the_index_and_layout_match() {
+        let mut e = scan_with(false, Some(&[]));
+        let mut array = e.ctx.outer_frames[&1][&512].clone();
+        array.0 = "NearRows".into();
+        e.ctx.outer_frames.get_mut(&0).unwrap().insert(512, array);
+        assert_eq!(e.outer_string_concat(0), None);
+        assert!(e.found.order.is_empty() && e.ctx.chain_temps.is_empty());
     }
 
     #[test]

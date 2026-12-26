@@ -14,10 +14,15 @@ pub(super) fn row_stride(mul: &MInsn) -> Option<i64> {
 
 impl Engine {
     pub(super) fn row_index_byte(&self, load: &MInsn, extend: &MInsn) -> Option<String> {
+        self.row_index_at(1, load, extend)
+    }
+
+    pub(super) fn row_index_at(&self, hops: usize, load: &MInsn, extend: &MInsn) -> Option<String> {
         let [0x36, 0x8a, 0x45 | 0x85, disp @ ..] = load.raw.as_slice() else { return None };
-        let (name, kind) = self.outer_local(crate::frame_layout::displacement(disp)?)?;
+        let (name, kind) = self.ancestor_local(hops, crate::frame_layout::displacement(disp)?)?;
         match (kind.as_str(), extend.raw.as_slice()) {
             ("byte", [0x30, 0xe4]) | ("shortint", [0x98]) => Some(name),
+            ("byte", [0x98]) => Some(format!("ShortInt({name})")),
             _ => None,
         }
     }

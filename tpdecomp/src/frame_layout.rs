@@ -11,6 +11,8 @@ use crate::s6::MInsn;
 use crate::span::has_pfx;
 use crate::x86_ids::*;
 
+pub(crate) mod outer_strings;
+
 #[derive(Clone, Default)]
 pub struct FrameEvidence {
     pub caps: BTreeMap<i64, i64>,
@@ -27,6 +29,12 @@ pub struct FrameEvidence {
 
 pub type LocalDeclarations = Vec<(String, String, i64)>;
 pub type LocalNames = IndexMap<i64, (String, String)>;
+
+/// Frame string arrays use a hexadecimal suffix; ordinary locals use decimal.
+pub(crate) fn declared_depth(name: &str, ty: &str) -> Option<i64> {
+    let radix = if ty.starts_with("array[") && ty.contains("] of string[") { 16 } else { 10 };
+    i64::from_str_radix(name.strip_prefix('L')?, radix).ok()
+}
 
 /// Collect the instruction evidence used to declare a linked body's locals.
 pub fn linked_frame_evidence(
@@ -700,16 +708,25 @@ fn carve_frame_arrays(
             if width > *size || width % 2 != 0 || end % 2 != 0 {
                 continue;
             }
-            let prefix = *size - width;
-            let mut replacement = Vec::new();
-            if prefix > 0 {
-                replacement.push((name.clone(), format!("array[0..{}] of Byte", prefix - 1), prefix));
-            }
+            split_string_pad(declarations, index, end, lo, bound, stride);
             let name = format!("L{end:X}");
             names.insert(end, (name.clone(), format!("array:{folded}:{stride}:{lo}")));
-            replacement.push((name, format!("array[{lo}..{}] of string[{}]", bound - 1, stride - 1), width));
-            declarations.splice(index..index + 1, replacement);
             break;
         }
     }
+}
+
+fn split_string_pad(
+    declarations: &mut LocalDeclarations, index: usize, end: i64, lo: i64, bound: i64, stride: i64,
+) {
+    let (name, _, size) = &declarations[index];
+    let width = (bound - lo) * stride;
+    let prefix = size - width;
+    let mut replacement = Vec::new();
+    if prefix > 0 {
+        let ty = if prefix == 1 { "Byte".into() } else { format!("array[0..{}] of Byte", prefix - 1) };
+        replacement.push((name.clone(), ty, prefix));
+    }
+    replacement.push((format!("L{end:X}"), format!("array[{lo}..{}] of string[{}]", bound - 1, stride - 1), width));
+    declarations.splice(index..index + 1, replacement);
 }
