@@ -433,6 +433,7 @@ pub(crate) fn render_linked_procedures_with_relay(
             text.result = Some("Integer".into());
         }
         if owners_first {
+            crate::nested::capture_pointer_views(&mut context, start, &text.locals);
             if let Some(changes) = forwarded.get(&start) {
                 forwarded_slots::apply(changes, &text.locals, &mut context);
             }

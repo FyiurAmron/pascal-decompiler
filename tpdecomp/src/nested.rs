@@ -131,6 +131,22 @@ pub fn frame_of(locals: &[(String, String, i64)]) -> OuterFrame {
     frame
 }
 
+/// Preserve the scalar entries in frame_of when GetMem also declared a
+/// pointer over the same two Words. Never synthesize a view from adjacency.
+pub(crate) fn capture_pointer_views(ctx: &mut crate::s1b::SpanCtx, owner: i64, locals: &[(String, String, i64)]) {
+    for (name, ty, size) in locals {
+        let Some(anchor) = ty.strip_prefix("Pointer absolute ") else { continue };
+        let Some(depth) = crate::frame_layout::declared_depth(anchor, "Word") else { continue };
+        if *size == 0 && depth >= 4 && *name == format!("HeapL{depth}")
+            && locals.windows(2).any(|p| p[0].1 == "Word" && p[0].2 == 2
+                && p[0].0 == format!("L{}", depth - 2)
+                && p[1].0 == anchor && p[1].1 == "Word" && p[1].2 == 2)
+        {
+            ctx.outer_pointer_views.insert((owner, depth), name.clone());
+        }
+    }
+}
+
 /// Put the text of each nested procedure before the `begin` of its owner.
 /// `texts` holds the declarations of the nested procedures by owner name.
 pub fn splice(lines: &mut Vec<String>, texts: &IndexMap<String, Vec<String>>) -> bool {

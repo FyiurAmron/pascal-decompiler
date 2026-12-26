@@ -364,6 +364,8 @@ pub struct SpanCtx {
     pub constructors: HashSet<i64>,
     /// The frame of the owner of each nested procedure.
     pub outer_frames: IndexMap<i64, crate::nested::OuterFrame>,
+    /// Declared Pointer aliases over two Words, keyed by owner and depth.
+    pub outer_pointer_views: IndexMap<(i64, i64), String>,
     /// Proven lexical owners in the current program or unit, keyed by near entry.
     pub nested_owners: HashMap<i64, i64>,
     /// Unit parameter names that a descendant's own A<n> would hide.
