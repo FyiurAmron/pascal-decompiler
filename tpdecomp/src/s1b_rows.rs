@@ -1114,8 +1114,35 @@ impl Engine {
         Some(stop)
     }
 
+    // JL skips one flag store. Its destination may also be the common
+    // case exit; leave the store to the existing Boolean result row.
+    fn signed_global_flag_guard(&mut self, pos: i64) -> Option<i64> {
+        let [load, cmp, skip, store] = self.insns.get(pos as usize..pos as usize + 4)?
+            else { return None };
+        let &[0xa1, lo, hi] = load.raw.as_slice() else { return None };
+        let depth = self.frame_disp(pos + 1, 0x3b, 0)?;
+        let (flag, value, size) = s1a::frame_byte_const(store)?;
+        if load.reloc || skip.reloc || (depth <= 128) != (cmp.raw.len() == 3)
+            || (flag <= 128) != (size == 4) || value > 1
+            || skip.raw != [0x7c, size as u8] || skip.branch_target != Some(store.end())
+            || [cmp, skip, store].iter().any(|i| self.jumpers.contains_key(&i.addr))
+            || self.take(pos, store.end() - load.addr)? != pos + 4
+        {
+            return None;
+        }
+        let addr = i64::from(u16::from_le_bytes([lo, hi]));
+        let left = s1b_help::word_ref_text(&self.ctx, "mem", addr, "integer")?;
+        let right = s1b_help::word_signed_text(&self.ctx, "frame", -depth, "integer")?;
+        let head = ("mem".into(), addr, -depth, false, 2, "jl".into(),
+                    store.end(), skip.end() - load.addr);
+        self.commit_cond(Some(head), pos, Some(&format!("{left} >= {right}")))
+    }
+
     /// Twin of `attempt_num_if`: weak numeric if header.
     pub fn attempt_num_if(&mut self, pos: i64) -> RowVerdict {
+        if let Some(stop) = self.signed_global_flag_guard(pos) {
+            return RowVerdict::Commit(stop);
+        }
         if let Some(stop) = self.guarded_word_add(pos) {
             return RowVerdict::Commit(stop);
         }
