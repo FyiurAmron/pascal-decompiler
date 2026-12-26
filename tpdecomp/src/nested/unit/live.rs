@@ -110,6 +110,14 @@ impl Engine {
         {
             return None;
         }
+        if let [load, write] = code {
+            let disp = store(write)?;
+            let (name, kind) = self.outer_local(disp)?;
+            if kind != "byte" || write.end() != self.ctx.body_end { return None; }
+            self.far_span(pos, pos + 2)?;
+            let stop = self.take(pos, write.end() - load.addr)?;
+            return self.commit_line(pos, stop, format!("  {name} := {};", write.raw.last()?));
+        }
         let (1, at) = path(code)? else { return None };
         let target = self.link_only_target(code, 1, at)?;
         if target >= self.own_start()? {

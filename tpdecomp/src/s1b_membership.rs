@@ -43,6 +43,8 @@ impl Engine {
                 Some((format!("Byte({name})"), "byte".into()))
             })?;
             (source, kind, start)
+        } else if let Some(source) = self.captured_selector(start) {
+            (source, "byte".into(), start + 1)
         } else if let Some((source, load)) = self.mem_byte_source(start) {
             (source, "byte".into(), load)
         } else {

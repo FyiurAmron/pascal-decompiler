@@ -21,6 +21,8 @@ pub struct Arrays(
     BTreeMap<Key, (String, i64, i64)>,
     // One-based three-byte rows, keyed by the depth of the first real row.
     pub(crate) BTreeMap<i64, String>,
+    // Zero-based Byte matrices keyed by buffer depth and row pitch.
+    pub(crate) BTreeMap<(i64, i64), String>,
 );
 
 /// Absolute aliases consume no space. Return the temporary area and the
@@ -287,6 +289,7 @@ impl Arrays {
     pub(crate) fn has_alias(&self, alias: &str) -> bool {
         self.0.values().any(|(name, _, _)| name.eq_ignore_ascii_case(alias))
             || self.1.values().any(|name| name.eq_ignore_ascii_case(alias))
+            || self.2.values().any(|name| name.eq_ignore_ascii_case(alias))
     }
 
     /// Render only the exact displacement and strides observed for this owner.

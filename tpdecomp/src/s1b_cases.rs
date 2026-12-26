@@ -139,6 +139,18 @@ fn arm_test(v: &[MInsn], pos: usize, byte: bool, signed: bool) -> Option<ArmTest
                 let body = v.get(at + 2)?.addr;
                 return finish(labels, hits, body, target, at + 2 - pos);
             }
+            // Long signed ranges invert both conditions around near JMPs.
+            0x7d if byte && signed => {
+                let [skip, upper, hit, miss, body] = v.get(at + 2..at + 7)? else { return None };
+                let high = compared(upper, true)?;
+                if target != upper.addr || low > high || jump(hit)? != (0x7e, body.addr)
+                    || skip.reloc || miss.reloc || skip.raw.first() != Some(&0xe9)
+                    || miss.raw.first() != Some(&0xe9) || skip.branch_target != miss.branch_target {
+                    return None;
+                }
+                labels.push(Label::Range(low, high));
+                return finish(labels, hits, body.addr, miss.branch_target?, at + 6 - pos);
+            }
             _ if opcode == below => {
                 let high = compared(v.get(at + 2)?, byte)?;
                 let (closing, end) = jump(v.get(at + 3)?)?;
@@ -221,7 +233,8 @@ impl Engine {
                 };
                 Some((format!("{lhs} mod {divisor}"), "integer".into(), pos as i64 + 5))
             }
-            [0xc4, ..] | [0x8b, 0x7e, 4] | [0x26, 0x8a, ..] => self.far_case_selector(pos as i64),
+            [0xc4, ..] | [0x8b, 0x7e, 4] | [0x26, 0x8a, ..] => self.far_case_selector(pos as i64)
+                .or_else(|| Some((self.captured_selector(pos)?, "byte".into(), pos as i64 + 2))),
             _ => None,
         }
     }
@@ -266,9 +279,12 @@ impl Engine {
         if unit && !self.ctx.g_plus {
             return None;
         }
-        let (mut text, mut kind, byte) = self.case_selector(pos)?;
+        let matrix = self.matrix_selector(pos);
+        let (mut text, mut kind, byte) = if let Some((element, _)) = &matrix {
+            (format!("ShortInt({element})"), "shortint".into(), true)
+        } else { self.case_selector(pos)? };
         let v = &self.insns;
-        if unit {
+        if unit && matrix.is_none() {
             // A signed range over a local Byte retains AL on each miss.
             if kind != "byte" || !matches!(v[pos].raw.as_slice(), [0x8a, 0x46, 128..=255])
                 || v.get(pos + 2)?.raw.first() != Some(&0x7c) { return None; }
@@ -279,11 +295,12 @@ impl Engine {
         let index = |addr: i64| self.by_addr.get(&addr).map(|&at| at as usize);
         let span_end = v.last()?.end();
         let mut arms: Vec<CaseArm> = Vec::new();
-        let mut claim = vec![pos];
+        let first_test = pos + if matrix.is_some() { 18 } else { 1 };
+        let mut claim: Vec<_> = (pos..first_test).collect();
         let mut end: Option<i64> = None;
         let mut else_addr = None;
         let mut seen = HashSet::new();
-        let mut cur = pos + 1;
+        let mut cur = first_test;
         let mut ranged = false;
         loop {
             let test = arm_test(v, cur, byte, signed)?;
@@ -340,7 +357,12 @@ impl Engine {
         let end = end?;
         if unit && (arms.len() < 2 || claim.iter().any(|&at| self.ctx.unlifted_sites.contains(&v[at].addr))
             || claim.iter().any(|&at| self.jumpers.get(&v[at].addr).is_some_and(|sources| {
-                at != pos && sources.iter().any(|&addr| index(addr).is_none_or(|i| !claim.contains(&i)))
+                at != pos && sources.iter().any(|&addr| {
+                    // A nested case may converge on its enclosing arm's
+                    // exit jump. It may never enter another arm's test.
+                    !arms.iter().any(|arm| arm.3 == Some(v[at].addr) && (arm.1..arm.2).contains(&addr))
+                        && index(addr).is_none_or(|i| !claim.contains(&i))
+                })
             }))) {
             return None;
         }
@@ -367,15 +389,29 @@ impl Engine {
             return None;
         }
         self.consumed.extend(claim.iter().map(|&at| at as i64));
-        let first = v[pos + 1].addr;
+        if let Some((_, key)) = matrix { self.found.array_refs.insert(key); }
+        let first = v[first_test].addr;
         self.found.cases.insert(start, (first, end, header, arms, else_addr));
-        Some(pos + 1)
+        Some(first_test)
     }
 }
 
 #[cfg(all(test, not(feature = "python")))]
 mod native_tests {
     use super::*;
+
+    #[test]
+    fn signed_long_range_requires_a_shared_miss() {
+        let bytes = [0x3c, 0, 0x74, 14, 0x3c, 11, 0x7d, 3, 0xe9, 0xfe, 0,
+            0x3c, 14, 0x7e, 3, 0xe9, 0xf7, 0, 0x90];
+        let mut v = crate::s6::disassemble_rs(&bytes, 0, &Default::default());
+        let test = arm_test(&v, 0, true, true).unwrap();
+        assert_eq!(test.labels, [Label::Value(0), Label::Range(11, 14)]);
+        assert_eq!((test.body, test.miss), (18, 265));
+        assert!(arm_test(&v, 0, true, false).is_none());
+        v[7].branch_target = Some(264);
+        assert!(arm_test(&v, 0, true, true).is_none());
+    }
 
     #[test]
     fn signed_byte_ranges_leave_arm_bodies_available() {

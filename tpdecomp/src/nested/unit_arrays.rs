@@ -12,6 +12,8 @@ use std::collections::{HashMap, HashSet};
 
 #[path = "index_store.rs"]
 mod index_store;
+#[path = "matrix_store.rs"]
+mod matrix_store;
 #[path = "lookup_store.rs"]
 mod lookup_store;
 #[path = "division_store.rs"]
@@ -26,6 +28,7 @@ pub(crate) use lookup_store::rebase_lookups;
 pub(crate) struct Layout {
     evidence: HashMap<i64, Evidence>,
     triples: HashMap<i64, std::collections::BTreeSet<i64>>,
+    matrices: HashMap<i64, std::collections::BTreeSet<(i64, i64)>>,
     strings: HashMap<i64, outer_strings::Evidence>,
     fixed: HashMap<i64, fixed_strings::Evidence>,
     views: HashMap<i64, (Arrays, LocalDeclarations)>,
@@ -43,6 +46,9 @@ impl Layout {
                     if !ctx.compose {
                         layout.evidence.entry(owner).or_default().observe(&body.instructions, hops);
                         if hops == 1 {
+                            layout.matrices.entry(owner).or_default().extend(
+                                body.instructions.iter().enumerate().filter_map(|(i, _)|
+                                    matrix_store::shape(&body.instructions[i..])));
                             layout.triples.entry(owner).or_default().extend(
                                 body.instructions.windows(7).filter_map(triple_store::buffer_depth));
                         }
@@ -102,6 +108,9 @@ impl Layout {
             let count = text.locals.len();
             let frame = depth + text.locals.iter().map(|(_, _, size)| size).sum::<i64>();
             let mut arrays = evidence.declare(&mut text.locals, frame);
+            if let Some(keys) = self.matrices.remove(&text.start).filter(|set| !set.is_empty()) {
+                matrix_store::declare(&mut arrays, &mut text.locals, &keys);
+            }
             if let Some(depths) = self.triples.remove(&text.start).filter(|set| !set.is_empty()) {
                 triple_store::declare(&mut arrays, &mut text.locals, &depths);
             }
@@ -185,6 +194,8 @@ impl Engine {
             return None;
         }
         if let Some(stop) = self.unit_triple_store(pos)
+            .or_else(|| self.unit_matrix_store(pos))
+            .or_else(|| self.cell_matrix_store(pos))
             .or_else(|| self.unit_literal_cell(pos))
             .or_else(|| self.unit_product_store(pos)).or_else(|| self.unit_lookup_store(pos))
             .or_else(|| self.unit_division_store(pos))

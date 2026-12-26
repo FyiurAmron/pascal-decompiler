@@ -36,6 +36,7 @@ impl Engine {
                 let entry = self.ctx.variables.get(&off)?;
                 (s1b_help::var_text(&self.ctx, off, entry), entry.1.clone())
             }
+            Source::Outer(hops, d) if d < 0 => self.ancestor_local(hops, d)?,
             Source::Outer(hops, d) => self.ancestor_scalar(hops, d, if widen == Widen::Word { 2 } else { 1 })?,
             Source::Es(_) => return None,
         };
@@ -88,7 +89,7 @@ impl Engine {
         Some((stop, target, key))
     }
 
-    fn cell_destination(&self, pos: i64, width: i64) -> Option<(i64, String, (i64, String))> {
+    pub(super) fn cell_destination(&self, pos: i64, width: i64) -> Option<(i64, String, (i64, String))> {
         if !self.ctx.g_plus || !matches!(width, 1 | 2) { return None }
         let code = self.insns.get(pos as usize..)?;
         let column = parse(code, LiveDi::None)?;
@@ -117,7 +118,10 @@ impl Engine {
         let depth = links(&code[at..])?;
         at += depth;
         let [add_ax, add_dx, store] = code.get(at..at + 3)? else { return None };
-        let (disp, actual) = crate::ancestor_arrays::field_access(store)?;
+        let (disp, actual) = match imul_immediate(store) {
+            Some((0, ImulSource::Outer(d), _)) if d < 0 => (d, 2),
+            _ => crate::ancestor_arrays::field_access(store)?,
+        };
         if add_ax.raw != [3, 0xf8] || add_dx.raw != [3, 0xfa]
             || actual != width || (store.raw[2] & 0xc0 == 0x40) != i8::try_from(disp).is_ok()
         {
