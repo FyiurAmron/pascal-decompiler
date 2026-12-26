@@ -9213,8 +9213,73 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
+    /// TPC widens the length byte from ES:DI to AX before either
+    /// saving a bound or comparing it with a word-sized local. Keep
+    /// the saved slot explicit: other loops may share its frame space.
+    fn pointer_length_use(&mut self, pos: i64) -> Option<i64> {
+        let row = self.insns.get(pos as usize..pos as usize + 7)?;
+        let field = match row[4].raw.as_slice() {
+            [0x26, 0x8a, 0x05] => 0,
+            [0x26, 0x8a, 0x45, d @ 1..=127] => i64::from(*d),
+            _ => return None,
+        };
+        if row[5].raw != [0x30, 0xe4] || row.iter().any(|i| i.reloc)
+            || !matches!(row[3].raw.as_slice(), [0xc4, 0xbd, _, _])
+        {
+            return None;
+        }
+        let index = self.frame_disp(pos, 0x8b, 7)?;
+        let (("local", id, 0, 4, base), 4) = crate::m1::ptr_table_arm(&self.insns, pos)? else {
+            return None;
+        };
+        if id != index || !matches!(self.ctx.frame_locals.get(&index)?.1.as_str(), "integer" | "word") {
+            return None;
+        }
+        let name = s1b_help::ptr_table_text(&self.ctx, "local", id, 0, 4, base, field, None)?;
+        let op = *row[6].raw.first()?;
+        let stop = match op {
+            0x89 => pos + 7,
+            0x3b => pos + 8,
+            _ => return None,
+        };
+        let depth = self.frame_disp(pos + 6, i64::from(op), 0)?;
+        let local = self.ctx.frame_locals.get(&depth)?;
+        if !matches!(local.1.as_str(), "integer" | "word")
+            || stop > self.insns.len() as i64
+            || (pos..stop).any(|k| self.consumed.contains(&k)
+                || (k != pos && self.jumpers.contains_key(&self.insns[k as usize].addr)))
+        {
+            return None;
+        }
+        if op == 0x89 {
+            let line = format!("  {} := Length({name});", local.0);
+            if line.len() > crate::s1b::STATEMENT_CAP {
+                return None;
+            }
+            self.commit_flat(pos, stop, line);
+        } else {
+            let jump = &self.insns[(stop - 1) as usize];
+            let body = insn_end(jump);
+            let join = jump.branch_target?;
+            let header = format!("  if Length({name}) = {} then", local.0);
+            if jump.reloc || !matches!(jump.raw.as_slice(), [0x75, _])
+                || join <= body || (join != self.ctx.body_end && !self.by_addr.contains_key(&join))
+                || header.len() > crate::s1b::STATEMENT_CAP
+                || !self.or_chain_ok(pos, stop, body, join, body)
+            {
+                return None;
+            }
+            self.found.conds.insert(row[0].addr, (join, header, body));
+            self.consumed.extend(pos..stop);
+        }
+        Some(stop)
+    }
+
     /// Twin of `attempt_ptr_empty`: pointer field empty test.
     pub fn attempt_ptr_empty(&mut self, pos: i64) -> RowVerdict {
+        if let Some(stop) = self.pointer_length_use(pos) {
+            return RowVerdict::Commit(stop);
+        }
         let first_addr = crate::span::at(&self.insns, pos).addr;
         let cond = std::panic::catch_unwind(|| {
             s1a::ptr_table_empty_cmp(&self.insns, pos)
