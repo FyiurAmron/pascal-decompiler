@@ -32,7 +32,7 @@ fn path(code: &[MInsn]) -> Option<(usize, usize)> {
     Some((depth, at))
 }
 
-fn ancestor(owners: &HashMap<i64, i64>, mut caller: i64, depth: usize) -> Option<i64> {
+pub(super) fn ancestor(owners: &HashMap<i64, i64>, mut caller: i64, depth: usize) -> Option<i64> {
     for _ in 0..depth {
         caller = *owners.get(&caller)?;
     }

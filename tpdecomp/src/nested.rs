@@ -14,6 +14,7 @@ use crate::s1b::Engine;
 use crate::s6::MInsn;
 
 pub(crate) mod unit;
+pub(crate) mod unit_arrays;
 pub mod word_copy;
 
 /// The frame of an owner by depth: (name, kind) of each known local.

@@ -10,10 +10,15 @@ use crate::s1b::{SpanCtx, VsinkVote};
 use crate::s6::MInsn;
 use crate::span_text::ConvertedSpan;
 
+#[cfg(all(test, not(feature = "python")))]
+#[path = "unit_nesting.rs"]
+mod unit_nesting;
+
 /// Keep only what the unit renderer consumes, before sibling relaying or
 /// renaming. In particular, do not retain a copy of the engine per body.
 #[derive(Clone)]
 pub(crate) struct UnitSpan {
+    pub array_refs: HashSet<(i64, String)>,
     pub slots: Vec<ParamSlotMirror>,
     pub function_type: Option<&'static str>,
     pub declarations: crate::frame_layout::LocalDeclarations,
@@ -30,6 +35,7 @@ impl From<ConvertedSpan> for UnitSpan {
     fn from(span: ConvertedSpan) -> Self {
         let ctx = span.engine.ctx;
         Self {
+            array_refs: span.engine.found.array_refs,
             slots: ctx.slots, function_type: span.function_type,
             declarations: span.declarations, labels: span.labels,
             lines: span.lines, line_identities: span.line_identities,
@@ -54,6 +60,9 @@ pub(crate) struct Inputs {
     bounds: (i64, i64, i64),
     literals: Vec<(i64, Vec<u8>)>,
     slots: Vec<ParamSlotMirror>,
+    // The owner is rendered after begin(), before the child's snapshot.
+    outer_frames: IndexMap<i64, crate::nested::OuterFrame>,
+    unit_arrays: IndexMap<i64, crate::ancestor_arrays::Arrays>,
     cells: Vec<(i64, String)>,
     near: Vec<(i64, Vec<ParamSlotMirror>)>,
     far: Vec<((i64, i64), Vec<ParamSlotMirror>)>,
@@ -143,6 +152,8 @@ impl Inputs {
             bounds: (ctx.body_start, ctx.body_end, ctx.sub_sp),
             literals: ctx.record_text.iter().map(|(&at, bytes)| (at, bytes.clone())).collect(),
             slots: slots.to_vec(),
+            outer_frames: ctx.outer_frames.clone(),
+            unit_arrays: ctx.unit_arrays.clone(),
             cells: ctx.variables.iter().filter(|(at, _)| refs.contains(*at))
                 .map(|(&at, (_, kind))| (at, kind.clone())).collect(),
             near, far,

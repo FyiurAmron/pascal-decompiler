@@ -203,6 +203,14 @@ fn pad(text: &mut String, size: i64, field: &str, indent: usize) {
 }
 
 impl Arrays {
+    pub(crate) fn alias(&self, disp: i64, row: i64, cell: i64) -> Option<&str> {
+        self.0.get(&(row, cell, disp)).map(|entry| entry.0.as_str())
+    }
+
+    pub(crate) fn has_alias(&self, alias: &str) -> bool {
+        self.0.values().any(|(name, _, _)| name.eq_ignore_ascii_case(alias))
+    }
+
     /// Render only the exact displacement and strides observed for this owner.
     pub fn element(&self, disp: i64, row_stride: i64, item_stride: i64, width: i64,
         row: &str, item: &str) -> Option<String>

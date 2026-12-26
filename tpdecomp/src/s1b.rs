@@ -43,6 +43,8 @@ pub type CaseArm = (i64, i64, i64, Option<i64>, String);
 /// hash map would scramble the scan.
 #[derive(Clone, Debug, Default)]
 pub struct Found {
+    /// Packed frame aliases referenced by committed unit statements.
+    pub array_refs: HashSet<(i64, String)>,
     /// Two adjacent frame words used exclusively as a node pointer.
     pub node_local: Option<i64>,
     /// addr -> (stop, statement lines).
@@ -360,6 +362,8 @@ pub struct SpanCtx {
     pub outer_frames: IndexMap<i64, crate::nested::OuterFrame>,
     /// Proven lexical owners in the current program or unit, keyed by near entry.
     pub nested_owners: HashMap<i64, i64>,
+    /// Packed views keyed by the actual owner reached through static links.
+    pub unit_arrays: IndexMap<i64, crate::ancestor_arrays::Arrays>,
     pub funct: Option<String>,
     pub frame_ws: Vec<i64>,
     pub chain_temps: Vec<(i64, i64)>,

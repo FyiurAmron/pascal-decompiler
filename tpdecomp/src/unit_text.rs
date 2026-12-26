@@ -256,7 +256,7 @@ pub(crate) fn render_linked_procedures_with_relay(
         };
         (name, table, recorded_line)
     };
-    let mut procedures = Vec::with_capacity(bodies.procedures.len());
+    let mut procedures: Vec<ProcedureText> = Vec::with_capacity(bodies.procedures.len());
     let mut special = BTreeMap::new();
     let mut near = HashSet::new();
     let mut io_minus = false;
@@ -265,6 +265,7 @@ pub(crate) fn render_linked_procedures_with_relay(
     // Unit children precede their owners. Convert owners first so the same
     // declared frame metadata used by program procedures is available here.
     let owners_first = !context.compose && !context.nested_owners.is_empty();
+    let mut arrays = crate::nested::unit_arrays::Layout::observe(&bodies.procedures, &context);
     let mut ordered = bodies.procedures;
     if owners_first {
         ordered.reverse();
@@ -282,6 +283,9 @@ pub(crate) fn render_linked_procedures_with_relay(
         let (name, table, recorded_line) = procedure_info(start);
         let code_symbol = if init == Some(start) { first_public.unwrap_or(&name) } else { &name };
         let mut ctx = context.clone();
+        if owners_first {
+            arrays.attach(start, &mut ctx);
+        }
         ctx.body_start = body.body_start;
         ctx.body_end = body.body_end;
         ctx.sub_sp = body.sub_sp;
@@ -343,8 +347,7 @@ pub(crate) fn render_linked_procedures_with_relay(
             continue;
         }
         let slots = slots.unwrap_or_default();
-        // A nested body's owner declarations are learned after cache.begin.
-        let cached = cache.as_deref_mut().filter(|_| !context.nested_owners.contains_key(&start))
+        let cached = cache.as_deref_mut()
             .map(|cache| (cache, Inputs::snapshot(&instructions, &ctx, &slots)));
         let convert = || convert_span(
             instructions.clone(), ctx.clone(), &returns, slots.clone(), options.comments, origin,
@@ -368,6 +371,7 @@ pub(crate) fn render_linked_procedures_with_relay(
             }
         };
         io_minus |= span.io_minus;
+        arrays.used.extend(span.array_refs.drain());
         var_relaxed |= span.var_relaxed;
         if owners_first {
             span.votes.reverse();
@@ -410,6 +414,7 @@ pub(crate) fn render_linked_procedures_with_relay(
             table
         };
         let mut text = procedure_text(start, name, body.stack_check, recorded_line, span, options.string_aliases, table);
+        arrays.declare(&mut text, body.sub_sp);
         if text.result.as_deref() == Some("Word") && context.results.get(&start).is_some_and(|kind| kind == "Integer") {
             text.result = Some("Integer".into());
         }
@@ -423,6 +428,7 @@ pub(crate) fn render_linked_procedures_with_relay(
         procedures.push(text);
     }
     if owners_first {
+        arrays.finish(&mut procedures);
         procedures.reverse();
         votes.reverse();
     }

@@ -4944,6 +4944,11 @@ impl Engine {
 
     /// Twin of `attempt_word_copy_frame`.
     pub fn attempt_word_copy_frame(&mut self, pos: i64) -> RowVerdict {
+        if !self.ctx.unit_arrays.is_empty() {
+            if let Some(stop) = self.unit_array_copy(pos) {
+                return RowVerdict::Commit(stop);
+            }
+        }
         if pos + 2 > self.insns.len() as i64 {
             return RowVerdict::Next;
         }
