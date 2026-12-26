@@ -4365,8 +4365,76 @@ impl Engine {
         Some(stop)
     }
 
+    /// TPC evaluates the Word call first and saves its zero-extended
+    /// result in BX:CX. The nested Integer field and its product stay
+    /// 16-bit until CWD, then the sum is narrowed on assignment.
+    fn nested_product_plus_call(&self, pos: i64) -> Option<(i64, (i64, i64), String)> {
+        let rows = self.insns.get(pos as usize..)?;
+        let [arg, push, call, widen, low, high] = rows.get(..6)? else { return None };
+        let [0xb8, lo, hi] = arg.raw.as_slice() else { return None };
+        if push.raw != [0x50] || call.id != X86_INS_LCALL || call.raw.len() != 5
+            || widen.raw != [0x31, 0xd2] || low.raw != [0x8b, 0xc8] || high.raw != [0x8b, 0xda]
+        {
+            return None;
+        }
+        let key = call.far_call?;
+        let [slot] = self.ctx.cross_slots.get(&key)?.as_slice() else { return None };
+        if slot.is_link || slot.is_result || slot.is_var || slot.size != 2 || slot.typename != "Word"
+            || self.ctx.cross_results.get(&key)? != "Word"
+        {
+            return None;
+        }
+        let name = self.ctx.cross_names.get(&key)?;
+        let argument = u16::from_le_bytes([*lo, *hi]);
+        let (inner, factor, disp, 2, count) = crate::m1::scaled_word_field(rows, 6)? else { return None };
+        let crate::m1::ScaledInner::Ifield(("counter", "local", depth, 0), stride, offset) = inner
+        else { return None };
+        if s1a::index_counter_load(&rows[6])? != ("local", depth, 1)
+            || self.ctx.frame_locals.get(&depth)?.1 != "byte"
+            || s1b_help::ifield_kind(&self.ctx, stride, offset, 2)? != "integer"
+            || s1b_help::ifield_kind(&self.ctx, factor, disp, 2)? != "integer"
+        {
+            return None;
+        }
+        let field = s1b_help::indexed_field_text(&self.ctx, &s1b_help::IfieldPart {
+            counter: s1b_help::IfieldCounter::from_scaled(&inner), factor, disp, width: 2,
+        })?;
+        let end = 6 + count as usize;
+        let [inc1, inc2, sub, scale, mul, cwd, add, adc, store] = rows.get(end..end + 9)?
+        else { return None };
+        let [0x2b, 0x06, sl, sh] = sub.raw.as_slice() else { return None };
+        let [0xba, ml, mh] = scale.raw.as_slice() else { return None };
+        let [0xa3, dl, dh] = store.raw.as_slice() else { return None };
+        let multiplier = u16::from_le_bytes([*ml, *mh]);
+        if inc1.raw != [0x40] || inc2.raw != [0x40] || mul.raw != [0xf7, 0xe2]
+            || cwd.raw != [0x99] || add.raw != [0x03, 0xc1] || adc.raw != [0x13, 0xd3]
+            || multiplier == 0 || multiplier.is_power_of_two() || multiplier > i16::MAX as u16
+            || field.contains(" - 1")
+            || rows[..end + 9].iter().enumerate().any(|(i, ins)| {
+                (i != 2 && ins.reloc) || (i != 0 && self.jumpers.contains_key(&ins.addr))
+            })
+        {
+            return None;
+        }
+        let integer = |l, h| s1b_help::word_ref_text(
+            &self.ctx, "mem", i64::from(u16::from_le_bytes([l, h])), "integer",
+        );
+        let side = integer(*sl, *sh)?;
+        let dest = integer(*dl, *dh)?;
+        let line = format!("  {dest} := ({field} + 2 - {side}) * {multiplier} + {name}({argument});");
+        if line.len() > crate::s1b::STATEMENT_CAP {
+            return None;
+        }
+        Some((self.take(pos, store.end() - arg.addr)?, key, line))
+    }
+
     /// Twin of `attempt_long_expr`.
     pub fn attempt_long_expr(&mut self, pos: i64) -> RowVerdict {
+        if let Some((stop, key, line)) = self.nested_product_plus_call(pos) {
+            self.found.crossed.insert(key);
+            self.commit_flat(pos, stop, line);
+            return RowVerdict::Commit(stop);
+        }
         let first = crate::span::at(&self.insns, pos);
         if let Some((value, depth, dest)) =
             crate::param_recovery::long_value_sub(&self.insns[pos as usize..])
