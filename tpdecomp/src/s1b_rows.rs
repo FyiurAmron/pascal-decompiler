@@ -1627,8 +1627,82 @@ impl Engine {
         Some((format!("({flag} = 0) and {invert}{name}"), param.7))
     }
 
+    // TPC evaluates two Word locals in source order. JE skips the
+    // near transfer in `if I <> Bound then goto Again`.
+    fn deep_word_goto(&mut self, pos: i64) -> Option<i64> {
+        let start = usize::try_from(pos).ok()?;
+        let code = self.insns.get(start..start + 4)?;
+        let [load, cmp, skip, jump] = code else { return None };
+        let &[0x8b, 0x86, a, b] = load.raw.as_slice() else { return None };
+        let &[0x3b, 0x86, c, d] = cmp.raw.as_slice() else { return None };
+        let target = jump.branch_target?;
+        let delta = target - jump.end();
+        if skip.raw != [0x74, 3] || skip.branch_target != Some(jump.end())
+            || !matches!(jump.raw.as_slice(), [0xe9, _, _])
+            || !self.by_addr.contains_key(&target)
+            || !(delta > 127 || (delta < -129 && self.found.flats.contains_key(&target)))
+            || code.iter().any(|i| i.reloc)
+            || code[1..].iter().any(|i| self.label_addrs.contains(&i.addr))
+            || self.take(pos, jump.end() - load.addr)? != pos + 4
+        {
+            return None;
+        }
+        let word = |lo, hi| {
+            let depth = -i64::from(i16::from_le_bytes([lo, hi]));
+            let (name, kind) = self.ctx.frame_locals.get(&depth)?;
+            (depth > 128 && kind == "word").then_some(name)
+        };
+        let text = format!("  if {} <> {} then goto L{target:04X};", word(a, b)?, word(c, d)?);
+        if text.len() > crate::s1b::STATEMENT_CAP {
+            return None;
+        }
+        // A forward transfer can land on the repeat's until test,
+        // which cannot carry a Pascal label. Try the structured arm
+        // before this earlier scan row consumes its comparison.
+        let (addr, end) = (load.addr, jump.end());
+        if delta > 0 {
+            if let Some(stop) = self.local_word_pair(pos) {
+                return Some(stop);
+            }
+        }
+        self.found.gotos.insert(addr, (target, text, end));
+        self.consumed.extend(pos..pos + 4);
+        Some(pos + 4)
+    }
+
+    // A retry flag after the counter check skips local constant stores
+    // and a backward goto. The normal then-body check forbids that exit.
+    fn local_retry_guard(&mut self, pos: i64, cond: &str) -> Option<i64> {
+        let start = usize::try_from(pos).ok()?;
+        let test = self.insns.get(start)?;
+        let skip = self.insns.get(start + 1)?;
+        let join = skip.branch_target?;
+        let end = usize::try_from(*self.by_addr.get(&join)?).ok()?;
+        let (back, stores) = self.insns.get(start + 2..end)?.split_last()?;
+        let top = back.branch_target?;
+        let header = format!("  if {cond} then");
+        if !matches!(test.raw.as_slice(), [0x80, 0xbe, _, _, 0])
+            || skip.raw.first() != Some(&0x74) || join - skip.end() > 122
+            || !matches!(back.raw.as_slice(), [0xe9, _, _]) || join - top <= 129
+            || !self.found.flats.contains_key(&top) || stores.is_empty()
+            || stores.iter().any(|i| !matches!(i.raw.as_slice(),
+                [0xc6, 0x86, _, _, _] | [0xc7, 0x86, _, _, _, _]))
+            || self.insns[start + 1..end].iter().any(|i| i.reloc || self.label_addrs.contains(&i.addr))
+            || header.len() > crate::s1b::STATEMENT_CAP || self.cond_crossed(test.addr, join)
+            || self.take(pos, join - test.addr)? != end as i64
+        {
+            return None;
+        }
+        self.found.conds.insert(test.addr, (join, header, skip.end()));
+        self.consumed.extend(pos..pos + 2);
+        Some(pos + 2)
+    }
+
     /// Twin of `attempt_local_if`: frame-local compare-skip.
     pub fn attempt_local_if(&mut self, pos: i64) -> RowVerdict {
+        if let Some(stop) = self.deep_word_goto(pos) {
+            return RowVerdict::Commit(stop);
+        }
         let got = std::panic::catch_unwind(|| {
             s1a::local_cmp_cond(&self.insns, pos)
         })
@@ -1682,6 +1756,11 @@ impl Engine {
         let mut single = HashMap::with_capacity(1);
         single.insert(depth, entry);
         let cond = s1a::if_cond_text(owned.clone(), &single, "");
+        if byte_test && owned.2 == 0 && depth > 128 {
+            if let Some(stop) = cond.as_deref().and_then(|text| self.local_retry_guard(pos, text)) {
+                return RowVerdict::Commit(stop);
+            }
+        }
         // Nested byte guards with separate joins can share a forward
         // escape. Commit both headers or fall back to a single guard.
         if cond.is_some() && owned.4 == 0 && owned.2 == 0
@@ -3308,10 +3387,10 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    // Both sides of the short equality test are named frame Words.
-    fn repeat_word_pair(&mut self, pos: i64) -> Option<i64> {
+    // Both sides of the equality test are named frame Words.
+    fn local_word_pair(&mut self, pos: i64) -> Option<i64> {
         let rows = self.insns.get(pos as usize..pos as usize + 3)?;
-        let [load, cmp, back] = rows else { return None };
+        let [load, cmp, branch] = rows else { return None };
         let ("local", lhs) = s1a::widen_operand(&load.raw, true, true)? else {
             return None;
         };
@@ -3320,23 +3399,46 @@ impl Engine {
             &[0x3b, 0x86, l, h] => -i64::from(i16::from_le_bytes([l, h])),
             _ => return None,
         };
-        let top = back.branch_target?;
+        let target = branch.branch_target?;
         if lhs < 2 || rhs < 2 || lhs == rhs || (lhs <= 128) != (load.raw.len() == 3)
-            || (rhs <= 128) != (cmp.raw.len() == 3) || back.raw.first() != Some(&0x75)
-            || top >= load.addr || rows.iter().any(|i| i.reloc)
-            || self.label_addrs.contains(&cmp.addr) || self.label_addrs.contains(&back.addr)
+            || (rhs <= 128) != (cmp.raw.len() == 3) || rows.iter().any(|i| i.reloc)
+            || self.label_addrs.contains(&cmp.addr) || self.label_addrs.contains(&branch.addr)
         {
             return None;
         }
         let left = s1b_help::widen_name(&self.ctx, "local", lhs, &["word"])?;
         let right = s1b_help::widen_name(&self.ctx, "local", rhs, &["word"])?;
+        // For a distant then-block, JE steps over a near jump to the
+        // join. A final goto can bypass the enclosing repeat's test.
+        if branch.raw == [0x74, 3] {
+            let jump = self.insns.get(pos as usize + 3)?;
+            let join = jump.branch_target?;
+            if !matches!(jump.raw.as_slice(), [0xe9, _, _]) || jump.reloc
+                || target != jump.end() || join - target <= 127 || self.label_addrs.contains(&jump.addr)
+            {
+                return None;
+            }
+            let tail = self.insns.get((*self.by_addr.get(&join)? - 1) as usize)?;
+            if tail.raw.first() != Some(&0xeb) || tail.reloc || tail.branch_target? <= join
+                || !self.by_addr.contains_key(&tail.branch_target?)
+                || !self.far_then_body_ok(load.addr, target, join)
+            {
+                return None;
+            }
+            let got = ("local".into(), lhs, rhs, false, 2, "jne".into(), join, target - load.addr);
+            let text = format!("{left} = {right}");
+            return self.commit_cond_scoped(Some(got), pos, Some(&text), false, true);
+        }
+        if branch.raw.first() != Some(&0x75) || target >= load.addr {
+            return None;
+        }
         let line = format!("  until {left} = {right};");
-        let stop = self.take(pos, back.end() - load.addr)?;
-        if line.len() > crate::s1b::STATEMENT_CAP || !self.loop_ok(top, pos, back.end()) {
+        let stop = self.take(pos, branch.end() - load.addr)?;
+        if line.len() > crate::s1b::STATEMENT_CAP || !self.loop_ok(target, pos, branch.end()) {
             return None;
         }
         self.consumed.extend(pos..stop);
-        self.found.repeats.insert(load.addr, (top, back.end(), line));
+        self.found.repeats.insert(load.addr, (target, branch.end(), line));
         Some(stop)
     }
 
@@ -3388,7 +3490,7 @@ impl Engine {
 
     /// Twin of `attempt_local_repeat`.
     pub fn attempt_local_repeat(&mut self, pos: i64) -> RowVerdict {
-        if let Some(stop) = self.repeat_word_pair(pos).or_else(|| self.local_word_param_eq(pos)) {
+        if let Some(stop) = self.local_word_pair(pos).or_else(|| self.local_word_param_eq(pos)) {
             return RowVerdict::Commit(stop);
         }
         let first = crate::span::at(&self.insns, pos);
