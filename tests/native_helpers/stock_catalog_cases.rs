@@ -18,6 +18,31 @@ fn catalog() -> &'static StockCatalog {
 
 #[test]
 #[ignore = "requires the installed stock toolchains"]
+fn identical_crt_providers_are_one_match() {
+    let mz = parse_mz_bytes(include_bytes!("../../corpus/OTCHLAN.EXE")).unwrap();
+    let main = decode_main(&mz);
+    let segments = qualify_segments(&mz, main.system_segment, &bundled_tpls_at(root()).unwrap());
+    let kinds: std::collections::HashMap<_, _> =
+        segments.iter().map(|s| (s.paragraph, s.kind)).collect();
+    let inits = crate::exe::unit_init_entries(&main.instructions);
+    let matched = |patches: &[super::PatchedUnit]| {
+        let mut layout = crate::exe::bundle_layout(&mz, |p| kinds.get(&p).copied());
+        catalog().bind_with_patches(&mz, &mut layout, &kinds, &inits, patches)
+            .1.get(&0x1b4c).map(|p| p.index)
+    };
+    let crt = || super::PatchedUnit::discover(root()).into_iter()
+        .find(|p| p.name == "Crt" && p.index == 1).unwrap();
+    let mut patches = [crt(), crt()];
+    patches[1].index = 9;
+    assert_eq!(matched(&patches[..1]), Some(1));
+    assert_eq!(matched(&patches), Some(1));
+    // Same matched block and exports, but different TPU content.
+    patches[1].bytes.push(0);
+    assert_eq!(matched(&patches), None);
+}
+
+#[test]
+#[ignore = "requires the installed stock toolchains"]
 fn stock_init_registry_covers_bundled_toolchains() {
     let registry = &catalog().initializers;
     let names: HashSet<_> = registry.iter().map(|entry| {

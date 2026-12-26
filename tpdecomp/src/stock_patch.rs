@@ -201,7 +201,7 @@ pub fn find_matching_record(directory: &Path, stem: &str, text: &str) -> Option<
     for index in 1.. {
         let filename = format!("{stem}.tpu.patch.{index}");
         let stored = std::fs::read_to_string(directory.join(&filename)).ok()?;
-        if parse_stock_patch(&stored).is_ok_and(|record| record == wanted) {
+        if parse_stock_patch(&stored).is_ok_and(|record| record.same_patch(&wanted)) {
             return Some((filename, format!("{stem}.tpu.{index}")));
         }
     }
@@ -277,6 +277,15 @@ fn moved_relocations(window: &StockWindow<'_>, block: &Block) -> Result<Option<P
 }
 
 impl StockPatch {
+    // Keep the original path for provenance, but identify a relocated
+    // library by its digest. Preserve strict equality for round trips.
+    fn same_patch(mut self, wanted: &Self) -> bool {
+        if self.source_sha256.len() == 64 && self.source_sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
+            self.source.clone_from(&wanted.source);
+        }
+        self == *wanted
+    }
+
     /// Build a record from a placed stock window and its original provider.
     pub fn from_window(window: &StockWindow<'_>, stock: &StockImage) -> Result<Self, String> {
         let version = TpuVersion::from_magic(&stock.bytes).ok_or("unsupported stock TPU")?;
@@ -410,7 +419,7 @@ impl StockPatch {
                 let record_path = directory.join(&record);
                 let tpu_path = directory.join(&tpu);
                 match fs::read_to_string(&record_path) {
-                    Ok(existing) if parse_stock_patch(&existing).is_ok_and(|existing| existing == *self) => {
+                    Ok(existing) if parse_stock_patch(&existing).is_ok_and(|existing| existing.same_patch(self)) => {
                         if fs::read(&tpu_path).map_err(io_error)? != patched {
                             return Err("existing patch TPU does not match the record".into());
                         }

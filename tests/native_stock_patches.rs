@@ -35,6 +35,18 @@ fn detected_patch() -> (i64, StockPatch, StockImage) {
 }
 
 #[test]
+fn patch_lookup_uses_the_library_digest_across_installations() {
+    let text = include_str!("../tools/tp701.patches/crt.tpu.patch.1");
+    let moved = text.replace("tools/tp701/TURBO.TPL", "/opt/tpdecomp/tools/tp701/TURBO.TPL");
+    assert_ne!(text, moved);
+    assert_eq!(find_matching_record(&patches(), "crt", &moved),
+        Some(("crt.tpu.patch.1".into(), "crt.tpu.1".into())));
+    let different = moved.replace("source_sha256 = 0", "source_sha256 = 1");
+    assert_ne!(different, moved);
+    assert!(find_matching_record(&patches(), "crt", &different).is_none());
+}
+
+#[test]
 #[ignore = "requires stock Turbo Pascal 7.01 library"]
 fn stock_patch_roundtrip() {
     let (paragraph, record, stock) = detected_patch();
@@ -46,6 +58,10 @@ fn stock_patch_roundtrip() {
     let (record_name, tpu_name, created) = record.write(&directory, &stock.bytes).unwrap();
     assert!(created);
     assert_eq!(record.write(&directory, &stock.bytes).unwrap(),
+        (record_name.clone(), tpu_name.clone(), false));
+    let mut moved = detected_patch().1;
+    moved.source = Path::new("other/TURBO.TPL").into();
+    assert_eq!(moved.write(&directory, &stock.bytes).unwrap(),
         (record_name.clone(), tpu_name.clone(), false));
     let mut actual: Vec<_> = std::fs::read_dir(&directory).unwrap()
         .map(|entry| entry.unwrap().file_name()).collect();

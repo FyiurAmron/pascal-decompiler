@@ -299,7 +299,11 @@ impl StockCatalog {
             }
             let mut hits = patches.iter().filter_map(|patch| Some((patch, patch.public_names(code, &fixes)?)));
             if let Some((patch, extra)) = hits.next() {
-                if !conflicting && hits.next().is_none()
+                // Multiple installations can record the same patched unit.
+                // A different TPU or different public names remain ambiguous.
+                if !conflicting && hits.all(|(other, exports)| {
+                    other.name == patch.name && other.bytes == patch.bytes && exports == extra
+                })
                     && providers.get(&paragraph).is_none_or(|name| name.eq_ignore_ascii_case(&patch.name))
                     && extra.iter().all(|(off, name)| names.get(off).is_none_or(|live| name == live))
                 {
