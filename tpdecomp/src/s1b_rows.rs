@@ -10,6 +10,8 @@ use std::collections::HashMap;
 
 #[path = "guarded_word_add.rs"]
 mod guarded_word_add;
+#[path = "record_call.rs"]
+mod record_call;
 
 use crate::s1a;
 use crate::s1b::{Engine, RowVerdict};
@@ -15422,6 +15424,9 @@ impl Engine {
         let (target, args, byte_length) = if let Some(hit) = hit {
             hit
         } else {
+            if let Some(stop) = self.record_field_call(pos) {
+                return RowVerdict::Commit(stop);
+            }
             let Some((tail, prefix)) = self.nested_product_args(pos) else {
                 return RowVerdict::Next;
             };
