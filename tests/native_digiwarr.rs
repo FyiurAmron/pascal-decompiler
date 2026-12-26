@@ -40,8 +40,8 @@ fn digiwarr_main_shell_procedures_keep_headers() {
 fn linked_loops_keep_branch_targets_across_new_pascal_statements() {
     let files = &digiwarr_source_plan().sources;
     for (unit, edges) in [
-        ("TPD0176.PAS", &["jae L183B", "jmp L180D", "je L9280"][..]),
-        ("TPD0C6B.PAS", &["goto L633D;", "goto L6420;", "jae L63D9", "jmp L63AB",
+        ("TPD0176.PAS", &["je L9280"][..]),
+        ("TPD0C6B.PAS", &["goto L633D;", "goto L6420;",
                           "goto L3711;", "jmp L3711", "jae L3743", "jmp L8A3C"][..]),
     ] {
         let text = &files[unit];
@@ -51,6 +51,15 @@ fn linked_loops_keep_branch_targets_across_new_pascal_statements() {
             assert_eq!(count, 1, "{unit}: {edge}");
             assert!(text.contains(&format!(" {target}:\n")), "{unit}: {target}");
         }
+    }
+    // The back edges at 180D and 63AB are now structured loops.
+    for (unit, local, limit, pad, count) in [
+        ("TPD0176.PAS", "L16", 8, ' ', 1),
+        ("TPD0176.PAS", "L16", 14, ' ', 2),
+        ("TPD0C6B.PAS", "L10", 8, 'd', 1),
+    ] {
+        let body = format!("while Length({local}) < {limit} do begin\n    {local} := {local} + '{pad}';\n  end;");
+        assert_eq!(files[unit].matches(&body).count(), count, "{unit}: {body}");
     }
 }
 
@@ -245,15 +254,15 @@ fn kept_system_refs_ratchet() {
     let files = &digiwarr_source_plan().sources;
     let mut total = 0;
     for (file, limit) in [
-        ("DIGIWARR.PAS", 0), ("TPD0176.PAS", 23), ("TPD0BB0.PAS", 0),
-        ("TPD0C6B.PAS", 185), ("TPD174C.PAS", 39), ("TPD19FF.PAS", 0),
+        ("DIGIWARR.PAS", 0), ("TPD0176.PAS", 19), ("TPD0BB0.PAS", 0),
+        ("TPD0C6B.PAS", 159), ("TPD174C.PAS", 33), ("TPD19FF.PAS", 0),
         ("TPD1A2A.PAS", 0),
     ] {
         let calls = files[file].matches("call TPDR1A34").count();
         assert!(calls <= limit, "{file}: {calls} > {limit}");
         total += calls;
     }
-    assert!(total <= 247);
+    assert!(total <= 211);
 }
 
 #[test]
@@ -317,14 +326,15 @@ fn weighted_buffer_bytes_use_one_based_indices() {
 }
 
 #[test]
-fn nested_buffer_pairs_distinguish_pointer_and_var_slots() {
+fn nested_buffer_pairs_pass_captured_fields_by_reference() {
     let unit = &digiwarr_source_plan().sources["TPD0176.PAS"];
-    for (name, second, address) in [("P357A", "A1: Pointer", "@"), ("P6EF7", "var A1_P6EF7: Byte", "")] {
-        assert!(unit.contains(&format!("procedure {name}(var A0_{name}: Byte; {second}; A2: Byte);")));
+    for name in ["P357A", "P6EF7"] {
+        assert!(unit.contains(&format!("procedure {name}(var A0_{name}: Byte; var A1_{name}: Byte; A2: Byte);")));
+        assert!(unit.contains(&format!("Integer((@PChar(@A1_{name})[752])^)")));
         let calls: Vec<_> = unit.lines().map(str::trim).filter(|s| s.starts_with(&format!("{name}("))).collect();
         assert_eq!(calls.len(), 2);
-        assert_eq!(calls[0], format!("{name}(Pad4[418], {address}Pad6[0], 1);"));
-        assert_eq!(calls[1], format!("{name}(Pad6[0], {address}Pad4[418], 2);"));
+        assert_eq!(calls[0], format!("{name}(Pad4[418], Pad6[0], 1);"));
+        assert_eq!(calls[1], format!("{name}(Pad6[0], Pad4[418], 2);"));
     }
 }
 

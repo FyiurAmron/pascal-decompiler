@@ -13289,6 +13289,26 @@ at (8, 0) and (25, 0) throughout and are omitted.
   default route retained its 84-difference ledger. The BOMBKI standalone
   splice trial still hit TPC error 124. The BOMBKI Python main smoke
   matched its baseline in 2.717 s wall.
+- 2026-12-26 Rust DIGIWARR.EXE at 678ec9c4: 10,143 assembly lines in 787
+  blocks. TPD0176 contains 3,050 lines, TPD0BB0 115, TPD0C6B 5,463,
+  TPD174C 1,510 and TPD1A2A five. DIGIWARR.PAS and TPD19FF.PAS have
+  zero assembly lines. Raw System calls in TPD0176, TPD0C6B and TPD174C
+  respectively: 19, 159 and 33 before link refinement; 19, 159 and 27
+  after linking. The remaining four application sources have none.
+  - P1941 in TPD0C6B indexes a string row and reloads the grandparent
+    frame before LES. With P26DD's first parameter typed as Pointer, TPC
+    reused DI and omitted seven bytes at 1A0Eh. A var Byte parameter and
+    an absolute string array restored the reload. The caller passes two
+    frame addresses. The complete rebuilt EXE matched all 121,040 bytes.
+  - In TPD0176 the comparisons in P18F7 retain ES:DI for a second field.
+    P357A now takes its second buffer by var Byte, as does P6EF7. Their
+    calls pass the buffer directly. The length comparisons at 180Dh in
+    TPD0176 and 63ABh in TPD0C6B now head Pascal padding loops.
+  - Static TPC 7.0 reproduced DIGIWARR.EXE and 7.01 reproduced OTCHLAN.EXE.
+    The BOMBKI main smoke took 0.429 s. The Rust library run passed 699
+    tests with 95 ignored. Three opt-in stock library tests passed serially.
+    The focused run passed 299 tests. After adding the P1941 regression,
+    the DIGIWARR test target passed all 51 enabled tests.
 - 2026-12-26 Rust DIGIWARR.EXE at 6b3085dc: 12,802 assembly lines in
   907 blocks. Two adjacent value-parameter copies with indexed reads
   and separately passed addresses establish distinct buffer extents.
