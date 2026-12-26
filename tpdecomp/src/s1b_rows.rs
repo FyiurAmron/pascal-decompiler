@@ -8,6 +8,9 @@
 
 use std::collections::HashMap;
 
+#[path = "guarded_word_add.rs"]
+mod guarded_word_add;
+
 use crate::s1a;
 use crate::s1b::{Engine, RowVerdict};
 use crate::s1b_help::{self, ComputedGroup, ComputedOperand, MoveBufTarget};
@@ -774,6 +777,9 @@ impl Engine {
 
     /// Twin of `attempt_num_if`: weak numeric if header.
     pub fn attempt_num_if(&mut self, pos: i64) -> RowVerdict {
+        if let Some(stop) = self.guarded_word_add(pos) {
+            return RowVerdict::Commit(stop);
+        }
         let got = std::panic::catch_unwind(|| {
             s1a::num_cond(&self.insns, pos, false)
         })
