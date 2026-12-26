@@ -4,6 +4,14 @@ use crate::s1b::{Engine, STATEMENT_CAP};
 use crate::s1b_help;
 use crate::s6::MInsn;
 
+struct Endpoint {
+    next: i64,
+    text: String,
+    capacity: i64,
+    outer: bool,
+    literal: Option<i64>,
+}
+
 /// Canonical G+ IMUL AX, AX, stride for an array of short strings.
 pub(super) fn row_stride(mul: &MInsn) -> Option<i64> {
     let (0, s1b_help::ImulSource::Register(0), stride @ 2..=256) = s1b_help::imul_immediate(mul)? else {
@@ -27,17 +35,9 @@ impl Engine {
         }
     }
 
-    // TPC uses a full word displacement even for shallow owner slots.
     pub(super) fn outer_address_disp(&self, pos: i64) -> Option<i64> {
         let at = usize::try_from(pos).ok()?;
-        let [link, add, ss, di] = self.insns.get(at..at + 4)? else { return None };
-        let &[0x81, 0xc7, lo, hi] = add.raw.as_slice() else { return None };
-        if link.raw != [0x8b, 0x7e, 4] || ss.raw != [0x16] || di.raw != [0x57]
-            || [link, add, ss, di].iter().any(|i| i.reloc)
-        {
-            return None;
-        }
-        Some(i64::from(i16::from_le_bytes([lo, hi])))
+        crate::nested::unit_arrays::fixed_strings::address_disp(self.insns.get(at..at + 4)?)
     }
 
     pub(super) fn outer_string_arm(&self, pos: i64) -> Option<(i64, String, i64)> {
@@ -83,6 +83,70 @@ impl Engine {
         Some(stop)
     }
 
+    pub(super) fn var_string_slot(&self, depth: i64) -> Option<(String, i64)> {
+        let slot = self.ctx.slots.iter().find(|s| s.offset == depth && s.size == 4)?;
+        let name = s1b_help::far_string_param(&self.ctx, depth, true)?;
+        Some((name, slot.capacity.unwrap_or(255)))
+    }
+
+    // A BP index is evaluated before loading DI. The number of link
+    // loads, not the displacement alone, selects the array declaration.
+    fn declared_row(&self, pos: i64) -> Option<Endpoint> {
+        let code = self.insns.get(pos as usize..)?;
+        let first = code.first()?;
+        let (end, text, stride) = if first.raw == [0x8b, 0x7e, 4] {
+            // Reuse the captured-index grammar, including summed indices.
+            let end = code.iter().take(32).position(|i| i.raw == [0x16])? + 2;
+            let arm = code.get(..end)?;
+            let stride = arm.iter().find_map(row_stride)?;
+            (end, self.outer_row(arm, stride)?.text, stride)
+        } else {
+            let (index, stride, at) = if let [0x8a, 0x46 | 0x86, disp @ ..] = first.raw.as_slice() {
+                if code.get(1)?.raw != [0x30, 0xe4] { return None; }
+                let name = self.scalar_local_text(crate::frame_layout::displacement(disp)?, &["byte"])?;
+                let dec = code.get(2)?.raw == [0x48];
+                let mul = 2 + usize::from(dec);
+                let index = if dec { format!("{name} - 1") } else { name };
+                (index, row_stride(code.get(mul)?)?, mul + 1)
+            } else {
+                let (0, s1b_help::ImulSource::Frame(offset), stride @ 2..=256) =
+                    s1b_help::imul_immediate(first)? else { return None };
+                (self.scalar_local_text(offset, &["word", "integer"])?, stride, 1)
+            };
+            if code.get(at)?.raw != [0x8b, 0x7e, 4] { return None; }
+            let hops = 1 + code[at + 1..].iter().take_while(|i| i.raw == [0x36, 0x8b, 0x7d, 4]).count();
+            let end = at + hops + 4;
+            let [add, bias, ss, di] = code.get(at + hops..end)? else { return None };
+            if add.raw != [3, 0xf8] || ss.raw != [0x16] || di.raw != [0x57]
+                || !matches!(bias.raw.as_slice(), [0x81, 0xc7, _, _] | [0x83, 0xc7, _])
+            {
+                return None;
+            }
+            let folded = -crate::frame_layout::displacement(&bias.raw[2..])?;
+            let name = self.outer_string_array(hops, folded, stride)?;
+            (end, format!("{name}[{index}]"), stride)
+        };
+        Some(Endpoint { next: pos + end as i64, text, capacity: stride - 1, outer: true, literal: None })
+    }
+
+    fn string_endpoint(&self, pos: i64, write: bool) -> Option<Endpoint> {
+        let Some((kind, id, next)) = self.fixed_string_arm(pos) else {
+            return self.declared_row(pos);
+        };
+        let (text, capacity) = match kind {
+            "outer" => self.outer_string_slot(id)?,
+            "ptr" => self.var_string_slot(id)?,
+            "lea" => {
+                let (space, name) = self.frame_string(id)?;
+                if write && space != "local" { return None; }
+                (name, self.ctx.frame_caps.get(&id).copied().unwrap_or(255))
+            }
+            "lit" if !write => (s1b_help::pas_string_literal(self.ctx.record_text.get(&id)?), 0),
+            _ => return None,
+        };
+        Some(Endpoint { next, text, capacity, outer: kind == "outer", literal: (kind == "lit").then_some(id) })
+    }
+
     pub(super) fn outer_string_assignment(&mut self, pos: i64) -> Option<i64> {
         if !self.ctx.g_plus || self.ctx.outer_frames.is_empty() || !self.has_link() {
             return None;
@@ -90,48 +154,21 @@ impl Engine {
         if let Some(stop) = self.indexed_outer_assignment(pos) {
             return Some(stop);
         }
-        // One four-instruction owner address, one ordinary three-instruction
-        // address, then the destination capacity and System assignment.
-        let at = usize::try_from(pos).ok()?;
-        let rows = self.insns.get(at..at + 9)?;
-        let capacity = s1b_help::push_immediate(&rows[7])?;
-        if !self.is_helper(&rows[8], "str_insert")
-            || rows.windows(2).any(|p| p[0].end() != p[1].addr || self.label_addrs.contains(&p[1].addr))
+        let source = self.string_endpoint(pos, false)?;
+        let target = self.string_endpoint(source.next, true)?;
+        let rows = self.insns.get(pos as usize..target.next as usize + 2)?;
+        let (call, args) = rows.split_last()?;
+        if !(source.outer || target.outer) || !self.is_helper(call, "str_insert")
+            || s1b_help::push_immediate(args.last()?)? != target.capacity
+            || args.iter().any(|i| i.reloc)
+            || rows.windows(2).any(|p| p[0].end() != p[1].addr || self.label_addrs.contains(&p[1].addr)
+                || self.jumpers.contains_key(&p[1].addr))
         {
             return None;
         }
-        let stop = self.take_rtl(pos, rows[8].end() - rows[0].addr)?;
-        let (target, source, literal) = if let Some((_, source, _)) = self.outer_string_arm(pos) {
-            let (kind, depth, _) = crate::m1::str_chain_arm(&self.insns, pos + 4)?;
-            let target = match kind {
-                "lea" if self.ctx.frame_caps.get(&depth).copied().unwrap_or(255) == capacity => {
-                    let (space, name) = self.frame_string(depth)?;
-                    (space == "local").then_some(name)?
-                }
-                "ptr" => {
-                    let slot = self.ctx.slots.iter().find(|s| s.offset == depth)?;
-                    if slot.size != 4 || slot.capacity.unwrap_or(255) != capacity {
-                        return None;
-                    }
-                    s1b_help::far_string_param(&self.ctx, depth, true)?
-                }
-                _ => return None,
-            };
-            (target, source, None)
-        } else {
-            let (_, target, size) = self.outer_string_arm(pos + 3)?;
-            if size != capacity {
-                return None;
-            }
-            let (kind, id, _) = crate::m1::str_chain_arm(&self.insns, pos)?;
-            match kind {
-                "lit" => (target, s1b_help::pas_string_literal(self.ctx.record_text.get(&id)?), Some(id)),
-                "lea" => (target, self.frame_string(id)?.1, None),
-                _ => return None,
-            }
-        };
-        let line = format!("  {target} := {source};");
-        if line.len() > STATEMENT_CAP || literal.is_some_and(|id| !self.note_literal(id)) {
+        let stop = self.take_rtl(pos, call.end() - rows[0].addr)?;
+        let line = format!("  {} := {};", target.text, source.text);
+        if line.len() > STATEMENT_CAP || source.literal.is_some_and(|id| !self.note_literal(id)) {
             return None;
         }
         self.commit_flat(pos, stop, line);
@@ -163,6 +200,72 @@ mod tests {
         ctx.record_text.insert(12, b"Hi".to_vec());
         ctx.frame_locals.insert(258, ("L258".into(), "string".into()));
         Engine::new(crate::s6::disassemble_rs(&code, 0, &Default::default()), ctx, false)
+    }
+
+    #[test]
+    fn declared_array_to_var_requires_the_right_ancestor_and_capacity() {
+        let mut e = example(b"\x8a\x46\x0a\x30\xe4\x6b\xc0\x1b\x8b\x7e\x04\x36\x8b\x7d\x04\
+            \x03\xf8\x81\xc7\xe5\xfd\x16\x57\xc4\x7e\x06\x06\x57\x68\xff\x00");
+        e.ctx.slots.insert(0, ParamSlotMirror {
+            offset: 10, size: 2, is_var: false, typename: "Byte".into(), capacity: None,
+            is_link: false, is_result: false,
+        });
+        e.ctx.slots.insert(1, ParamSlotMirror {
+            offset: 6, size: 4, is_var: true, typename: "string".into(), capacity: Some(26),
+            is_link: false, is_result: false,
+        });
+        e.ctx.outer_frames.insert(1, crate::nested::frame_of(&[
+            ("L200".into(), "array[1..4] of string[26]".into(), 108),
+        ]));
+        e.ctx.nested_owners.insert(0, 1);
+        assert_eq!(e.outer_string_assignment(0), None);
+        e.ctx.nested_owners.insert(1, 2);
+        assert_eq!(e.outer_string_assignment(0), None);
+        e.ctx.slots[1].capacity = None;
+        assert_eq!(e.outer_string_assignment(0), Some(14));
+        assert_eq!(e.found.flats[&0].1, ["  A1 := L200[A0];"]);
+    }
+
+    #[test]
+    fn literal_to_declared_row_requires_stride_and_uninterrupted_pushes() {
+        let mut e = example(b"\xbf\x0c\x00\x0e\x57\x8a\x46\xff\x30\xe4\x6b\xc0\x1b\
+            \x8b\x7e\x04\x03\xf8\x81\xc7\xe5\xfd\x16\x57\x6a\x1a");
+        e.ctx.frame_locals.insert(1, ("L1".into(), "byte".into()));
+        e.ctx.outer_frames.insert(0, crate::nested::frame_of(&[
+            ("L200".into(), "array[1..4] of string[26]".into(), 108),
+        ]));
+        e.insns[5].raw[2] = 28;
+        assert_eq!(e.outer_string_assignment(0), None);
+        e.insns[5].raw[2] = 27;
+        let addr = e.insns[6].addr;
+        e.label_addrs.insert(addr);
+        assert_eq!(e.outer_string_assignment(0), None);
+        assert!(e.found.order.is_empty());
+        e.label_addrs.remove(&addr);
+        assert_eq!(e.outer_string_assignment(0), Some(13));
+        assert_eq!(e.found.flats[&0].1, ["  L200[L1] := 'Hi';"]);
+    }
+
+    #[test]
+    fn fixed_concat_accepts_a_var_source_only_with_a_string_slot() {
+        let mut e = example(b"\x8d\xbe\x00\xff\x16\x57\xc4\x7e\x06\x06\x57\x9a\x01\x00\x03\x00\
+            \xbf\x0c\x00\x0e\x57\x9a\x02\x00\x03\x00\x8b\x7e\x04\x81\xc7\xea\xff\x16\x57\x6a\x04");
+        e.ctx.allow_temps = true;
+        e.ctx.sub_sp = 256;
+        e.ctx.frame_locals.clear();
+        for (off, name) in [(1, "str_copy"), (2, "str_append")] {
+            e.ctx.helpers.insert(off, HelperMirror {
+                name: name.into(), pops: 0, framed: false, note: String::new(),
+            });
+        }
+        e.ctx.slots.insert(0, ParamSlotMirror {
+            offset: 6, size: 4, is_var: false, typename: "string".into(), capacity: None,
+            is_link: false, is_result: false,
+        });
+        assert!(e.outer_concat(0).is_none());
+        e.ctx.slots[0].is_var = true;
+        assert!(matches!(e.attempt_expr_chain(0), crate::s1b::RowVerdict::Commit(17)));
+        assert_eq!(e.found.flats[&0].1, ["  L22 := A0 + 'Hi';"]);
     }
 
     #[test]

@@ -29,8 +29,11 @@ impl Engine {
         Some((name, view))
     }
 
-    fn fixed_concat_arm(&self, at: i64) -> Option<(&'static str, i64, i64)> {
-        if let Some((kind @ ("lit" | "mov" | "lea"), value, _)) = m1::str_chain_arm(&self.insns, at) {
+    pub(super) fn fixed_string_arm(&self, at: i64) -> Option<(&'static str, i64, i64)> {
+        if let Some((kind, value, _)) = m1::str_chain_arm(&self.insns, at) {
+            if kind == "ptr" {
+                self.var_string_slot(value)?;
+            }
             return Some((kind, value, at + 3));
         }
         let (disp, _, _) = self.outer_string_arm(at)?;
@@ -60,7 +63,7 @@ impl Engine {
         let mut parts = Vec::new();
         let mut outer = false;
         loop {
-            let (kind, value, next) = self.fixed_concat_arm(at)?;
+            let (kind, value, next) = self.fixed_string_arm(at)?;
             if kind == "lea" && value == temp {
                 return None;
             }
@@ -86,13 +89,17 @@ impl Engine {
                     return None;
                 }
                 let cap = crate::s1b_help::push_immediate(ins)?;
+                if kind == "ptr" && self.var_string_slot(value)?.1 != cap {
+                    return None;
+                }
                 let call = self.insns.get(next as usize + 1)?;
                 if !(0..=255).contains(&cap) || !self.is_helper(call, "str_insert") {
                     return None;
                 }
                 let bytes = call.end() - self.insns[pos as usize].addr;
-                if self.insns[pos as usize + 1..=next as usize + 1].iter()
-                    .any(|ins| self.label_addrs.contains(&ins.addr)) {
+                if self.insns[pos as usize..=next as usize + 1].windows(2)
+                    .any(|p| p[0].end() != p[1].addr || self.label_addrs.contains(&p[1].addr)
+                        || self.jumpers.contains_key(&p[1].addr)) {
                     return None;
                 }
                 return Some((temp, parts, TailDst::Chain(kind, value), cap, bytes));

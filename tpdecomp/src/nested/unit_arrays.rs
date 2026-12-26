@@ -16,12 +16,15 @@ mod index_store;
 mod lookup_store;
 #[path = "division_store.rs"]
 mod division_store;
+#[path = "fixed_strings.rs"]
+pub(crate) mod fixed_strings;
 pub(crate) use lookup_store::rebase_lookups;
 
 #[derive(Default)]
 pub(crate) struct Layout {
     evidence: HashMap<i64, Evidence>,
     strings: HashMap<i64, outer_strings::Evidence>,
+    fixed: HashMap<i64, fixed_strings::Evidence>,
     views: HashMap<i64, (Arrays, LocalDeclarations)>,
     pub(crate) used: HashSet<(i64, String)>,
 }
@@ -38,6 +41,9 @@ impl Layout {
                         layout.evidence.entry(owner).or_default().observe(&body.instructions, hops);
                     }
                     layout.strings.entry(owner).or_default().observe(&body.instructions, hops, ctx);
+                    if hops == 1 {
+                        layout.fixed.entry(owner).or_default().observe(&body.instructions, ctx);
+                    }
                     child = owner;
                 }
             }
@@ -53,6 +59,9 @@ impl Layout {
         }
         if let Some(strings) = self.strings.remove(&text.start) {
             strings.declare(&mut text.locals, sub_sp, &text.statements);
+        }
+        if let Some(fixed) = self.fixed.remove(&text.start) {
+            fixed.declare(&mut text.locals, sub_sp, &text.statements);
         }
     }
 
