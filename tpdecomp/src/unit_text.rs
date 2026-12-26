@@ -224,6 +224,7 @@ pub(crate) fn render_linked_procedures_with_relay(
     {
         let excluded = plan.entries.keys().chain(options.assembly).copied().chain(init).collect();
         crate::nested::unit::recover(&bodies.procedures, &mut context, &excluded, init);
+        crate::nested::literal_links::propagate(&bodies.procedures, &mut context, &excluded, init, &plan.records);
         crate::nested::parameters::prepare_names(&mut context);
     }
     let io_checked = bodies.procedures.iter().flat_map(|body| &body.instructions).any(|insn| {

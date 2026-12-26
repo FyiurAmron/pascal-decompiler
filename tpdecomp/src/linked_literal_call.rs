@@ -5,6 +5,11 @@ use crate::{s1a, s1b_help};
 #[path = "coordinate_call.rs"]
 mod coordinate_call;
 
+enum Coordinate {
+    Immediate(i64),
+    Computed(String),
+}
+
 impl Engine {
     /// Resolve only a recorded shortstring start. The pool parser has already
     /// removed the length byte; a typed string may impose a smaller bound.
@@ -25,16 +30,18 @@ impl Engine {
         }
         let mut at = pos;
         let mut values = Vec::new();
-        while let Some(value) = s1b_help::push_immediate(self.insns.get(at as usize)?) {
-            values.push(value);
-            at += 1;
+        loop {
+            if let Some(value) = s1b_help::push_immediate(self.insns.get(at as usize)?) {
+                values.push(Coordinate::Immediate(value));
+                at += 1;
+            } else if let Some((expr, next)) = self.pushed_coordinate(at as usize) {
+                values.push(Coordinate::Computed(expr));
+                at = next as i64;
+            } else {
+                break;
+            }
         }
-        let coordinate = self.pushed_coordinate(at as usize).map(|(expr, next)| {
-            at = next as i64;
-            expr
-        });
-        let arity = values.len() + usize::from(coordinate.is_some());
-        if arity == 0 {
+        if values.is_empty() {
             return None;
         }
         // Link recovery marks the callee's hidden slot only after proving
@@ -62,39 +69,36 @@ impl Engine {
         let stop = self.take(pos, end - first)?;
         if stop != at + 4 + link_len as i64 || !self.span_set.contains(&target)
             || self.ctx.results.contains_key(&target) || self.ctx.constructors.contains(&target)
-            || self.ret_of.get(&target) != Some(&(2 * arity as i64 + 6))
-            || self.insns[pos as usize..stop as usize].iter().any(|i| i.reloc)
+            || self.insns[pos as usize..stop as usize].iter().any(|i| i.reloc || self.ctx.unlifted_sites.contains(&i.addr))
             || self.insns[pos as usize + 1..stop as usize].iter().any(|i|
                 self.label_addrs.contains(&i.addr) || self.jumpers.contains_key(&i.addr))
         {
             return None;
         }
-        let slots = self.ctx.params.get(&target)?;
-        let [prefix @ .., string, frame] = slots.as_slice() else { return None };
-        if prefix.len() != arity || slots.iter().any(|s| s.is_var || s.is_result)
-            || !frame.is_link || frame.offset != 4 || frame.size != 2
-            || string.is_link || string.typename != "string" || string.size != 4 || string.offset != 6
-        {
+        if !self.ctx.nested_owners.is_empty() {
+            let caller = self.own_start()?;
+            let owner = std::iter::once(caller).chain(crate::nested::parameters::owners(&self.ctx, caller))
+                .nth(link_len - 1)?;
+            if self.ctx.nested_owners.get(&target) != Some(&owner) {
+                return None;
+            }
+        }
+        let (prefix, string) = crate::nested::literal_links::signature(
+            self.ctx.params.get(&target)?, *self.ret_of.get(&target)?, true,
+        )?;
+        if prefix.len() != values.len() {
             return None;
         }
         let mut items = Vec::new();
-        for (n, (slot, value)) in prefix.iter().zip(values).enumerate() {
-            if slot.size != 2 || slot.is_link || slot.offset != 8 + 2 * (prefix.len() - n) as i64 {
-                return None;
-            }
-            items.push(s1b_help::immediate_argument(value, slot)?);
-        }
-        if let Some(expr) = coordinate {
-            let slot = prefix.last()?;
-            if slot.size != 2 || slot.is_link || slot.offset != 10
-                || !matches!(slot.typename.as_str(), "Word" | "Integer" | "Byte")
-            {
-                return None;
-            }
-            items.push(expr);
+        for (slot, value) in prefix.iter().zip(values) {
+            items.push(match value {
+                Coordinate::Immediate(n) => s1b_help::immediate_argument(n, slot)?,
+                Coordinate::Computed(expr) if matches!(slot.typename.as_str(), "Word" | "Integer" | "Byte") => expr,
+                _ => return None,
+            });
         }
         let (offset, text, next) = self.cs_literal_arg(at, string.capacity)?;
-        if next != at + 3 {
+        if next != at + 3 || (!self.ctx.run_order.is_empty() && !self.ctx.run_order.contains(&offset)) {
             return None;
         }
         items.push(text);
@@ -148,6 +152,29 @@ mod tests {
         assert_eq!(e.linked_literal_call(0), None);
         e.insns[4].raw = vec![0x8b, 0x7e, 4];
         assert_eq!(e.linked_literal_call(0), Some(8));
+    }
+
+    #[test]
+    fn computed_first_coordinate_requires_the_correct_pool_and_owner() {
+        let mut ctx = sample().ctx;
+        ctx.spans.push(256);
+        ctx.nested_owners.insert(0, 256);
+        ctx.frame_locals.insert(2, ("I".into(), "word".into()));
+        ctx.run_order.push(64);
+        let x = ParamSlotMirror { offset: 12, typename: "Word".into(), ..ctx.params[&0][0].clone() };
+        ctx.params[&0].insert(0, x);
+        ctx.ret_of_memo = None;
+        let code = [0x6b, 0x46, 0xfe, 20, 0x50, 0x6a, 1, 0xbf, 64, 0, 0x0e, 0x57, 0x55, 0xe8, 0xf0, 0xfe];
+        let mut e = Engine::new(disassemble_rs(&code, 256, &Default::default()), ctx, false);
+        e.ctx.nested_owners.insert(0, 128);
+        assert_eq!(e.linked_literal_call(0), None);
+        e.ctx.nested_owners.insert(0, 256);
+        e.ctx.run_order[0] = 65;
+        assert_eq!(e.linked_literal_call(0), None);
+        assert!(e.found.order.is_empty() && e.consumed.is_empty());
+        e.ctx.run_order[0] = 64;
+        assert_eq!(e.linked_literal_call(0), Some(8));
+        assert_eq!(e.found.flats[&256].1, ["  P0000(I * 20, 1, 'a''b');"]);
     }
 
     #[test]
