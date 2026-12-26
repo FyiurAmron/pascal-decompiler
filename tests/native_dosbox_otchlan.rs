@@ -263,7 +263,7 @@ mod crt {
 
         let main = &direct.sources["OTCHLAN"];
         assert!(direct.sources["TPD0D57"].contains("function P66A7(A0: Word): Word;"));
-        assert_eq!(main.lines().filter(|line| line.contains("P66A7(") && line.contains(":=")).count(), 11);
+        assert_eq!(main.lines().filter(|line| line.contains("P66A7(") && line.contains(":=")).count(), 19);
         assert!(main.contains("G5888 := TPD0D57.P66A7(2) + 16;"));
         assert!(main.contains("G58A8 := G58A8 - P66A7(100);"));
         assert_eq!(main.matches("G58A8 := 1000;").count(), 2);
