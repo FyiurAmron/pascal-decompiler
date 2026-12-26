@@ -5,8 +5,11 @@ No explanations, finished items or narration shall be placed here.
 
 ### 1. DIGIWARR disasm
 
+- Recover the nested byte loops in TPD0C6B.P5CCE before lifting the
+  captured filename in Assign. Check that the two loop bounds share
+  storage with the string temporary and the frame stays at $018C bytes.
 - Convert remaining raw `call TPDR1A34 + off` sites in the seven application
-  sources tracked by `kept_system_refs_ratchet`. Check the 159 linked sites in
+  sources tracked by `kept_system_refs_ratchet`. Check the 129 linked sites in
   TPD0C6B.PAS first, prioritizing blocks omitted by the stock link.
   Gate removal of the recovered `SYSTEM.TPU` on a byte-perfect stock link.
 - Teach the unit conversion gates the {$G+} frame spellings

@@ -13289,6 +13289,34 @@ at (8, 0) and (25, 0) throughout and are omitted.
   default route retained its 84-difference ledger. The BOMBKI standalone
   splice trial still hit TPC error 124. The BOMBKI Python main smoke
   matched its baseline in 2.717 s wall.
+- 2026-12-26 Rust DIGIWARR.EXE at c4a43977: 8,542 assembly lines in 703
+  blocks. The three P0771 equality branches now use the Byte selector,
+  reducing TPD0BB0 to 83 assembly lines. The source plan retained 178
+  raw System calls and the linked project retained 172. The Rust default
+  of tests/de.sh reproduced DIGIWARR.EXE and OTCHLAN.EXE with matching
+  SHA-256 ledgers. Passed 746 library tests and three serial stock library
+  tests. Standalone BOMBKI main smoke took 0.467 s.
+- 2026-12-26 DIGIWARR.EXE, TPD0C6B.P5CCE: a trial lifting Assign with
+  a captured filename left the two loop bounds as explicit locals.
+  Static TPC increased the frame from $018C to $028C and moved the
+  scratch address from BP-$018C to BP-$028C. The direct rebuild differed
+  at file offsets $13870 and $13900. Restoring just this Assign sequence
+  to assembly matched all 121,040 bytes. The automatic fallback also
+  matched the executable but raised the assembly count to 14,564 lines.
+  Deferred the captured filename change pending loop recovery.
+- 2026-12-26 Rust DIGIWARR.EXE at fddbad99: 8,557 assembly lines in 707
+  blocks. TPD0176 contains 2,422 lines, TPD0BB0 98, TPD0C6B 4,677, TPD174C
+  1,355 and TPD1A2A five. Raw System calls in TPD0176, TPD0C6B and TPD174C
+  respectively: 19, 129 and 30 before link refinement; 19, 129 and 24
+  after linking. P1941 now scans bounded string rows in Pascal. P0771's
+  selector compares the low byte against four distinct values. The Byte
+  formal preserves the callers' immediate arguments including 3 and 4.
+  Static TPC matched DIGIWARR.EXE and OTCHLAN.EXE. Passed 302 focused
+  tests. BOMBKI main smoke took 0.421 s.
+- 2026-12-26 Rust DIGIWARR.EXE at b1bcdb4a: 10,126 assembly lines in 783
+  blocks. Casting a Boolean parameter to Byte preserved the full ordinal
+  selector at P0771. Static TPC matched DIGIWARR.EXE and OTCHLAN.EXE.
+  Passed 300 focused and 700 library tests. BOMBKI main smoke took 0.499 s.
 - 2026-12-26 Rust DIGIWARR.EXE at 678ec9c4: 10,143 assembly lines in 787
   blocks. TPD0176 contains 3,050 lines, TPD0BB0 115, TPD0C6B 5,463,
   TPD174C 1,510 and TPD1A2A five. DIGIWARR.PAS and TPD19FF.PAS have

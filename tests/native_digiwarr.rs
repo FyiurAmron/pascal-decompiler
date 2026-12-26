@@ -221,6 +221,8 @@ fn captured_row_copy_uses_the_reloaded_var_parameter() {
     let body = unit.split_once("function P26DD(var A0: Byte; A1: TSTR8): Word; far;").unwrap().1
         .split_once("procedure P1941;").unwrap().1.split_once("\nend;").unwrap().0;
     assert!(body.contains("RowsA026: array[1..255] of string[26] absolute A0;"));
+    assert!(body.contains("while (L4 <= 26) and (RowsA026[L763][L4] in [#32,#44]) do Inc(L4);"));
+    assert!(body.contains("while (L5 <= 26) and not (RowsA026[L763][L5] in [#32,#44]) do Inc(L5);"));
     assert!(body.contains("L262 := Copy(RowsA026[L763], L4, L5 - L4);"));
 }
 
@@ -255,14 +257,14 @@ fn kept_system_refs_ratchet() {
     let mut total = 0;
     for (file, limit) in [
         ("DIGIWARR.PAS", 0), ("TPD0176.PAS", 19), ("TPD0BB0.PAS", 0),
-        ("TPD0C6B.PAS", 159), ("TPD174C.PAS", 33), ("TPD19FF.PAS", 0),
+        ("TPD0C6B.PAS", 129), ("TPD174C.PAS", 30), ("TPD19FF.PAS", 0),
         ("TPD1A2A.PAS", 0),
     ] {
         let calls = files[file].matches("call TPDR1A34").count();
         assert!(calls <= limit, "{file}: {calls} > {limit}");
         total += calls;
     }
-    assert!(total <= 211);
+    assert!(total <= 178);
 }
 
 #[test]
