@@ -1,0 +1,67 @@
+#![cfg(not(feature = "python"))]
+
+use tpdecomp_rs::model::ParamSlotMirror;
+use tpdecomp_rs::s1b::{Engine, RowVerdict, SpanCtx};
+use tpdecomp_rs::s6::disassemble_rs;
+
+fn example(code: &[u8]) -> Engine {
+    let mut ctx = SpanCtx {
+        g_plus: true,
+        body_end: code.len() as i64,
+        slots: vec![ParamSlotMirror {
+            offset: 4, size: 4, is_var: true, typename: "Byte".into(),
+            capacity: None, is_link: false, is_result: false,
+        }],
+        ..Default::default()
+    };
+    ctx.frame_locals.insert(5, ("C".into(), "byte".into()));
+    ctx.frame_locals.insert(2, ("H".into(), "word".into()));
+    ctx.frame_locals.insert(4, ("L".into(), "word".into()));
+    Engine::new(disassemble_rs(code, 0, &Default::default()), ctx, false)
+}
+
+// TPC 7.0 {$G+}, procedure DoIt(var A0: Byte); var H,L: Word; C,D: Byte;
+#[test]
+fn parameter_keeps_di_for_constants_siblings_and_locals() {
+    let mut engine = example(&[
+        0xc4,0x7e,4, 0x26,0xc6,5,1, 0x26,0xc6,0x85,0x9a,4,0,
+        0x26,0x8b,0x85,0xf0,2, 0x26,0x89,0x85,0xf4,2,
+        0x8a,0x46,0xfb, 0x26,0x88,0x45,123,
+        0x26,0x8a,0x85,0xf0,2, 0x88,0x46,0xfb,
+        0x03,0xf8, 0x26,0xc6,5,1,
+    ]);
+    assert!(matches!(engine.attempt_far_store(0), RowVerdict::Commit(9)));
+    assert_eq!(engine.found.flats[&0].1, [
+        "  PChar(@A0)[0] := #1;",
+        "  PChar(@A0)[1178] := #0;",
+        "  Word((@PChar(@A0)[756])^) := Word((@PChar(@A0)[752])^);",
+        "  PChar(@A0)[123] := Chr(C);",
+        "  C := Ord(PChar(@A0)[752]);",
+    ]);
+}
+
+#[test]
+fn pointer_alias_requires_reload_and_intact_pair() {
+    let mut engine = example(&[0xc4,0x7e,0xfc, 0x26,0xc6,5,1, 0x26,0xc6,0x45,1,0]);
+    assert!(matches!(engine.attempt_far_store(0), RowVerdict::Commit(2)));
+    assert_eq!(engine.ctx.index_views["Fields4"], "PChar absolute L");
+    assert_eq!(engine.found.flats[&0].1, ["  Fields4[0] := #1;"]);
+    let code = [0x8a,0x46,0xfb, 0xc4,0x7e,0xfc, 0x26,0x88,0x85,0xf4,2];
+    let mut engine = example(&code);
+    assert!(matches!(engine.attempt_far_store(0), RowVerdict::Commit(3)));
+    assert_eq!(engine.found.flats[&0].1, ["  Fields4[756] := Chr(C);"]);
+    let mut engine = example(&code);
+    engine.ctx.frame_locals.shift_remove(&2);
+    assert!(matches!(engine.attempt_far_store(0), RowVerdict::Next));
+    assert!(engine.ctx.index_views.is_empty());
+}
+
+#[test]
+fn entry_or_arithmetic_interrupts_the_copy() {
+    let code = [0xc4,0x7e,4, 0x26,0x8b,0x85,0xf0,2, 0x26,0x89,0x85,0xf4,2];
+    let mut engine = example(&code);
+    engine.jumpers.insert(8, vec![30]);
+    assert!(matches!(engine.attempt_far_store(0), RowVerdict::Next));
+    let mut engine = example(&[0xc4,0x7e,4, 0x26,0x8b,0x85,0xf0,2, 0x40, 0x26,0x89,0x85,0xf4,2]);
+    assert!(matches!(engine.attempt_far_store(0), RowVerdict::Next));
+}

@@ -59,6 +59,7 @@ mod s1b_loops;
 mod s1b_ranges;
 mod s1b_nest;
 mod s1b_rows;
+mod far_record_moves;
 mod s1b_units;
 mod s1b_while;
 mod object_calls;

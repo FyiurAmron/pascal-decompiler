@@ -28,6 +28,8 @@ mod literal_call;
 mod linked_literal_call;
 #[path = "gplus_write.rs"]
 mod gplus_write;
+#[path = "far_predicate.rs"]
+mod far_predicate;
 
 #[cfg(test)]
 #[path = "frame_char_case_tests.rs"]
@@ -3760,6 +3762,11 @@ impl Engine {
 
     /// Twin of `attempt_far_param_store`.
     pub fn attempt_far_store(&mut self, pos: i64) -> RowVerdict {
+        if self.ctx.g_plus {
+            if let Some(stop) = self.far_record_moves(pos) {
+                return RowVerdict::Commit(stop);
+            }
+        }
         if let Some(line) = self.tripled_param_store(pos) {
             self.commit_flat(pos, pos + 7, line);
             return RowVerdict::Commit(pos + 7);
@@ -16150,6 +16157,9 @@ impl Engine {
 
     /// Twin of `attempt_far_and`: far and-chain or short prefix test.
     pub fn attempt_far_and(&mut self, pos: i64) -> RowVerdict {
+        if let Some(stop) = self.far_record_predicate(pos) {
+            return RowVerdict::Commit(stop);
+        }
         if let Some(stop) = self.string_exclusions_else(pos) {
             return RowVerdict::Commit(stop);
         }
