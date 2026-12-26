@@ -31,6 +31,8 @@ pub(crate) mod frame_string_literal;
 pub(crate) mod field_remainder;
 #[path = "frame_offsets.rs"]
 mod frame_offsets;
+#[path = "outer_byte_arithmetic.rs"]
+mod outer_byte_arithmetic;
 #[path = "indexed_buffers.rs"]
 mod indexed_buffers;
 #[path = "outer_char.rs"]
@@ -8010,6 +8012,9 @@ impl Engine {
 
     /// Twin of `attempt_word_mod`.
     pub fn attempt_word_mod(&mut self, pos: i64) -> RowVerdict {
+        if let Some(stop) = self.outer_byte_arithmetic(pos) {
+            return RowVerdict::Commit(stop);
+        }
         if let Some(stop) = self.frame_offset_sum(pos) {
             return RowVerdict::Commit(stop);
         }

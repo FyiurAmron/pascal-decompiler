@@ -1,0 +1,282 @@
+//! Arithmetic involving captured scalars. TPC saves the right operand
+//! in DX and can keep DI at the parent frame for the following division.
+use super::matrix_call::ss;
+use crate::s1b::Engine;
+use crate::s6::MInsn;
+
+impl Engine {
+    pub(super) fn outer_byte_arithmetic(&mut self, pos: i64) -> Option<i64> {
+        let code = self.insns.get(pos as usize..)?;
+        if !(self.ctx.compose || self.ctx.bundle_rows) || !self.ctx.g_plus || !self.has_link() {
+            return None;
+        }
+        let (count, line) = if code.first()?.raw != [0x8b, 0x7e, 4] {
+            self.outer_mod_step(pos, code)?
+        } else if let Some(disp) = ss(code.get(1)?, 0x8b, 0x45) {
+            (12, self.guarded_outer_dec(code.get(..12)?, disp)?)
+        } else if let Some(line) = self.outer_dec_choice(code) {
+            // Only the failed floor test may enter the second arm.
+            let span = &code[..18];
+            let stop = self.take(pos, span.last()?.end() - span[0].addr)?;
+            if stop != pos + 18 || span.iter().any(|i| i.reloc || self.ctx.unlifted_sites.contains(&i.addr))
+                || span.windows(2).any(|p| p[0].end() != p[1].addr)
+                || span[1..].iter().any(|i| i.addr != span[14].addr && self.label_addrs.contains(&i.addr))
+                || self.jumpers.get(&span[14].addr)?.as_slice() != [span[11].addr]
+                || line.len() > crate::s1b::STATEMENT_CAP
+            {
+                return None;
+            }
+            self.consumed.extend(pos..stop);
+            self.found.flats.insert(span[0].addr, (span[17].end(), vec![line]));
+            return Some(stop);
+        } else if let Some(line) = self.outer_counter_transfer(code) {
+            (10, line)
+        } else {
+            (9, self.outer_byte_store(pos, code.get(..9)?)?)
+        };
+        let span = &code[..count];
+        if span.iter().any(|i| i.reloc) || span.windows(2).any(|p| {
+            p[0].end() != p[1].addr || self.label_addrs.contains(&p[1].addr)
+        }) {
+            return None;
+        }
+        let stop = self.straight_group(pos, count)?;
+        self.commit_line(pos, stop, line)
+    }
+
+    fn captured_byte(&self, ins: &MInsn, op: u8, mode: u8) -> Option<String> {
+        let (name, ty) = self.outer_local(ss(ins, op, mode)?)?;
+        (ty == "byte").then_some(name)
+    }
+
+    // The byte tested against the unsigned floor must be the one
+    // decremented, with the same displacement as its earlier AX load.
+    fn outer_floor(&self, load: &MInsn, cmp: &MInsn, dec: &MInsn) -> Option<u8> {
+        let d = ss(load, 0x8a, 0x45)?;
+        let (&floor, mem) = cmp.raw.split_last()?;
+        (ss(dec, 0xfe, 0x4d)? == d
+            && mem.strip_prefix(&[0x36, 0x80, load.raw[2] + 0x38]) == Some(&load.raw[3..]))
+            .then_some(floor)
+    }
+
+    fn outer_dec_choice(&self, code: &[MInsn]) -> Option<String> {
+        let [_, b, wide, save, a, extend, add, sub, cmp, le, test, be, dec, skip,
+            reload, other, below, second] = code.get(..18)? else { return None };
+        let end = Some(second.end());
+        if wide.raw != [0x30, 0xe4] || extend.raw != wide.raw || save.raw != [0x8b, 0xd0]
+            || add.raw != [3, 0xc2] || sub.raw != [0x48] || reload.raw != [0x8b, 0x7e, 4]
+            || le.raw.first() != Some(&0x7e) || le.branch_target != end
+            || be.raw.first() != Some(&0x76) || be.branch_target != Some(reload.addr)
+            || skip.raw.first() != Some(&0xeb) || skip.branch_target != end
+            || below.raw.first() != Some(&0x76) || below.branch_target != end
+        {
+            return None;
+        }
+        let left = self.captured_byte(a, 0x8a, 0x45)?;
+        let right = self.captured_byte(b, 0x8a, 0x45)?;
+        let limit = self.signed_outer_bound(ss(cmp, 0x3b, 0x45)?)?;
+        let first = self.outer_floor(b, test, dec)?;
+        let last = self.outer_floor(a, other, second)?;
+        Some(format!("  if {left} + {right} - 1 > {limit} then begin if {right} > {first} then Dec({right}) else if {left} > {last} then Dec({left}); end;"))
+    }
+
+    fn outer_counter_transfer(&self, code: &[MInsn]) -> Option<String> {
+        let [_, load, widen, add, cmp, le, test, be, dec, inc] = code.get(..10)? else { return None };
+        let &[5, lo, hi] = add.raw.as_slice() else { return None };
+        let delta = i16::from_le_bytes([lo, hi]);
+        if delta < 3 || widen.raw != [0x30, 0xe4] || le.raw.first() != Some(&0x7e)
+            || be.raw.first() != Some(&0x76) || le.branch_target != Some(inc.end())
+            || be.branch_target != le.branch_target
+        {
+            return None;
+        }
+        let src = self.captured_byte(load, 0x8a, 0x45)?;
+        let dst = self.captured_byte(inc, 0xfe, 0x45)?;
+        let limit = self.signed_outer_bound(ss(cmp, 0x3b, 0x45)?)?;
+        let floor = self.outer_floor(load, test, dec)?;
+        Some(format!("  if ({src} + {delta} > {limit}) and ({src} > {floor}) then begin Dec({src}); Inc({dst}); end;"))
+    }
+
+    fn signed_outer_bound(&self, disp: i64) -> Option<String> {
+        let (name, ty) = self.outer_local(disp)?;
+        match ty.as_str() {
+            "word" => Some(format!("Integer({name})")),
+            "integer" => Some(name),
+            _ => None,
+        }
+    }
+
+    fn local_al_byte(&self, pos: i64, opcode: i64) -> Option<&str> {
+        let ins = self.insns.get(pos as usize)?;
+        let depth = self.frame_disp(pos, opcode, 0)?;
+        let (name, ty) = self.ctx.frame_locals.get(&depth)?;
+        (ty == "byte" && (depth <= 128) == (ins.raw.len() == 3)).then_some(name)
+    }
+
+    fn outer_mod_step(&self, pos: i64, code: &[MInsn]) -> Option<(usize, String)> {
+        let src = self.local_al_byte(pos, 0x8a)?;
+        if code.get(1)?.raw != [0x30, 0xe4] { return None }
+        let reload = code.get(2)?.raw == [0x8b, 0x7e, 4];
+        let count = 7 + usize::from(reload);
+        let [cwd, div, swap, inc, _] = code.get(count - 5..count)? else { return None };
+        if cwd.raw != [0x99] || swap.raw != [0x92] || inc.raw != [0x40]
+            || !reload && (self.label_addrs.contains(&code[0].addr) || !self.link_in_di(pos))
+        {
+            return None;
+        }
+        let divisor = self.signed_outer_bound(ss(div, 0xf7, 0x7d)?)?;
+        let dst = self.local_al_byte(pos + count as i64 - 1, 0x88)?;
+        Some((count, format!("  {dst} := {src} mod {divisor} + 1;")))
+    }
+
+    fn guarded_outer_dec(&self, code: &[MInsn], disp: i64) -> Option<String> {
+        let [top, _, sub, save, load, widen, cmp, le, floor, be, dec, back] = code else { return None };
+        let [0x2d, lo, hi] = sub.raw.as_slice() else { return None };
+        let amount = i16::from_le_bytes([*lo, *hi]);
+        let byte = ss(load, 0x8a, 0x45)?;
+        // The signed comparison against the computed bound and unsigned
+        // comparison against the floor must leave by the same edge.
+        let (&minimum, mem) = floor.raw.split_last()?;
+        if amount < 3 || save.raw != [0x8b, 0xd0] || widen.raw != [0x30, 0xe4]
+            || cmp.raw != [0x3b, 0xc2] || le.raw.first() != Some(&0x7e)
+            || be.raw.first() != Some(&0x76) || le.branch_target != Some(back.end())
+            || be.branch_target != Some(back.end()) || back.raw.first() != Some(&0xeb)
+            || back.branch_target != Some(top.addr) || ss(dec, 0xfe, 0x4d)? != byte
+            || mem.strip_prefix(&[0x36, 0x80, load.raw[2] + 0x38]) != Some(&load.raw[3..])
+        {
+            return None;
+        }
+        let limit = self.signed_outer_bound(disp)?;
+        let (counter, ty) = self.outer_local(byte)?;
+        if ty != "byte" { return None }
+        Some(format!("  while ({counter} > {limit} - {amount}) and ({counter} > {minimum}) do Dec({counter});"))
+    }
+
+    fn outer_byte_store(&self, pos: i64, code: &[MInsn]) -> Option<String> {
+        let [_, load, widen, save, lhs, extend, op, adjust, store] = code else { return None };
+        let (right, rty) = self.outer_local(ss(load, 0x8a, 0x45)?)?;
+        if rty != "byte" || widen.raw != [0x30, 0xe4] || extend.raw != widen.raw
+            || save.raw != [0x8b, 0xd0]
+        {
+            return None;
+        }
+        match (op.raw.as_slice(), adjust.raw.as_slice()) {
+            ([0x2b, 0xc2], [0x40]) => {
+                let (dst, ty) = self.outer_local(ss(store, 0x88, 0x45)?)?;
+                let left = self.local_al_byte(pos + 4, 0x8a)?;
+                (ty == "byte").then(|| format!("  {dst} := {left} - {right} + 1;"))
+            }
+            ([0x03, 0xc2], [0x48]) => {
+                let (left, ty) = self.outer_local(ss(lhs, 0x8a, 0x45)?)?;
+                let dst = self.local_al_byte(pos + 8, 0x88)?;
+                (ty == "byte").then(|| format!("  {dst} := {left} + {right} - 1;"))
+            }
+            _ => None,
+        }
+    }
+}
+
+#[cfg(all(test, not(feature = "python")))]
+mod tests {
+    use super::*;
+    use crate::model::ParamSlotMirror;
+    use crate::s1b::SpanCtx;
+
+    // Static TPC 7.0 {$G+}, long displacements. The replacements
+    // together linked byte-for-byte in the DIGIWARR project.
+    fn example() -> Engine {
+        let bytes = [
+            0x8b,0x7e,4, 0x36,0x8b,0x85,0x28,0xf7, 0x2d,16,0, 0x8b,0xd0,
+            0x36,0x8a,0x85,0x27,0xf7, 0x30,0xe4, 0x3b,0xc2, 0x7e,15,
+            0x36,0x80,0xbd,0x27,0xf7,1, 0x76,7, 0x36,0xfe,0x8d,0x27,0xf7, 0xeb,0xd9,
+            0x8b,0x7e,4, 0x36,0x8a,0x85,0x27,0xf7, 0x30,0xe4, 0x8b,0xd0,
+            0x8a,0x46,0xff, 0x30,0xe4, 0x2b,0xc2, 0x40, 0x36,0x88,0x85,0x26,0xf7,
+        ];
+        let ctx = SpanCtx {
+            compose: true, g_plus: true, body_start: 10, body_end: 10 + bytes.len() as i64,
+            spans: vec![5], nested_owners: [(5, 1)].into(),
+            frame_locals: [(1, ("A".into(), "byte".into()))].into(),
+            outer_frames: [(5, [
+                (2264, ("N".into(), "word".into())),
+                (2265, ("B".into(), "byte".into())),
+                (2266, ("C".into(), "byte".into())),
+            ].into())].into(),
+            slots: vec![ParamSlotMirror {
+                offset: 4, size: 2, is_var: false, is_link: true, is_result: false,
+                typename: "Word".into(), capacity: None,
+            }],
+            ..Default::default()
+        };
+        Engine::new(crate::s6::disassemble_rs(&bytes, 10, &Default::default()), ctx, false)
+    }
+
+    #[test]
+    fn captured_choice_and_transfer_require_exact_edges() {
+        let bytes = [
+            0x8b,0x7e,4, 0x36,0x8a,0x85,0x26,0xf7, 0x30,0xe4, 0x8b,0xd0,
+            0x36,0x8a,0x85,0x27,0xf7, 0x30,0xe4, 3,0xc2, 0x48,
+            0x36,0x3b,0x85,0x28,0xf7, 0x7e,31, 0x36,0x80,0xbd,0x26,0xf7,1,
+            0x76,7, 0x36,0xfe,0x8d,0x26,0xf7, 0xeb,16, 0x8b,0x7e,4,
+            0x36,0x80,0xbd,0x27,0xf7,1, 0x76,5, 0x36,0xfe,0x8d,0x27,0xf7,
+            0x8b,0x7e,4, 0x36,0x8a,0x85,0x27,0xf7, 0x30,0xe4, 5,16,0,
+            0x36,0x3b,0x85,0x28,0xf7, 0x7e,18, 0x36,0x80,0xbd,0x27,0xf7,1,
+            0x76,10, 0x36,0xfe,0x8d,0x27,0xf7, 0x36,0xfe,0x85,0x26,0xf7,
+        ];
+        let mut ctx = example().ctx;
+        ctx.body_end = 10 + bytes.len() as i64;
+        let mut e = Engine::new(crate::s6::disassemble_rs(&bytes, 10, &Default::default()), ctx, false);
+        let arm = e.insns[14].addr;
+        e.jumpers.get_mut(&arm).unwrap().push(0);
+        assert_eq!(e.outer_byte_arithmetic(0), None);
+        e.jumpers.get_mut(&arm).unwrap().pop();
+        assert_eq!(e.outer_byte_arithmetic(0), Some(18));
+        assert!(e.found.flats[&10].1[0].contains("B + C - 1 > Integer(N)"));
+        e.insns[26].raw[3] -= 1;
+        assert_eq!(e.outer_byte_arithmetic(18), None);
+        e.insns[26].raw[3] += 1;
+        assert_eq!(e.outer_byte_arithmetic(18), Some(28));
+    }
+
+    #[test]
+    fn loop_and_store_have_independent_links() {
+        let mut e = example();
+        assert_eq!(e.outer_byte_arithmetic(0), Some(12));
+        assert_eq!(e.outer_byte_arithmetic(12), Some(21));
+        assert_eq!(e.found.flats[&10].1[0], "  while (B > Integer(N) - 16) and (B > 1) do Dec(B);");
+        assert_eq!(e.found.flats[&49].1[0], "  C := A - B + 1;");
+    }
+
+    #[test]
+    fn require_same_counter_common_exit_and_unsigned_local() {
+        let mut e = example();
+        e.insns[10].raw[3] -= 1;
+        assert_eq!(e.outer_byte_arithmetic(0), None);
+        let mut e = example();
+        e.insns[9].branch_target = Some(10);
+        assert_eq!(e.outer_byte_arithmetic(0), None);
+        e.ctx.frame_locals.get_mut(&1).unwrap().1 = "shortint".into();
+        assert_eq!(e.outer_byte_arithmetic(12), None);
+        assert!(e.consumed.is_empty());
+    }
+
+    #[test]
+    fn division_requires_a_live_or_reloaded_link() {
+        let bytes = [
+            0x8b,0x7e,4, 0x36,0x8a,0x85,0x26,0xf7, 0x30,0xe4, 0x8b,0xd0,
+            0x36,0x8a,0x85,0x27,0xf7, 0x30,0xe4, 3,0xc2, 0x48, 0x88,0x46,0xfe,
+            0x8a,0x46,0xfe, 0x30,0xe4, 0x99, 0x36,0xf7,0xbd,0x28,0xf7, 0x92,0x40, 0x88,0x46,0xff,
+            0x8a,0x46,0xff, 0x30,0xe4, 0x8b,0x7e,4, 0x99, 0x36,0xf7,0xbd,0x28,0xf7,
+            0x92,0x40, 0x88,0x46,0xff,
+        ];
+        let mut ctx = example().ctx;
+        ctx.body_end = 10 + bytes.len() as i64;
+        ctx.frame_locals.insert(2, ("T".into(), "byte".into()));
+        let mut e = Engine::new(crate::s6::disassemble_rs(&bytes, 10, &Default::default()), ctx, false);
+        assert_eq!(e.outer_byte_arithmetic(9), None);
+        assert_eq!(e.outer_byte_arithmetic(0), Some(9));
+        assert_eq!(e.outer_byte_arithmetic(9), Some(16));
+        assert_eq!(e.outer_byte_arithmetic(16), Some(24));
+        assert_eq!(e.found.flats[&10].1[0], "  T := B + C - 1;");
+        assert_eq!(e.found.flats[&35].1[0], "  A := T mod Integer(N) + 1;");
+    }
+}
