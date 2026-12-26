@@ -6292,7 +6292,9 @@ impl Engine {
 
     /// Twin of `attempt_or_ands`.
     pub fn attempt_or_ands(&mut self, pos: i64) -> RowVerdict {
-        if !self.ctx.unit_arrays.is_empty() {
+        if !self.ctx.unit_arrays.is_empty()
+            || self.insns.get(pos as usize).is_some_and(|i| i.raw == [0x8b, 0x7e, 4])
+        {
             if let Some(stop) = self.unit_row_guard(pos) {
                 return RowVerdict::Commit(stop);
             }

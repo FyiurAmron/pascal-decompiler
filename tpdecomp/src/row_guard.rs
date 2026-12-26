@@ -128,6 +128,30 @@ impl Engine {
         (target > code[(stop - 1) as usize].end()).then_some((stop, target, skip, sign == Some("s")))
     }
 
+    // One static-link walk and LES serve the whole conjunction. No
+    // transfer may enter a later comparison with a different ES:DI.
+    fn captured_field_tests(&self, pos: i64) -> Option<Vec<Test>> {
+        let base = self.far_base(pos)?;
+        if base.hops == 0 || !base.is_var || base.typename != "Byte" { return None }
+        let mut at = base.end;
+        let mut tests = Vec::new();
+        let mut miss = None;
+        while let Some(ins) = self.insns.get(at as usize) {
+            let [0x26, 0x80, operand @ .., value] = ins.raw.as_slice() else { break };
+            let offset = crate::far_record::disp(operand)?;
+            if operand[0] & 0x38 != 0x38 || !(0..32767).contains(&offset) { return None }
+            let (stop, target, skip, signed) = self.row_branch(at + 1)?;
+            if signed || stop != at + 2 || miss.is_some_and(|addr| addr != target) { return None }
+            miss = Some(target);
+            let start = if tests.is_empty() { self.insns[pos as usize].addr } else { ins.addr };
+            let left = format!("PChar(@{})[{offset}]", base.name);
+            tests.push(Test { start, stop, target, left, right: format!("#{value}"), skip, key: None });
+            at = stop;
+        }
+        self.far_span(pos, at)?;
+        (tests.len() >= 2).then_some(tests)
+    }
+
     pub(super) fn unit_row_guard(&mut self, pos: i64) -> Option<i64> {
         if !self.ctx.g_plus || !self.has_link() {
             return None;
@@ -139,7 +163,7 @@ impl Engine {
             }
             (tests, true)
         } else {
-            (self.cell_tests(pos)?, false)
+            (self.cell_tests(pos).or_else(|| self.captured_field_tests(pos))?, false)
         };
         // Adjacent nested ifs may have different joins. Use the longest
         // prefix with a consistent truth table and leave the rest unclaimed.

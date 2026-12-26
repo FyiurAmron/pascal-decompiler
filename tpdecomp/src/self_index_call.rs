@@ -1,6 +1,6 @@
 //! TPC 7.0 G+: a var Byte also indexes three-byte rows at its own address.
 //! See tests/native_self_index_call.rs for the two static-link sequences.
-use crate::s1b::{Engine, STATEMENT_CAP};
+use crate::s1b::{Engine, SpanCtx, STATEMENT_CAP};
 use crate::s1b_help::{own_name, param_slot_name};
 use crate::s6::MInsn;
 
@@ -26,8 +26,66 @@ fn field(code: &[MInsn], outer: bool) -> Option<(i64, u8)> {
     Some((offset, column))
 }
 
+// LEA contributes a word to the frame inventory, even when it passes
+// the address to a var Byte sibling. Require signed byte consumers and
+// reject any independent read of the high byte or the whole slot.
+fn signed_byte_body(code: &[MInsn], owner: i64, ctx: &SpanCtx) -> bool {
+    let mut signed = false;
+    for (i, ins) in code.iter().enumerate() {
+        for (off, width) in crate::param_recovery::parameter_operands(ins) {
+            if off >= 8 || off + width <= 6 { continue; }
+            if off != 6 || ins.reloc { return false; }
+            if width == 1 {
+                signed |= ins.raw == [0x8a, 0x46, 6] && code.get(i + 1).is_some_and(|n| n.raw == [0x98]);
+                continue;
+            }
+            let Some([lea, ss, di, parent, link, call]) = code.get(i..i + 6) else { return false };
+            let Some(target) = call.branch_target else { return false };
+            if lea.raw != [0x8d, 0x7e, 6] || ss.raw != [0x16] || di.raw != [0x57]
+                || parent.raw != PARENT || link.raw != [0x57] || call.raw.first() != Some(&0xe8)
+                || ctx.nested_owners.get(&target) != Some(&owner)
+                || !matches!(ctx.params.get(&target).map(Vec::as_slice), Some([arg, hidden])
+                    if arg.is_var && arg.typename == "Byte" && arg.size == 4 && hidden.is_link)
+            {
+                return false;
+            }
+        }
+    }
+    signed
+}
+
 impl Engine {
+    // The owner pushes AL without widening, then BP. Reconcile this
+    // with the child's byte-only frame accesses before rendering either.
+    pub(crate) fn refine_row_parameters(bodies: &[crate::exe::LinkedProcedureBody], ctx: &mut SpanCtx) {
+        for caller in bodies {
+            for w in caller.instructions.windows(11) {
+                if w[9].raw != [0x55] || w[10].raw.first() != Some(&0xe8) { continue; }
+                let Some(target) = w[10].branch_target else { continue };
+                if ctx.nested_owners.get(&target) != Some(&caller.start) || ctx.results.contains_key(&target)
+                    || !matches!(ctx.params.get(&target).map(Vec::as_slice), Some([arg, link])
+                        if link.is_link && link.offset == 4 && arg.offset == 6 && arg.size == 2
+                            && !arg.is_var && !arg.is_result && !arg.is_link && arg.typename == "Integer")
+                {
+                    continue;
+                }
+                let Some((offset, _)) = field(&w[..9], false) else { continue };
+                if w.iter().any(|i| i.reloc) || !ctx.params.get(&caller.start).is_some_and(|slots| {
+                    slots.iter().any(|s| s.offset == offset && s.is_var && s.size == 4 && s.typename == "Byte")
+                }) { continue; }
+                let Some(child) = bodies.iter().find(|b| b.start == target) else { continue };
+                if signed_byte_body(&child.instructions, caller.start, ctx) {
+                    ctx.params[&target][0].typename = "ShortInt".into();
+                }
+            }
+        }
+    }
+
     fn row_callee(&self, call: &MInsn, owner: i64, inner: bool, arity: usize) -> Option<String> {
+        self.row_target(call, owner, inner, arity, false)
+    }
+
+    fn row_target(&self, call: &MInsn, owner: i64, inner: bool, arity: usize, flag: bool) -> Option<String> {
         let target = call.branch_target?;
         let slots = self.ctx.params.get(&target)?;
         let (link, args) = slots.split_last()?;
@@ -39,7 +97,8 @@ impl Engine {
             || !link.is_link || link.offset != 4 || link.size != 2 || link.is_result || link.is_var
             || args.len() != arity || args.iter().rev().enumerate().any(|(i, s)| {
                 s.offset != 6 + 2 * i as i64 || s.size != 2 || s.is_var || s.is_result || s.is_link
-                    || !matches!(s.typename.as_str(), "Byte" | "ShortInt")
+                    || if flag && i == 0 { s.typename != "Boolean" }
+                        else { !matches!(s.typename.as_str(), "Byte" | "ShortInt") }
             })
         {
             return None;
@@ -54,7 +113,7 @@ impl Engine {
             return None;
         }
         let count = if !outer {
-            11
+            if rest.get(9)?.raw.first() == Some(&0x6a) { 12 } else { 11 }
         } else if rest.get(10)?.raw != PARENT {
             15 // second argument from a local
         } else if rest.get(11)?.raw == [0x57] {
@@ -122,6 +181,12 @@ impl Engine {
             let function = self.row_callee(&code[22], owner, true, 1)?;
             let procedure = self.row_callee(&code[26], owner, false, 2)?;
             format!("  {procedure}({}, Ord({function}({})));", arg(column), arg(second))
+        } else if count == 12 {
+            if code[10].raw != [0x55] { return None; }
+            let procedure = self.row_target(&code[11], owner, false, 2, true)?;
+            let slots = self.ctx.params.get(&code[11].branch_target?)?;
+            let flag = crate::s1b_help::immediate_argument(crate::s1b_help::push_immediate(&code[9])?, &slots[1])?;
+            format!("  {procedure}({}, {flag});", arg(column))
         } else {
             if code[9].raw != [0x55] { return None; }
             let procedure = self.row_callee(&code[10], owner, false, 1)?;

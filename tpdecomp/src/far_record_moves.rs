@@ -101,8 +101,7 @@ impl Engine {
                 };
                 let store = if word { 0x89 } else { 0x88 };
                 let (dst, src) = match next.raw.as_slice() {
-                    [0x26, op, disp @ ..] if *op == store && (setup.view.is_none() || from_local)
-                        && (setup.hops == 0 || word) => {
+                    [0x26, op, disp @ ..] if *op == store && (setup.view.is_none() || from_local) => {
                         let dst = field(base, disp, word)?;
                         let src = if from_local && !word { format!("Chr({src})") } else { src };
                         (dst, src)

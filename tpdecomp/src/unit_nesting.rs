@@ -19,6 +19,42 @@ fn body(start: i64, body_start: i64, bytes: &[u8], far: bool, sub_sp: i64, retur
 }
 
 #[test]
+fn row_argument_and_signed_byte_consumers_refine_a_child_slot() {
+    // TPC 7.0 G+: Child(RowsA0[A0, 1]); Child passes Byte(A0) by
+    // reference to its sibling and computes Abs(A0).
+    let owner = body(0xdb, 0xde, &[
+        0xc4, 0x7e, 12, 0x26, 0x8a, 5, 0x30, 0xe4, 0x8b, 0xf0, 0xd1, 0xe0, 1, 0xf0, 3, 0xf8,
+        0x26, 0x8a, 0x45, 1, 0x50, 0x55, 0xe8, 0x89, 0xff,
+    ], false, 0, 12);
+    let child = body(0x80, 0x83, &[
+        0x8d, 0x7e, 6, 0x16, 0x57, 0x8b, 0x7e, 4, 0x57, 0xe8, 0xb1, 0xff,
+        0x80, 0x7e, 6, 0, 0x7d, 9, 0x8a, 0x46, 6, 0x98, 0x99, 0x31, 0xd0, 0x29, 0xd0,
+    ], false, 0, 4);
+    let arg = ParamSlotMirror {
+        offset: 6, size: 2, is_var: false, typename: "Integer".into(), capacity: None,
+        is_link: false, is_result: false,
+    };
+    let link = ParamSlotMirror { offset: 4, is_link: true, typename: "Word".into(), ..arg.clone() };
+    let byte = ParamSlotMirror { size: 4, is_var: true, typename: "Byte".into(), ..arg.clone() };
+    for variant in 0..4 {
+        let mut ctx = SpanCtx::default();
+        ctx.nested_owners.extend([(0x80, 0xdb), (0x40, 0xdb)]);
+        ctx.params.insert(0x80, vec![arg.clone(), link.clone()]);
+        ctx.params.insert(0x40, vec![byte.clone(), link.clone()]);
+        ctx.params.insert(0xdb, vec![ParamSlotMirror { offset: 12, ..byte.clone() }]);
+        let mut bodies = [child.clone(), owner.clone()];
+        match variant {
+            1 => ctx.params[&0x40][0].typename = "Word".into(),
+            2 => bodies[0].instructions.extend(disassemble_rs(&[0x8b, 0x46, 6], 0xa0, &Default::default())),
+            3 => bodies[1].instructions[8].raw = vec![0x51],
+            _ => {}
+        }
+        crate::s1b::Engine::refine_row_parameters(&bodies, &mut ctx);
+        assert_eq!(ctx.params[&0x80][0].typename, if variant == 0 { "ShortInt" } else { "Integer" });
+    }
+}
+
+#[test]
 fn nested_unit_uses_current_owner_declarations() {
     // The Outer/Inner convention of corpus/synthetic/large/A3.PAS.
     let plan = LinkedUnitPlan {

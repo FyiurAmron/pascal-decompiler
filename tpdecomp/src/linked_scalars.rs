@@ -8,6 +8,7 @@ use crate::s6::MInsn;
 enum Argument<'a> {
     Immediate(&'a MInsn),
     Product(String),
+    Absolute(String),
     Address(String, String),
     Scalar(String, String),
 }
@@ -41,6 +42,18 @@ impl Engine {
         }
         let hops = matrix_call::link(code).unwrap_or(0);
         let load = code.get(hops)?;
+        // A captured var Byte passed by value to a Word formal. The
+        // static link for the call itself is loaded again after PUSH AX.
+        if hops > 0 && load.raw.starts_with(&[0x36, 0xc4]) {
+            let base = self.far_base(pos)?;
+            let [byte, clear, push, ..] = self.insns.get(base.end as usize..)? else { return None };
+            if !base.is_var || base.typename != "Byte" || byte.raw != [0x26, 0x8a, 5]
+                || clear.raw != [0x30, 0xe4] || push.raw != [0x50]
+            {
+                return None;
+            }
+            return Some((Argument::Scalar(base.name, "word".into()), base.end + 3));
+        }
         let (name, kind) = if hops == 0 {
             let (scope, offset, 1) = crate::s1a::index_counter_load(load)? else { return None };
             if scope == "global" || (i8::try_from(offset).is_ok() != (load.raw.len() == 3)) {
@@ -89,7 +102,7 @@ impl Engine {
                 && sub.raw == [0x29, 0xd0] && push.raw == [0x50] && scalar_width(&kind).is_some()
             {
                 let byte = if kind == "shortint" { name } else { format!("ShortInt({name})") };
-                return Some((Argument::Scalar(format!("Abs({byte})"), "integer".into()), next + 5));
+                return Some((Argument::Absolute(format!("Abs({byte})")), next + 5));
             }
         }
         let [extend, scale, push] = rest.get(..3)? else { return None };
@@ -213,9 +226,11 @@ impl Engine {
             items.push(match arg {
                 Argument::Immediate(insn) => literal_call::argument(insn, slot)?,
                 Argument::Product(text) if matches!(slot.typename.as_str(), "Word" | "Integer") => text,
+                Argument::Absolute(text) if matches!(slot.typename.as_str(), "Integer" | "ShortInt") => text,
                 Argument::Address(name, kind) | Argument::Scalar(name, kind)
                     if slot.typename.eq_ignore_ascii_case(&kind) => name,
-                Argument::Address(name, kind) if slot.typename == "Byte" && scalar_width(&kind) == Some(2) =>
+                Argument::Address(name, kind) if slot.typename == "Byte"
+                    && (scalar_width(&kind) == Some(2) || kind == "shortint") =>
                     format!("Byte({name})"),
                 Argument::Scalar(name, kind) if slot.typename == "Byte" && kind == "shortint" =>
                     format!("Byte({name})"),
@@ -252,6 +267,46 @@ mod tests {
         ctx.frame_locals.insert(1, ("L1".into(), "byte".into()));
         ctx.frame_locals.insert(4, ("L4".into(), "word".into()));
         Engine::new(disassemble_rs(code, base, &Default::default()), ctx, true)
+    }
+
+    #[test]
+    fn captured_byte_guard_call_and_copy() {
+        // G+ short-circuit comparisons retain DI, the sibling call
+        // reloads the link, and the assignments share a fresh LES.
+        let mut e = scan(0x21, &[
+            0x8b, 0x7e, 4, 0x36, 0xc4, 0x7d, 6,
+            0x26, 0x80, 0x7d, 9, 0, 0x74, 58,
+            0x26, 0x80, 0x7d, 8, 0, 0x76, 51,
+            0x26, 0x80, 0x7d, 7, 0, 0x75, 44,
+            0x8b, 0x7e, 4, 0x36, 0xc4, 0x7d, 6, 0x26, 0x8a, 5,
+            0x30, 0xe4, 0x50, 0x8b, 0x7e, 4, 0x57, 0xe8, 0xaf, 0xff,
+            0x8b, 0x7e, 4, 0x36, 0xc4, 0x7d, 6, 0x26, 0x8a, 0x45, 8,
+            0x26, 0x88, 5, 0x26, 0xc6, 0x45, 7, 1, 0x26, 0xc6, 0x45, 9, 0,
+        ]);
+        e.ctx.params.insert(0x72, vec![ParamSlotMirror {
+            offset: 6, size: 4, typename: "Byte".into(), capacity: None,
+            is_var: true, is_result: false, is_link: false,
+        }]);
+        e.ctx.params[&0].drain(..2);
+        assert_eq!(e.linked_scalar_call(8), None); // Byte formal
+        e.ctx.params[&0][0].typename = "Word".into();
+        e.label_addrs.insert(e.insns[4].addr);
+        assert_eq!(e.unit_row_guard(0), None);
+        e.label_addrs.remove(&e.insns[4].addr);
+        assert_eq!(e.attempt_or_ands(0), RowVerdict::Commit(8));
+        assert_eq!(e.found.ors[&0x21].2, [
+            "  if (PChar(@A0)[9] <> #0) and",
+            "     (PChar(@A0)[8] > #0) and",
+            "     (PChar(@A0)[7] = #0) then",
+        ]);
+        assert_eq!(e.attempt_param_call(8), RowVerdict::Commit(16));
+        assert_eq!(e.found.flats[&0x3d].1, ["  P0000(A0);"]);
+        assert_eq!(e.far_record_moves(16), Some(22));
+        assert_eq!(e.found.flats[&0x51].1, [
+            "  PChar(@A0)[0] := PChar(@A0)[8];",
+            "  PChar(@A0)[7] := #1;",
+            "  PChar(@A0)[9] := #0;",
+        ]);
     }
 
     #[test]
@@ -298,6 +353,15 @@ mod tests {
         assert_eq!(e.linked_scalar_call(6), Some((15, "  P0000(Abs(ShortInt(A0)));".into())));
         e.ctx.slots[0].is_var = true;
         assert_eq!(e.linked_scalar_call(6), None);
+        e.ctx.slots[0].is_var = false;
+        e.ctx.slots[0].typename = "ShortInt".into();
+        e.ctx.params[&0][0].typename = "ShortInt".into();
+        assert_eq!(e.linked_scalar_call(6), Some((15, "  P0000(Abs(A0));".into())));
+        let sibling = &mut e.ctx.params[&0][0];
+        sibling.typename = "Byte".into();
+        sibling.is_var = true;
+        sibling.size = 4;
+        assert_eq!(e.linked_scalar_call(0), Some((6, "  P0000(Byte(A0));".into())));
     }
 
     #[test]
