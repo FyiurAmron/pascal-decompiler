@@ -2376,6 +2376,17 @@ impl Engine {
                 for (slot, (kind, pushes, start)) in
                     declarable.iter().zip(args.iter())
                 {
+                    // A direct word push to a Word formal reads two bytes.
+                    // A named Byte here would recompile with a widening load.
+                    if let Some([0xff, 0x36, lo, hi]) = self.insns.get(*start as usize).map(|i| i.raw.as_slice()) {
+                        let off = i64::from(u16::from_le_bytes([*lo, *hi]));
+                        if slot.typename == "Word" && self.ctx.variables.get(&off)
+                            .is_none_or(|(_, ty)| !matches!(ty.as_str(), "integer" | "word"))
+                        {
+                            self.found.order.truncate(mark);
+                            return None;
+                        }
+                    }
                     if slot.size != 2
                         || kind.as_str() != "word"
                         || *pushes != 1

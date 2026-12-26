@@ -10833,16 +10833,24 @@ pub struct FunccallCtx {
 /// Manual far Word call with a frame word and a byte literal. The unit
 /// interface covers forward private spans (probes/py/wordselector_probe.py).
 pub fn local_word_call(v: &[MInsn], pos: i64, ctx: &FunccallCtx) -> Option<(i64, i64, u8)> {
+    let (target, depth, value) = word_byte_call(v, pos, ctx)?;
+    Some((target, depth?, value))
+}
+
+/// A direct DS word push has no frame depth. Keep it out of the
+/// frame-only selector path, but allow it in widened expressions.
+fn word_byte_call(v: &[MInsn], pos: i64, ctx: &FunccallCtx) -> Option<(i64, Option<i64>, u8)> {
     let start = usize::try_from(pos).ok()?;
     let setup = v.get(start..start + 5)?;
     let [push, literal, ax, cs, call] = setup else { return None };
     let depth = match push.raw.as_slice() {
-        [0xff, 0x76, d] => -i64::from(*d as i8),
-        [0xff, 0xb6, l, h] => -i64::from(i16::from_le_bytes([*l, *h])),
+        [0xff, 0x76, d] => Some(-i64::from(*d as i8)),
+        [0xff, 0xb6, l, h] => Some(-i64::from(i16::from_le_bytes([*l, *h]))),
+        [0xff, 0x36, _, _] => None,
         _ => return None,
     };
     let [0xb0, value] = literal.raw.as_slice() else { return None };
-    if depth == 0 || ax.raw != [0x50] || cs.raw != [0x0e]
+    if depth == Some(0) || ax.raw != [0x50] || cs.raw != [0x0e]
         || !matches!(call.raw.as_slice(), [0xe8, _, _]) || setup.iter().any(|i| i.reloc)
     {
         return None;
@@ -10937,7 +10945,9 @@ pub fn longexpr_funccall(
     let empty = HashMap::new();
     let observed = fctx.entries.get(&fctx.paragraph).unwrap_or(&empty);
     if !observed.contains_key(&target) && target >= fctx.body_start - 3
-        && local_word_call(v, pos, fctx).is_none_or(|(_, depth, _)| depth < 0)
+        && word_byte_call(v, pos, fctx).is_none_or(|(callee, depth, _)| {
+            callee != target || depth.is_some_and(|d| d < 0)
+        })
     {
         return None;
     }
