@@ -12122,6 +12122,27 @@ impl Engine {
             && done < finish && self.by_addr.contains_key(&done)
     }
 
+    // A match jumps from inside the loop to the statement immediately
+    // after `goto Done`. Only exhaustion executes that forward goto.
+    fn exhausted_search_goto(&self, pos: i64) -> bool {
+        let jump = &self.insns[pos as usize];
+        let back = &self.insns[pos as usize - 1];
+        if !matches!(jump.raw.as_slice(), [0xe9, _, _])
+            || !matches!(back.raw.as_slice(), [0xe9, _, _])
+            || !jump.branch_target.is_some_and(|target| target > jump.end() + 127
+                && target < self.ctx.body_end)
+            || !self.consumed.contains(&(pos - 1)) || back.end() != jump.addr
+        {
+            return false;
+        }
+        self.found.fors.values().any(|&(body, tail, end, ..)| {
+            end == jump.addr && back.branch_target.is_some_and(|step| step < body)
+                && self.found.gotos.iter().any(|(&origin, &(target, _, stop))| {
+                    body <= origin && stop <= tail && target == jump.end()
+                })
+        })
+    }
+
     // DUPRET in probes/py/common_exit_probe.py: two Exits before a back edge.
     fn repeated_exit(&self, pos: i64) -> bool {
         let pos = pos as usize;
@@ -12268,6 +12289,7 @@ impl Engine {
                         || (pos >= 2 && self.repeated_exit(pos - 1)
                             && self.found.gotos.contains_key(&prev.addr)
                             && self.found.conds.values().any(|c| c.0 == first.addr))))
+                && !self.exhausted_search_goto(pos)
             {
                 return RowVerdict::Next;
             }
