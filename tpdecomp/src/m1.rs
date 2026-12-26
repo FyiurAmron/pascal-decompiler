@@ -2531,7 +2531,9 @@ pub fn str_mixed_arg_call(
 /// The value of a `str_num_call` hit.
 #[derive(Clone, Copy)]
 pub enum NumValue {
-    // Outer Byte alone, or local Byte + outer Byte - 1.
+    // Outer Byte displacement, optionally plus a saved Byte. Positive
+    // means local depth (one-based index correction); negative means
+    // another SS:[DI+disp] in the same outer frame (plain sum).
     OuterByte(i64, Option<i64>),
     Long(i64, i64),
     Mem(bool, &'static str, i64, i64),
@@ -2550,41 +2552,40 @@ pub fn str_num_call(
 }
 
 fn outer_byte_str(v: &[MInsn]) -> Option<(NumValue, i64)> {
-    let (local, start) = match v {
-        [load, clear, save, ..] if clear.raw == [0x30, 0xe4] && save.raw == [0x8b, 0xd0] => {
-            let disp = match load.raw.as_slice() {
-                [0x8a, 0x46, d] => i64::from(*d as i8),
-                [0x8a, 0x86, lo, hi] => i64::from(i16::from_le_bytes([*lo, *hi])),
-                _ => return None,
-            };
-            if disp >= 0 {
-                return None;
-            }
-            (Some(-disp), 3)
+    use crate::index_expr::{parse, Expr::{Add, Leaf}, LiveDi, Source::{Frame, Outer}, Widen::Unsigned};
+    // A link reload splits the local + outer calculation into two
+    // scalar prefixes. With two captured operands DI stays live.
+    let (local, start) = if v.first()?.raw == [0x8b, 0x7e, 4] {
+        (None, 0)
+    } else {
+        if v.get(2)?.raw != [0x8b, 0xd0] || v.get(3)?.raw != [0x8b, 0x7e, 4] {
+            return None;
         }
-        _ => (None, 0),
+        let saved = parse(&v[..2], LiveDi::None)?;
+        let Leaf(Frame(d), Unsigned) = saved.expr else { return None };
+        if d >= 0 { return None }
+        (Some(-d), 3)
     };
-    let [link, load, clear, rest @ ..] = &v[start..] else { return None };
-    if link.raw != [0x8b, 0x7e, 4] || clear.raw != [0x30, 0xe4] {
-        return None;
-    }
-    let disp = match load.raw.as_slice() {
-        [0x36, 0x8a, 0x45, d] => i64::from(*d as i8),
-        [0x36, 0x8a, 0x85, lo, hi] => i64::from(i16::from_le_bytes([*lo, *hi])),
+    let parsed = parse(&v[start + 1..], LiveDi::Outer(1))?;
+    let end = start + 1 + parsed.end;
+    let (disp, saved, ext) = match (parsed.expr, local, parsed.end) {
+        (Leaf(Outer(1, d), Unsigned), None, 2) => (d, None, end),
+        (Leaf(Outer(1, d), Unsigned), Some(depth), 2)
+            if v.get(end)?.raw == [3, 0xc2] && v.get(end + 1)?.raw == [0x48] =>
+                (d, Some(depth), end + 2),
+        (Add(left, right), None, 6) => {
+            let (Leaf(Outer(1, d), Unsigned), Leaf(Outer(1, rhs), Unsigned)) = (*left, *right)
+                else { return None };
+            if rhs >= 0 { return None }
+            (d, Some(rhs), end)
+        }
         _ => return None,
     };
-    // Adding the two Bytes produces an Integer. A lone Byte must
-    // zero-extend all the way through DX.
-    let count = match (local, rest) {
-        (None, [zero, dx, ax, ..]) if zero.raw == [0x31, 0xd2]
-            && dx.raw == [0x52] && ax.raw == [0x50] => 6,
-        (Some(_), [add, dec, cwd, dx, ax, ..]) if add.raw == [0x03, 0xc2]
-            && dec.raw == [0x48] && cwd.raw == [0x99]
-            && dx.raw == [0x52] && ax.raw == [0x50] => 11,
-        _ => return None,
-    };
-    (disp < 0 && !v[..count].iter().any(|i| i.reloc))
-        .then_some((NumValue::OuterByte(disp, local), count as i64))
+    let [extend, dx, ax] = v.get(ext..ext + 3)? else { return None };
+    let expected: &[u8] = if saved.is_some() { &[0x99] } else { &[0x31, 0xd2] };
+    (disp < 0 && extend.raw == expected && dx.raw == [0x52] && ax.raw == [0x50]
+        && !v[..ext + 3].iter().any(|i| i.reloc))
+        .then_some((NumValue::OuterByte(disp, saved), (ext + 3) as i64))
 }
 
 pub(crate) fn str_num_call_for_dialect(

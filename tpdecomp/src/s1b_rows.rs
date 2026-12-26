@@ -20171,18 +20171,32 @@ impl Engine {
         }
         let mut value_text = None;
         match &value {
-            crate::m1::NumValue::OuterByte(disp, local) => {
-                if !self.has_link() {
+            crate::m1::NumValue::OuterByte(disp, saved) => {
+                let code = &self.insns[pos as usize..stop as usize];
+                if !self.has_link() || !self.helper_named(stop - 1, "str_of_long")
+                    || self.straight_group(pos, code.len()) != Some(stop)
+                    || code.windows(2).any(|p| p[0].end() != p[1].addr)
+                {
                     return RowVerdict::Next;
                 }
                 let Some((outer, _)) = self.outer_local(*disp).filter(|(_, kind)| kind == "byte") else {
                     return RowVerdict::Next;
                 };
-                value_text = match local {
+                // TPC saves the right operand in DX before loading the left.
+                value_text = match saved {
                     None => Some(outer),
+                    Some(rhs) if *rhs < 0 => {
+                        if dest.0 != "lea" || self.ctx.frame_caps.get(&dest.1) != Some(&maxlen)
+                            || self.frame_string(dest.1).is_none_or(|(kind, _)| kind != "local")
+                        {
+                            return RowVerdict::Next;
+                        }
+                        self.outer_local(*rhs).filter(|(_, kind)| kind == "byte")
+                            .map(|(name, _)| format!("{outer} + {name}"))
+                    }
                     Some(depth) => self.ctx.frame_locals.get(depth)
                         .filter(|(_, kind)| kind == "byte")
-                        .map(|(name, _)| format!("{name} + {outer} - 1")),
+                        .map(|(name, _)| format!("{outer} + {name} - 1")),
                 };
             }
             crate::m1::NumValue::Long(hi, lo) => {
