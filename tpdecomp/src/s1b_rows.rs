@@ -1059,6 +1059,61 @@ impl Engine {
             })
     }
 
+    // `if Status = 0 then ... else goto Done` just before an until test.
+    // EB 02 skips the exit, not the test. Keep it as the then-arm tail so
+    // no source goto targets the latch and forces a goto-loop rewrite.
+    fn status_else_loop_exit(
+        &mut self, pos: i64, head: &(String, i64, i64, bool, i64, String, i64, i64),
+    ) -> Option<i64> {
+        if head.0 != "mem" || head.2 != 0 || !head.3 || head.4 != 1 || head.5 != "jne" {
+            return None;
+        }
+        let otherwise = *self.by_addr.get(&head.6)?;
+        if otherwise <= pos + 3 {
+            return None;
+        }
+        let [skip, escape, test, back] =
+            self.insns.get(otherwise as usize - 1..otherwise as usize + 3)? else { return None };
+        let latch = s1a::local_cmp_cond(&self.insns, otherwise + 1)?;
+        if !matches!(self.ctx.variables.get(&head.1)?.1.as_str(), "integer" | "word")
+            || !matches!(self.ctx.frame_locals.get(&latch.1)?.1.as_str(), "word" | "integer")
+        {
+            return None;
+        }
+        let exit = back.end();
+        let first = self.insns[pos as usize].addr;
+        if skip.raw != [0xeb, 2] || skip.branch_target != Some(test.addr)
+            || escape.raw.first() != Some(&0xeb) || escape.reloc
+            || escape.branch_target != Some(exit) || !self.by_addr.contains_key(&exit)
+            || latch.4 != 1 || latch.5 != "jne" || latch.6 >= first
+            || !self.by_addr.contains_key(&latch.6)
+            || self.jumpers.get(&test.addr)?.as_slice() != [skip.addr]
+            || self.jumpers.get(&escape.addr)?.as_slice() != [self.insns[pos as usize + 1].addr]
+            || self.jumpers.contains_key(&skip.addr) || self.jumpers.contains_key(&back.addr)
+            || self.cond_crossed(first, test.addr)
+        {
+            return None;
+        }
+        let stop = self.take(pos, head.7)?;
+        self.take(otherwise - 1, exit - skip.addr)?;
+        // The loop exit is the sole permitted escape from this if/else.
+        s1a::check_then_else_body(
+            &self.insns, pos, stop - pos, head.6, exit, &self.by_addr,
+            &self.label_addrs, &self.jumpers, true,
+        )?;
+        let cond = s1a::if_cond_text(head.clone(), &self.variables_hm, &self.ctx.prefix)?;
+        let header = format!("  if {cond} then");
+        if header.len() > crate::s1b::STATEMENT_CAP {
+            return None;
+        }
+        self.consumed.extend(pos..stop);
+        self.consumed.extend([otherwise - 1, otherwise]);
+        self.found.conds.insert(first, (test.addr, header, self.insns[stop as usize].addr));
+        self.found.elses.insert(first, (escape.addr, test.addr, skip.addr));
+        self.found.gotos.insert(escape.addr, (exit, format!("  goto L{exit:04X};"), test.addr));
+        Some(stop)
+    }
+
     /// Twin of `attempt_num_if`: weak numeric if header.
     pub fn attempt_num_if(&mut self, pos: i64) -> RowVerdict {
         if let Some(stop) = self.guarded_word_add(pos) {
@@ -1083,6 +1138,9 @@ impl Engine {
                 )
             },
         );
+        if let Some(stop) = got.as_ref().and_then(|head| self.status_else_loop_exit(pos, head)) {
+            return RowVerdict::Commit(stop);
+        }
         // A nonzero status bypasses both
         // unsigned bounds and enters the body directly.
         let range = got.as_ref().and_then(|head| {
@@ -4429,6 +4487,41 @@ impl Engine {
         Some(stop)
     }
 
+    // The failed match falls through to `until I = N`; the successful
+    // arm ends in a Pascal goto past that test. No raw edge needs a
+    // label on `until` (tests/native_search_latch.rs).
+    fn word_search_latch(&self, pos: i64, top: i64, depth: i64) -> bool {
+        let test = &self.insns[pos as usize];
+        let back = &self.insns[pos as usize + 1];
+        let exit = &self.insns[pos as usize - 1];
+        let Some(&step_pos) = self.by_addr.get(&top) else { return false };
+        let step = &self.insns[step_pos as usize];
+        let Some(&[origin]) = self.jumpers.get(&test.addr).map(Vec::as_slice) else {
+            return false;
+        };
+        // A lifted status test can follow other statements (e.g. Val).
+        // Its then arm jumps over the exit to the counter comparison.
+        // The structured else owns that jump, so `until` needs no label.
+        let status_else = self.found.elses.iter().any(|(&head, &(otherwise, join, skip))| {
+            step.end() <= head && head < skip && skip == origin
+                && otherwise == exit.addr && join == test.addr
+                && self.found.conds.get(&head).is_some_and(|c| c.0 == join && c.2 < skip)
+                && self.consumed.contains(&(pos - 1))
+        });
+        let direct = self.found.conds.get(&step.end()).is_some_and(|&(join, _, body)| {
+            join == test.addr && origin >= step.end() && origin < body && body < exit.addr
+                && self.found.flats.get(&top).is_some_and(|v| v.0 == step.end())
+        });
+        self.ctx.frame_locals.get(&depth).is_some_and(|v| v.1 == "word")
+            && self.frame_disp(step_pos, 0xff, 0) == Some(depth)
+            && (direct || status_else)
+            && self.by_addr.get(&origin).is_some_and(|p| self.consumed.contains(p))
+            && back.raw.first() == Some(&0x75) && !self.label_addrs.contains(&back.addr)
+            && self.found.gotos.get(&exit.addr).is_some_and(|(dest, _, end)| {
+                *dest == back.end() && *end == test.addr
+            })
+    }
+
     /// Twin of `attempt_local_repeat`.
     pub fn attempt_local_repeat(&mut self, pos: i64) -> RowVerdict {
         if let Some(stop) = self.local_word_pair(pos).or_else(|| self.local_word_param_eq(pos)) {
@@ -4456,6 +4549,7 @@ impl Engine {
             && pos > 0 && self.insns[(pos - 1) as usize].id == X86_INS_JMP
             && (!self.consumed.contains(&(pos - 1))
                 || self.found.gotos.contains_key(&self.insns[(pos - 1) as usize].addr))
+            && !self.word_search_latch(pos, target, depth)
         {
             return RowVerdict::Next;
         }
