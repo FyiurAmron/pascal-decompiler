@@ -138,6 +138,7 @@ pub(crate) fn prepare_unit_candidates(
                     objects.prepare(&mut bodies, &mut slots);
                 }
                 if objects.is_none() && bodies.gplus {
+                    crate::s1b_rows::buffer_flags::recover_selectors(&bodies, &mut slots);
                     crate::s1b_units::literal_call::recover(&plan, &bodies, &mut slots);
                     crate::s1b_units::string_call::recover(
                         paragraph, &plan, &bodies, &streams[0].1, variables, &mut slots,

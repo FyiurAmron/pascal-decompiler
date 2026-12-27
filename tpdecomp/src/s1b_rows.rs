@@ -62,7 +62,7 @@ mod outer_ordinal_sum;
 #[path = "outer_concat.rs"]
 mod outer_concat;
 #[path = "buffer_flags.rs"]
-mod buffer_flags;
+pub(crate) mod buffer_flags;
 #[path = "word_inequality.rs"]
 mod word_inequality;
 #[path = "literal_call.rs"]
