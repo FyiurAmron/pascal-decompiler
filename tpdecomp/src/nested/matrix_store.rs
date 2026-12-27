@@ -168,7 +168,7 @@ impl Engine {
         self.unit_array_key(hops, alias)
     }
 
-    fn matrix_element(&self, code: &[MInsn]) -> Option<(String, (i64, String))> {
+    pub(crate) fn matrix_element(&self, code: &[MInsn]) -> Option<(String, (i64, String))> {
         let (dims, row, col) = address(code)?;
         let key = self.unit_matrix_key(1, dims)?;
         let alias = &key.1;

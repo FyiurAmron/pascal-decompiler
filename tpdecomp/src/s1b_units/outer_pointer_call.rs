@@ -1,5 +1,6 @@
 //! G+ calls using a pointer or a buffer address from the immediate parent.
 use super::{Engine, MInsn};
+use crate::index_expr::{parse, Expr, LiveDi, Source, Widen};
 use crate::s1b_help::{own_name, push_immediate};
 
 fn captured_push(ins: &MInsn) -> Option<i64> {
@@ -66,20 +67,63 @@ impl Engine {
         Some(stop)
     }
 
-    pub(super) fn outer_pointer_call(&mut self, pos: i64) -> Option<i64> {
-        let [a, b, word, link, seg, off, cs, call] = self.insns.get(pos as usize..)?.get(..8)? else {
-            return None;
+    fn scaled_outer_arg(&self, code: &[MInsn]) -> Option<(usize, String)> {
+        let arg = parse(code, LiveDi::Outer(1))?;
+        if arg.reg != 0 || code.get(arg.end)?.raw != [0x50] { return None }
+        let scale = match &arg.expr {
+            Expr::Offset(base, 3..=32767) if arg.end == 4 && code[3].raw[0] == 0x05 => base.as_ref(),
+            expr if arg.end == 3 => expr,
+            _ => return None,
         };
-        let [0xff, 0x36, lo, hi] = *word.raw.as_slice() else { return None };
+        let Expr::Scale(src, n) = scale else { return None };
+        if *n <= 6 || (*n as u64).is_power_of_two()
+            || !matches!(src.as_ref(), Expr::Leaf(Source::Outer(1, d), Widen::Unsigned) if *d < 0)
+        {
+            return None;
+        }
+        Some((arg.end + 1, self.render_index_expr(&arg.expr)?))
+    }
+
+    pub(super) fn outer_pointer_call(&mut self, pos: i64) -> Option<i64> {
+        let code = self.insns.get(pos as usize..)?;
+        let link = [0x8b, 0x7e, 4];
+        let scaled = code.first()?.raw == link;
+        let (at, x, y) = if scaled {
+            let (a, x) = self.scaled_outer_arg(&code[1..])?;
+            let (b, y) = self.scaled_outer_arg(&code[1 + a..])?;
+            (1 + a + b, x, y)
+        } else {
+            let imm = |i| Some(u16::try_from(push_immediate(i)?).ok()?.to_string());
+            (2, imm(&code[0])?, imm(code.get(1)?)?)
+        };
+        // A direct push preserves the link in DI. A matrix lookup spends
+        // DI on the address and must reload the link before the pointer.
+        let (tail, lo, hi, matrix) = match *code.get(at)?.raw.as_slice() {
+            [0xff, 0x36, lo, hi] => (at + 1, lo, hi, None),
+            [0x36, 0x8a, ..] if scaled => {
+                let [load, cbw, mov, shl, push] = code.get(at + 16..at + 21)? else { return None };
+                let [0xff, 0xb5, lo, hi] = *push.raw.as_slice() else { return None };
+                if !matches!(load.raw.as_slice(), [0x36, 0x8a, 0x45 | 0x85, ..])
+                    || cbw.raw != [0x98] || mov.raw != [0x8b, 0xf8] || shl.raw != [0xd1, 0xe7]
+                {
+                    return None;
+                }
+                (at + 21, lo, hi, Some(self.matrix_element(&code[at..])?))
+            }
+            _ => return None,
+        };
+        let reload = !scaled || matrix.is_some();
+        if reload && code.get(tail)?.raw != link { return None }
+        let count = tail + usize::from(reload) + 4;
+        let [seg, off, cs, call] = code.get(count - 4..count)? else { return None };
         let base = i64::from(u16::from_le_bytes([lo, hi]));
         if base < 2 || self.ctx.linked_prefix_end.is_some_and(|end| base + 2 > end)
-            || link.raw != [0x8b, 0x7e, 4] || !self.has_link()
+            || matrix.is_some() && self.ctx.linked_prefix_end.is_none()
+            || !self.has_link()
             || cs.raw != [0x0e] || !matches!(call.raw.as_slice(), [0xe8, _, _])
         {
             return None;
         }
-        let x = u16::try_from(push_immediate(a)?).ok()?;
-        let y = u16::try_from(push_immediate(b)?).ok()?;
         let disp = captured_push(off)?;
         if captured_push(seg)? != disp + 2 || disp > -4 { return None }
         let (ptr, kind) = self.outer_storage(disp)?;
@@ -97,7 +141,7 @@ impl Engine {
         }) {
             return None;
         }
-        let stop = self.straight_group(pos, 8)?;
+        let stop = self.straight_group(pos, count)?;
         let (cell, name, decl) = self.ds_index_view(base, 2, 1, "0", "Word", true)?;
         // Before initialized data is restored, only use a complete Word
         // in a visible filler. rebase_lookups can move a flat array to
@@ -110,8 +154,13 @@ impl Engine {
                 return None;
             }
         }
+        let cell = match &matrix {
+            Some((index, _)) => format!("{}[ShortInt({index})]", cell.strip_suffix("[0]")?),
+            None => cell,
+        };
         let callee = own_name(&self.ctx, target);
         self.commit_line(pos, stop, format!("  {callee}({x}, {y}, {cell}, {ptr});"))?;
+        if let Some((_, key)) = matrix { self.found.array_refs.insert(key); }
         self.ctx.index_views.insert(name, decl);
         Some(stop)
     }
@@ -138,6 +187,54 @@ mod tests {
             slot(10, 2, "Word"), slot(6, 4, "Pointer")]);
         ctx.outer_frames.entry(256).or_default().insert(8, ("Buf".into(), "pointer".into()));
         Engine::new(disassemble_rs(code, 256, &Default::default()), ctx, false)
+    }
+
+    fn scaled_call(indexed: bool) -> Engine {
+        let mut code = b"\x8b\x7e\x04\x36\x8a\x45\xf7\x30\xe4\x6b\xc0\x0a\x05\x28\x00\x50\
+            \x36\x8a\x45\xf6\x30\xe4\x6b\xc0\x0a\x50".to_vec();
+        if indexed {
+            code.extend_from_slice(b"\x36\x8a\x45\xf4\x30\xe4\x8b\xd0\x36\x8a\x45\xf6\x30\xe4\x03\xc2\x8b\xc8\
+                \x36\x8a\x45\xf5\x30\xe4\x8b\xd0\x36\x8a\x45\xf7\x30\xe4\x03\xc2\x6b\xc0\x0a\
+                \x03\xf8\x03\xf9\x36\x8a\x45\x90\x98\x8b\xf8\xd1\xe7\xff\xb5\x20\x00\x8b\x7e\x04");
+        } else {
+            code.extend_from_slice(b"\xff\x36\x20\x00");
+        }
+        code.extend_from_slice(b"\x36\xff\x75\xfa\x36\xff\x75\xf8\x0e\xe8");
+        let end = 256 + code.len() as i64 + 2;
+        code.extend_from_slice(&(-end as i16).to_le_bytes());
+        let mut ctx = example().ctx;
+        ctx.body_end = end;
+        ctx.nested_owners.insert(256, 512);
+        ctx.unit_arrays.entry(512).or_default().2.insert((112, 10), "Grid".into());
+        for (depth, name) in [(9, "X"), (10, "Y"), (11, "I"), (12, "J")] {
+            ctx.outer_frames.entry(256).or_default().insert(depth, (name.into(), "byte".into()));
+        }
+        Engine::new(disassemble_rs(&code, 256, &Default::default()), ctx, false)
+    }
+
+    #[test]
+    fn scaled_args_share_the_link_until_a_signed_matrix_lookup() {
+        for indexed in [false, true] {
+            let mut e = scaled_call(indexed);
+            assert_eq!(e.outer_pointer_call(0), Some(e.insns.len() as i64));
+            let index = if indexed { "ShortInt(Grid[X + I, Y + J])" } else { "0" };
+            assert_eq!(e.found.flats[&256].1, [format!(
+                "  P0000(X * 10 + 40, Y * 10, W0020[{index}], Buf);"
+            )]);
+            assert_eq!(e.found.array_refs.contains(&(512, "Grid".into())), indexed);
+        }
+        for case in 0..4 {
+            let mut e = scaled_call(true);
+            let n = e.insns.len();
+            match case {
+                0 => e.insns[n - 5].raw[2] = 6, // wrong link after lookup
+                1 => e.insns[n - 9].raw = vec![0x30, 0xe4], // unsigned index
+                2 => e.ctx.unit_arrays.clear(),
+                _ => e.insns[3].raw[2] = 4, // TPC would shift
+            }
+            assert_eq!(e.outer_pointer_call(0), None);
+            assert!(e.found.array_refs.is_empty() && e.ctx.index_views.is_empty() && e.consumed.is_empty());
+        }
     }
 
     fn buffers(code: &[u8]) -> Engine {
