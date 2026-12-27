@@ -49,6 +49,8 @@ mod outer_char;
 mod outer_string_concat;
 #[path = "guarded_append.rs"]
 mod guarded_append;
+#[path = "guarded_char.rs"]
+mod guarded_char;
 #[path = "indexed_string_copy.rs"]
 mod indexed_string_copy;
 #[path = "record_call.rs"]
@@ -12121,7 +12123,6 @@ impl Engine {
         if let Some(stop) = self.guarded_append(pos, slot).or_else(|| self.delete_last_character(pos, slot)) {
             return RowVerdict::Commit(stop);
         }
-        let first = crate::span::at(&self.insns, pos);
         let start = pos;
         let pos = if self.insns[pos as usize + 1].raw == [0x26, 0x80, 0x3d, 0] {
             if pos + 6 >= self.insns.len() as i64 {
@@ -12152,6 +12153,14 @@ impl Engine {
         if index < 1 {
             return RowVerdict::Next;
         }
+        if start == pos {
+            if let Some(stop) = self.guarded_char_store(pos, slot) {
+                return RowVerdict::Commit(stop);
+            }
+        }
+        let first = crate::span::at(&self.insns, start);
+        let cmp_ins = &self.insns[pos as usize + 1];
+        let jne = &self.insns[pos as usize + 2];
         let hit = std::panic::catch_unwind(|| {
             s1a::delete_call(&self.insns, pos + 3, &self.helper_names)
         })
