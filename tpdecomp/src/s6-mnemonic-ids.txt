@@ -86,6 +86,7 @@
 186	fldenv
 504	fmul
 195	fnstcw
+208	fnstenv
 196	fnstsw
 713	fst
 714	fstp
@@ -250,6 +251,7 @@
 233	rep insb
 344	rep lodsb
 485	rep movsb
+491	rep movsw
 708	rep stosb
 711	rep stosw
 108	repe cmpsb
@@ -290,6 +292,7 @@
 686	shr
 687	shrd
 690	shufps
+691	sidt
 694	sldt
 698	sqrtps
 703	stc
@@ -308,6 +311,7 @@
 748	ud2
 752	unpckhps
 754	unpcklps
+855	verr
 1055	vmread
 1063	vmwrite
 1478	wait
