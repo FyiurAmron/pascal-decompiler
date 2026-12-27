@@ -509,6 +509,21 @@ mod tests {
         assert_eq!(e.found.flats[&14].1, ["  Saved := Current;"]);
     }
 
+    #[test]
+    fn empty_parent_string_before_local_address() {
+        let code = b"\x8b\x7e\x04\x36\x80\xbd\x00\xff\x00\x75\x07\
+            \x8d\x7e\xf2\x16\x57\xeb\x02\x90\x90";
+        let mut e = counter(code);
+        assert_eq!(e.frame_relation_guard(0), None);
+        e.ctx.outer_frames.entry(0).or_default().insert(256, ("Name".into(), "string[8]".into()));
+        e.ctx.unlifted_sites.insert(3);
+        assert_eq!(e.frame_relation_guard(0), None);
+        e.ctx.unlifted_sites.remove(&3);
+        assert_eq!(e.frame_relation_guard(0), Some(3));
+        assert_eq!(e.found.conds[&0].1, "  if Name = '' then");
+        assert!(!e.consumed.contains(&3));
+    }
+
     fn counter(code: &[u8]) -> Engine {
         let mut e = engine(code);
         e.ctx.spans.push(0);
@@ -1055,6 +1070,24 @@ impl Engine {
         self.commit_cond_scoped(Some(got), pos, Some(&text), true, past)
     }
 
+    // The local address at the start of the arm overwrites DI, so the
+    // captured string comparison owns the link load independently.
+    fn empty_parent_string_guard(&mut self, pos: i64) -> Option<i64> {
+        let [link, cmp, skip] = self.insns.get(pos as usize..pos as usize + 3)? else { return None };
+        let [0x36, 0x80, operand @ .., 0] = cmp.raw.as_slice() else { return None };
+        let (7, ImulSource::Outer(d)) = index_operand(Some(0x36), operand)? else { return None };
+        if !self.has_link() || !matches!(skip.raw.as_slice(), [0x75, 1..=127])
+            || self.straight_group(pos, 3)? != pos + 3
+        {
+            return None;
+        }
+        crate::m1::lea_str_arm(&self.insns, pos + 3)?;
+        let (name, _) = self.outer_string_slot(d)?;
+        let got = ("frame".into(), 0, 0, false, 1, skip.mnemonic.clone(),
+            skip.branch_target?, skip.end() - link.addr);
+        self.commit_cond_scoped(Some(got), pos, Some(&format!("{name} = ''")), true, false)
+    }
+
     pub(super) fn frame_relation_guard(&mut self, pos: i64) -> Option<i64> {
         if !self.ctx.g_plus || !matches!(self.insns.get(pos as usize)?.raw.first(), Some(0x8a | 0x8b)) {
             return None;
@@ -1069,7 +1102,9 @@ impl Engine {
             }
         }
         if self.insns[start].raw == [0x8b, 0x7e, 4] {
-            if let Some(stop) = self.byte_change_guard(pos).or_else(|| self.paired_range_updates(pos)) {
+            if let Some(stop) = self.empty_parent_string_guard(pos)
+                .or_else(|| self.byte_change_guard(pos)).or_else(|| self.paired_range_updates(pos))
+            {
                 return Some(stop);
             }
         }

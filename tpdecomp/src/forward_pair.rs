@@ -253,7 +253,8 @@ impl Engine {
 
     pub(super) fn forward_pair_call(&mut self, pos: i64) -> Option<i64> {
         let code = self.insns.get(pos as usize..)?;
-        if !matches!(code.first()?.raw.first(), Some(0x6a | 0x68 | 0x69 | 0x6b | 0xff | 0x8a)) {
+        let parent_first = code.first()?.raw == [0x8b, 0x7e, 4];
+        if !parent_first && !matches!(code[0].raw.first(), Some(0x6a | 0x68 | 0x69 | 0x6b | 0xff | 0x8a)) {
             return None;
         }
         let at = code.iter().take(24).position(|ins| ins.raw.first() == Some(&0xe8))?;
@@ -311,6 +312,9 @@ impl Engine {
         // var string formal. TPC reloads DI after pushing its SS address.
         let formal = visible.last()?;
         let var_text = formal.is_var && formal.typename == "string";
+        if parent_first && (!var_text || visible.len() != 1) {
+            return None;
+        }
         let pair_len = if var_text { 4 } else if element_last { 0 } else if formal.is_var { 3 } else { 2 };
         let (mut prefix, pair) = body.split_at(body.len().checked_sub(pair_len)?);
         let outer = pair.first().is_some_and(|p| p.raw.first() == Some(&0x36));
@@ -334,10 +338,12 @@ impl Engine {
         }
         let count = if element_last { 0 } else if visible.last()?.size == 4 { 1 } else { 2 };
         let (scalars, tail) = visible.split_at(visible.len().checked_sub(count)?);
-        if scalars.is_empty() {
+        // With just a var string, the first link load forms the far
+        // argument and a second load supplies the sibling's static link.
+        if scalars.is_empty() && !parent_first {
             return None;
         }
-        let string_pair = scalars.last()?.typename == "string";
+        let string_pair = scalars.last().is_some_and(|s| s.typename == "string");
         let view = if var_text {
             if !reload || formal.size != 4 || formal.capacity.unwrap_or(255) != 255
                 || !scalars.iter().all(word)
@@ -442,6 +448,32 @@ mod tests {
         let mut ctx = SpanCtx { g_plus: true, spans: vec![target], body_end: code.len() as i64, ..Default::default() };
         ctx.params.insert(target, slots);
         Engine::new(crate::s6::disassemble_rs(&code, 0, &Default::default()), ctx, true)
+    }
+
+    #[test]
+    fn sibling_takes_only_a_bounded_parent_string() {
+        let mut link = slot(4, "Word");
+        link.is_link = true;
+        let mut text = slot(6, "string");
+        text.is_var = true;
+        let mut e = engine(vec![
+            0x8b, 0x7e, 4, 0x81, 0xc7, 0, 0xff, 0x16, 0x57,
+            0x8b, 0x7e, 4, 0x57,
+        ], vec![text, link.clone()]);
+        e.ctx.spans.push(0);
+        e.ctx.slots.push(link);
+        e.ctx.outer_frames.entry(0).or_default().insert(256, ("L256".into(), "string[8]".into()));
+        e.ctx.nested_owners.extend([(0, 512), (256, 512)]);
+        e.label_addrs.insert(9);
+        assert_eq!(e.forward_pair_call(0), None);
+        e.label_addrs.clear();
+        e.ctx.params[&256][0].is_var = false;
+        assert_eq!(e.forward_pair_call(0), None);
+        assert!(e.ctx.index_views.is_empty() && e.consumed.is_empty());
+        e.ctx.params[&256][0].is_var = true;
+        assert_eq!(e.attempt_param_call(0), RowVerdict::Commit(7));
+        assert_eq!(e.ctx.index_views["TextL256"], "string absolute L256");
+        assert_eq!(e.found.flats[&0].1, ["  P0100(TextL256);"]);
     }
 
     #[test]
