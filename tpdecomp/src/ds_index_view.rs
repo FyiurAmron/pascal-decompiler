@@ -218,7 +218,7 @@ impl Engine {
                     _ => return None,
                 };
                 if code.get(count - 1)?.raw != [0xa3, lo, hi] { return None; }
-                let word = self.gap_word(lo, hi)?;
+                let word = self.gap_word(lo, hi).or_else(|| self.array_gap_word(u16::from_le_bytes([lo, hi]).into()))?;
                 let src = i64::from(u16::from_le_bytes([a, b]));
                 let byte = crate::s1b_help::widen_name(&self.ctx, "global", src, &["byte"])?;
                 let stop = self.straight_group(pos, count)?;
@@ -529,7 +529,8 @@ mod tests {
             &[("filler".into(), 255, 3), ("byte".into(), 258, 1), ("word".into(), 266, 2)],
             255, &Default::default(), layouts, false).unwrap();
         assert_eq!(record.array_gaps, [(256, 2), (260, 6)]);
-        ctx.program_gaps.extend(record.array_gaps);
+        ctx.word_array_gaps.insert(record.array_gaps[0].0);
+        ctx.program_gaps.insert(record.array_gaps[1].0, record.array_gaps[1].1);
         let code = crate::s6::disassemble_rs(bytes, 0, &Default::default());
         let mut e = Engine::new(code.clone(), ctx.clone(), false);
         assert_eq!(e.gap_word_store(0), Some(4));

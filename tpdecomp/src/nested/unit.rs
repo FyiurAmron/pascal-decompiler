@@ -6,6 +6,7 @@ use crate::s1b::SpanCtx;
 use std::collections::{HashMap, HashSet};
 
 mod live;
+mod memory;
 
 fn link_depth(code: &[MInsn]) -> Option<usize> {
     let (first, rest) = code.split_first()?;
@@ -315,6 +316,7 @@ pub(crate) fn recover(
         let mut accepted = 0;
         let mut witnesses = 0;
         let mut frame_calls = 0;
+        let mut memory_source = None;
         for (child_index, child) in bodies[..index].iter().enumerate().rev() {
             let start = child.start;
             if ctx.nested_owners.contains_key(&start) {
@@ -363,6 +365,22 @@ pub(crate) fn recover(
             }
             candidate.siblings.sort_unstable();
             candidate.siblings.dedup();
+            // A single unused BP argument is ambiguous. Look for adjacent
+            // private procedures receiving the same Mem byte independently.
+            if group.is_empty() || memory_source.is_some() {
+                if child_index + 1 + group.len() == index && usage == Usage::Unused
+                    && calls.as_slice() == [(owner.start, Some(0))]
+                {
+                    if let Some(source) = memory::source(owner, child, ctx) {
+                        if memory_source.is_some_and(|prev| prev != source) { break }
+                        memory_source = Some(source);
+                        group.push(candidate);
+                        if group.len() >= 2 { accepted = group.len(); }
+                        continue;
+                    }
+                }
+                if memory_source.is_some() { break }
+            }
             if usage == Usage::Unused {
                 if group.is_empty() && candidate.direct && candidate.siblings.is_empty()
                     && calls.len() >= 2
@@ -622,6 +640,54 @@ mod tests {
             recover(&bad, &mut weak, &HashSet::new(), None);
             assert_eq!(weak.nested_owners[&0], 64);
             assert_eq!(weak.params[&0][0].typename, "Boolean");
+        }
+    }
+
+    #[test]
+    fn adjacent_memory_consumers_need_the_same_byte_and_unused_links() {
+        let mut bodies = [body(0, &[]), body(64, &[]), body(128, &[])];
+        let mut base = context(&bodies);
+        for child in &mut bodies[..2] {
+            child.return_bytes = 4;
+            child.instructions = crate::s6::disassemble_rs(
+                b"\x8a\x46\x06", child.body_start, &Default::default(),
+            );
+            let slots = base.params.get_mut(&child.start).unwrap();
+            let byte = ParamSlotMirror { offset: 6, typename: "Byte".into(), ..slots[0].clone() };
+            slots.insert(0, byte);
+        }
+        bodies[2].instructions = crate::s6::disassemble_rs(
+            b"\xa1\x02\x01\x50\x8b\x3e\x00\x02\x07\x26\x8a\x05\x50\x55\xe8\x6b\xff\
+              \xa1\x02\x01\x50\x8b\x3e\x00\x02\x07\x26\x8a\x05\x50\x55\xe8\x9a\xff",
+            132, &Default::default(),
+        );
+        base.body_start = 132;
+        base.body_end = 166;
+        base.program_gaps.insert(256, 6);
+        base.word_array_gaps.insert(512);
+        let mut ctx = base.clone();
+        recover(&bodies, &mut ctx, &HashSet::new(), None);
+        assert_eq!(ctx.nested_owners[&0], 128);
+        assert_eq!(ctx.nested_owners[&64], 128);
+        let mut e = Engine::new(bodies[2].instructions.clone(), ctx, false);
+        assert_eq!(e.attempt_param_call(0), RowVerdict::Commit(8));
+        assert_eq!(e.found.flats[&132].1, ["  P0000(Mem[Word((@F0100[2])^):Word((@F0200)^)]);"]);
+        e.ctx.word_array_gaps.clear();
+        assert_eq!(e.nested_memory_call(8), None);
+
+        for change in 0..4 {
+            let mut bad = bodies.clone();
+            match change {
+                0 => bad[2].instructions[2].raw[2] += 1,
+                1 => bad[2].instructions[8].reloc = true,
+                2 => bad[2].instructions[14].raw[0] = 0x57,
+                _ => bad[0].instructions = crate::s6::disassemble_rs(
+                    b"\x8a\x46\x04\x8a\x46\x06", 4, &Default::default(),
+                ),
+            }
+            let mut weak = base.clone();
+            recover(&bad, &mut weak, &HashSet::new(), None);
+            assert!(weak.nested_owners.is_empty());
         }
     }
 
@@ -973,6 +1039,69 @@ mod tests {
     }
 
     #[test]
+    fn global_byte_guards_child_call_and_short_exit() {
+        let mut ctx = context(&[body(0, &[]), body(64, &[])]);
+        ctx.body_start = 68;
+        ctx.body_end = 85;
+        ctx.variables.insert(32, ("Count".into(), "byte".into()));
+        ctx.nested_owners.insert(0, 64);
+        ctx.params.get_mut(&0).unwrap()[0].is_link = true;
+        let mut bytes = [
+            0x80, 0x3e, 32, 0, 3, 0x75, 6, // cmp Count,3; jne next
+            0x55, 0xe8, 0xb1, 0xff, 0xeb, 4, // child; Exit
+            0x55, 0xe8, 0xab, 0xff,
+        ];
+        let scan = |bytes: &[u8]| Engine::new(
+            crate::s6::disassemble_rs(bytes, ctx.body_start, &Default::default()), ctx.clone(), false,
+        );
+        let mut e = scan(&bytes);
+        assert_eq!(e.attempt_num_if(0), RowVerdict::Commit(2));
+        assert_eq!(e.found.conds[&68].1, "  if Count = 3 then");
+        assert_eq!(e.consumed.len(), 2);
+        let mut wrong_owner = scan(&bytes);
+        wrong_owner.ctx.nested_owners.insert(0, 128);
+        assert_eq!(wrong_owner.attempt_num_if(0), RowVerdict::Next);
+        bytes[12] = 1; // Jump into a following statement.
+        assert_eq!(scan(&bytes).attempt_num_if(0), RowVerdict::Next);
+    }
+
+    #[test]
+    fn boolean_parameter_selects_repeated_nested_calls() {
+        let mut ctx = context(&[body(0, &[]), body(64, &[])]);
+        ctx.body_start = 68;
+        ctx.nested_owners = [(0, 192), (64, 128), (128, 192)].into();
+        let link = &mut ctx.params.get_mut(&0).unwrap()[0];
+        link.is_link = true;
+        ctx.slots = vec![ParamSlotMirror {
+            offset: 6, typename: "Boolean".into(), is_link: false, ..link.clone()
+        }, link.clone()];
+        let mut bytes = vec![0x80, 0x7e, 6, 0, 0x74, 24];
+        for arm in 0..2 {
+            if arm == 1 { bytes.extend([0xeb, 22]); }
+            for _ in 0..2 {
+                bytes.extend([0x8b, 0x7e, 4, 0x36, 0x8b, 0x7d, 4, 0x57, 0xe8]);
+                let return_addr = ctx.body_start + bytes.len() as i64 + 2;
+                bytes.extend((-return_addr as i16).to_le_bytes()); // call the procedure at 0
+            }
+        }
+        ctx.body_end = ctx.body_start + bytes.len() as i64;
+        let scan = |bytes: &[u8]| Engine::new(
+            crate::s6::disassemble_rs(bytes, ctx.body_start, &Default::default()), ctx.clone(), false,
+        );
+        let mut e = scan(&bytes);
+        assert_eq!(e.attempt_param_cond(0), RowVerdict::Commit(2));
+        assert_eq!(e.found.conds[&68].1, "  if A0 then");
+        assert_eq!(e.found.elses[&68], (98, 120, 96));
+        assert_eq!(e.consumed.len(), 3);
+
+        let mut wrong_owner = scan(&bytes);
+        wrong_owner.ctx.nested_owners.insert(0, 128);
+        assert_eq!(wrong_owner.attempt_param_cond(0), RowVerdict::Next);
+        bytes[12] = 6; // First call follows an unrelated field.
+        assert_eq!(scan(&bytes).attempt_param_cond(0), RowVerdict::Next);
+    }
+
+    #[test]
     fn nested_unit_calls_require_matching_ancestor_and_link_only_signature() {
         let mut bodies = [
             body(0, &[]), body(64, &[(3, 0)]), body(128, &[(0, 64)]),
@@ -1022,6 +1151,29 @@ impl Engine {
         let got = ("reg".into(), 0, 1, false, 0, jump.mnemonic.clone(),
             jump.branch_target?, jump.end() - code[0].addr);
         self.commit_cond_scoped(Some(got), pos, Some(&cond), false, false)
+    }
+
+    // A straight-line arm can repeat a call with different arguments.
+    // Each call must supply its own complete static link.
+    pub(crate) fn repeated_nested_calls(&self, arm: &[MInsn]) -> Option<(i64, usize)> {
+        if !self.ctx.g_plus || self.ctx.nested_owners.is_empty() {
+            return None;
+        }
+        let target = arm.last()?.branch_target?;
+        if self.ctx.results.contains_key(&target) { return None; }
+        let mut count = 0;
+        for part in arm.split_inclusive(|i| i.branch_target.is_some() || i.far_call.is_some()) {
+            let start = part.iter().rposition(|i| matches!(i.raw.as_slice(), [0x55] | [0x8b, 0x7e, 4]))?;
+            let link = &part[start..];
+            let (depth, at) = path(link)?;
+            if at != depth + 1 || at + 1 != link.len()
+                || self.linked_routine(link, depth, at)?.0 != target
+            {
+                return None;
+            }
+            count += 1;
+        }
+        (count >= 2).then_some((target, count))
     }
 
     pub(crate) fn unit_link_call(&self, pos: i64) -> Option<(i64, i64)> {

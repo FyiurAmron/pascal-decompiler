@@ -1617,7 +1617,24 @@ impl Engine {
                 && matches!(head.5.as_str(), "jl" | "jle" | "jg" | "jge")
                 && self.message_escape(pos, head.6)
         });
-        match self.commit_cond_scoped(got, pos, None, false, escape) {
+        // A Byte test can skip a nested procedure call followed by Exit.
+        // Keep the call and the short jump for their own statement rows.
+        let child_exit = got.as_ref().is_some_and(|head| {
+            if head.0 != "mem" || !head.3 || head.4 != 0
+                || !matches!(head.5.as_str(), "je" | "jne")
+                || !self.ctx.variables.get(&head.1).is_some_and(|v| v.1 == "byte")
+            {
+                return false;
+            }
+            let Some([link, _, jump, ..]) = self.insns.get(pos as usize + 2..) else {
+                return false;
+            };
+            link.raw == [0x55] && self.unit_link_call(pos + 2).is_some()
+                && matches!(jump.raw.as_slice(), [0xeb, 1..=127]) && !jump.reloc
+                && jump.end() == head.6 && jump.branch_target == Some(self.ctx.body_end)
+                && !self.label_addrs.contains(&jump.addr)
+        });
+        match self.commit_cond_scoped(got, pos, None, child_exit, escape) {
             Some(stop) => RowVerdict::Commit(stop),
             None => RowVerdict::Next,
         }
@@ -1675,7 +1692,7 @@ impl Engine {
         RowVerdict::Commit(pos + 4)
     }
 
-    /// Byte(IntegerGlobal) loads AL directly. A following ShortInt
+    /// Byte globals and Byte(IntegerGlobal) load AL directly. A following ShortInt
     /// conversion belongs to the next expression (tests/native_low_byte_copy.rs).
     fn low_byte_to_local(&self, pos: i64) -> Option<String> {
         let load = self.insns.get(pos as usize)?;
@@ -1691,11 +1708,17 @@ impl Engine {
         let addr = i64::from(u16::from_le_bytes([*lo, *hi]));
         let src = self.ctx.variables.get(&addr)?;
         let (dst, kind) = self.ctx.frame_locals.get(&depth)?;
-        if !(src.1 == "integer" || self.ctx.g_plus && src.1 == "shortint") || kind != "byte" {
+        if kind != "byte" {
             return None;
         }
         let name = s1b_help::var_text(&self.ctx, addr, src);
-        let line = format!("  {dst} := Byte({name});");
+        let value = match src.1.as_str() {
+            "byte" => name,
+            "integer" => format!("Byte({name})"),
+            "shortint" if self.ctx.g_plus => format!("Byte({name})"),
+            _ => return None,
+        };
+        let line = format!("  {dst} := {value};");
         (line.len() <= crate::s1b::STATEMENT_CAP).then_some(line)
     }
 
@@ -3819,8 +3842,7 @@ impl Engine {
         Some(tail)
     }
 
-    // A Boolean selects a far procedure or an alternative starting
-    // with the same procedure or a polling loop. Leave argument
+    // Match equal call sequences or a call and a poll. Leave argument
     // recovery to the call rows.
     fn boolean_call_arms(&self, pos: i64) -> Option<()> {
         let head = self.insns.get(pos as usize)?;
@@ -3842,19 +3864,20 @@ impl Engine {
         }
         let join = skip.branch_target?;
         let stop = if join == self.ctx.body_end { self.insns.len() as i64 } else { *self.by_addr.get(&join)? };
-        let callee = |start: i64, end: i64| {
+        let calls = |start: i64, end: i64| {
             let arm = self.insns.get(start as usize..end as usize)?;
             let [args @ .., cs, call] = arm else { return None };
-            if cs.raw != [0x0e] || !matches!(call.raw.as_slice(), [0xe8, _, _])
-                || arm.iter().any(|i| i.reloc) || args.iter().any(|i| i.branch_target.is_some())
+            if arm.iter().any(|i| i.reloc) { return None; }
+            if cs.raw == [0x0e] && matches!(call.raw.as_slice(), [0xe8, _, _])
+                && args.iter().all(|i| i.branch_target.is_none())
             {
-                return None;
+                return Some((call.branch_target?, 1));
             }
-            call.branch_target
+            self.repeated_nested_calls(arm)
         };
-        let target = callee(pos + 2, split - 1)?;
+        let target = calls(pos + 2, split - 1)?;
         let origins = self.jumpers.get(&other)?;
-        if self.ctx.g_plus && origins.len() == 2 {
+        if self.ctx.g_plus && target.1 == 1 && origins.len() == 2 {
             let [call, test, ..] = self.insns.get(split as usize..stop as usize)? else { return None };
             let retry = *origins.iter().find(|&&addr| addr != jump.addr)?;
             let branch = self.insns.get(*self.by_addr.get(&retry)? as usize)?;
@@ -3862,7 +3885,7 @@ impl Engine {
                 && retry > test.addr && retry < join && matches!(branch.raw.as_slice(), [0x70..=0x7f, _])
                 && branch.branch_target == Some(other)).then_some(());
         }
-        (origins.len() == 1 && target == callee(split, stop)?).then_some(())
+        (origins.len() == 1 && target == calls(split, stop)?).then_some(())
     }
 
     // A ShortInt occupies a stack word, but the comparison reads only
@@ -18416,7 +18439,8 @@ impl Engine {
             if let Some(stop) = self.guarded_forward_call(pos) {
                 return RowVerdict::Commit(stop);
             }
-            if let Some(stop) = self.forward_pair_call(pos).or_else(|| self.frame_string_call(pos)) {
+            if let Some(stop) = self.forward_pair_call(pos).or_else(|| self.frame_string_call(pos))
+                .or_else(|| self.nested_memory_call(pos)) {
                 return RowVerdict::Commit(stop);
             }
         }
