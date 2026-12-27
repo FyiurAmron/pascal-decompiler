@@ -182,30 +182,34 @@ impl Engine {
             };
             Some(self.compose_local(offset(disp, *op == 0x46)?, &[kind])?.text)
         };
-        let (row, column, stride, outer, add) = match raw(pos)? {
+        let (row, column, stride, hops, add) = match raw(pos)? {
             // TPC multiplies directly into DI when BP is in the final address.
             [0x8b, op @ (0x46 | 0x86), disp @ ..] => {
                 let (7, ImulSource::Frame(src), scale) = imul_immediate(get(pos + 1)?)? else { return None };
-                (word(src)?, word(offset(disp, *op == 0x46)?)?, scale, false, pos + 2)
+                (word(src)?, word(offset(disp, *op == 0x46)?)?, scale, 0, pos + 2)
             }
             [0x8b, 0x7e, 4] => {
                 let [0x36, 0x8b, op @ (0x55 | 0x95), disp @ ..] = raw(pos + 1)? else { return None };
                 let (0, ImulSource::Outer(src), scale) = imul_immediate(get(pos + 2)?)? else { return None };
-                (outer_word(src)?, outer_word(offset(disp, *op == 0x55)?)?, scale, true, pos + 3)
+                (outer_word(src)?, outer_word(offset(disp, *op == 0x55)?)?, scale, 1, pos + 3)
             }
             [0x8a, ..] => {
                 let column = byte(pos)?;
                 if raw(pos + 2)? != [0x8b, 0xd0] { return None; }
                 let row = byte(pos + 3)?;
                 let (0, ImulSource::Register(0), scale) = imul_immediate(get(pos + 5)?)? else { return None };
-                if raw(pos + 6)? != [0x8b, 0x7e, 4] { return None; }
-                (row, column, scale, true, pos + 7)
+                let hops = crate::nested::row::links(self.insns.get(pos as usize + 6..)?)?;
+                let add = pos + 6 + hops as i64;
+                for at in pos + 6..add { get(at)?; }
+                if hops > 1 { self.far_span(pos, add + 3)?; }
+                (row, column, scale, hops, add)
             }
             _ => return None,
         };
         if stride <= 3 || (stride as u64).is_power_of_two() || raw(add)? != [3, 0xf8] {
             return None;
         }
+        let outer = hops != 0;
         let mut store = add + 1 + i64::from(outer);
         // A guarded write recomputes the same address after the JNE.
         let mut guard = None;
@@ -224,7 +228,7 @@ impl Engine {
                 if self.has_link() && raw(add + 1)? == [3, 0xfa] => (-offset(disp, *op == 0x45)?, *value),
             _ => return None,
         };
-        let grid = self.byte_grid_view(usize::from(outer), depth, stride)?;
+        let grid = self.byte_grid_view(hops, depth, stride)?;
         let cell = format!("{}[{row}, {column}]", grid.expression);
         let lines = if let Some((tested, value)) = guard {
             if tested != depth { return None; }
@@ -298,6 +302,23 @@ mod tests {
         assert_eq!(e.byte_grid_store(0), Some(9));
         assert_eq!(e.found.flats[&0].1[0],
             "  OuterGrid2x100x10[Integer((@PChar(@A0)[8])^), Integer((@PChar(@A0)[10])^)] := 7;");
+    }
+
+    #[test]
+    fn byte_indices_follow_the_full_link_chain() {
+        let bytes = [
+            0x8a, 0x46, 0xfe, 0x30, 0xe4, 0x8b, 0xd0, 0x8a, 0x46, 0xff, 0x30, 0xe4,
+            0x6b, 0xc0, 10, 0x8b, 0x7e, 4, 0x36, 0x8b, 0x7d, 4, 3, 0xf8, 3, 0xfa,
+            0x36, 0xc6, 0x45, 0x9c, 0,
+        ];
+        let mut e = scan(&bytes, true);
+        e.ctx.compose = false;
+        e.ctx.nested_owners.extend([(0, 40), (40, 80)]);
+        e.ctx.frame_locals = [(1, ("I".into(), "byte".into())), (2, ("J".into(), "byte".into()))].into();
+        assert_eq!(e.byte_grid_store(0), None);
+        e.ctx.outer_buffers.insert(40, [(100, ("Pad3".into(), 100))].into());
+        assert_eq!(e.byte_grid_store(0), Some(11));
+        assert_eq!(e.found.flats[&0].1[0], "  OuterGrid2x100x10[I, J] := 0;");
     }
 
     #[test]

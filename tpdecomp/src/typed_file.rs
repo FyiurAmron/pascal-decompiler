@@ -8,7 +8,7 @@ use crate::s1b_help;
 impl Engine {
     /// Require one consistent component size and a straight-line open
     /// before the transfer. The RTL offsets alone do not identify System.
-    fn frame_component_size(&self, file: i64, pos: i64, matrix: bool) -> Option<i64> {
+    fn frame_component_size(&self, file: i64, pos: i64, allow_bypass: bool) -> Option<i64> {
         let mut size = None;
         let mut opened = false;
         for (i, ins) in self.insns.iter().enumerate() {
@@ -27,9 +27,9 @@ impl Engine {
                 return None;
             }
             size = Some(bytes);
-            // An early exit may bypass the open and the entire write loop.
+            // An early exit may bypass the open and the entire transfer loop.
             if i + 5 <= pos as usize && self.insns[..i].iter().all(|ins| {
-                ins.branch_target.is_none_or(|t| matrix && (t <= open[0].addr || t > self.insns[pos as usize].addr))
+                ins.branch_target.is_none_or(|t| allow_bypass && (t <= open[0].addr || t > self.insns[pos as usize].addr))
             }) {
                 opened = true;
             }
@@ -37,20 +37,27 @@ impl Engine {
         size.filter(|_| opened)
     }
 
+    fn typed_transfer_verb(&self, call: &crate::s6::MInsn) -> Option<&'static str> {
+        if self.is_helper(call, "file_read_typed") { Some("Read") }
+        else if self.is_helper(call, "file_write_typed") { Some("Write") }
+        else { None }
+    }
+
     pub(super) fn typed_frame_transfer(&mut self, pos: i64) -> Option<RowVerdict> {
-        if let Some(hit) = self.typed_matrix_write(pos) { return Some(hit); }
-        let span = self.insns.get(pos as usize..)?.get(..8)?;
-        let call = &span[6];
+        if let Some(hit) = self.typed_matrix_transfer(pos) { return Some(hit); }
+        let code = self.insns.get(pos as usize..)?;
+        let indexed = code.get(3)?.raw.first() == Some(&0x8a);
+        let span = code.get(..if indexed { 14 } else { 8 })?;
+        let call = &span[span.len() - 2];
+        let cleanup = span.last()?;
         if !self.ctx.g_plus || self.ctx.system_seg.is_none() || !call.reloc || call.raw.len() != 5
-            || span[7].raw != [0x83, 0xc4, 4] || span[7].reloc
+            || cleanup.raw != [0x83, 0xc4, 4] || cleanup.reloc
+            || span[..span.len() - 2].iter().any(|i| i.reloc)
         {
             return None;
         }
-        let verb = if self.is_helper(call, "file_read_typed") { "Read" }
-            else if self.is_helper(call, "file_write_typed") { "Write" }
-            else { return None };
+        let verb = self.typed_transfer_verb(call)?;
         let ("frame", file, _) = s1a::block_far_ptr(span, 0)? else { return None };
-        let ("global", at, _) = s1a::block_far_ptr(span, 3)? else { return None };
         if file > -128 || -file > self.ctx.sub_sp || (file < -128) != (span[0].raw.len() == 4)
             || self.standard_files.contains(&file)
             || span.windows(2).any(|p| p[0].end() != p[1].addr || self.label_addrs.contains(&p[1].addr))
@@ -58,9 +65,32 @@ impl Engine {
         {
             return None;
         }
-        let stop = self.take_rtl(pos, span[7].end() - span[0].addr)?;
+        let stop = self.take_rtl(pos, cleanup.end() - span[0].addr)?;
         let local = s1b_help::untyped_file_name(&self.ctx, file)?;
-        let size = self.frame_component_size(file, pos, false)?;
+        let size = self.frame_component_size(file, pos, indexed)?;
+        let ty = format!("TBlock{size}");
+        let stream = format!("Typed{}", -file);
+        let (block, view, argument) = if indexed {
+            self.indexed_frame_block(&span[3..12], size, &ty)?
+        } else {
+            let ("global", at, _) = s1a::block_far_ptr(span, 3)? else { return None };
+            let anchor = self.global_block_anchor(at, size)?;
+            let block = format!("Block{at:04X}_{size}");
+            (block.clone(), format!("{ty} absolute {anchor}"), block)
+        };
+        let views = [
+            (ty.clone(), format!("type:array[0..{}] of Byte", size - 1)),
+            (stream.clone(), format!("file of {ty} absolute {local}")),
+            (block, view),
+        ];
+        if views.iter().any(|(name, view)| self.ctx.index_views.get(name).is_some_and(|old| old != view)) {
+            return None;
+        }
+        self.ctx.index_views.extend(views);
+        Some(self.commit_file_io(pos, stop, format!("  {verb}({stream}, {argument});")))
+    }
+
+    fn global_block_anchor(&self, at: i64, size: i64) -> Option<String> {
         let end = at + size;
         if end > 0x10000 { return None }
         let anchor = if let Some((name, width)) = self.ctx.arrays.get(&at) {
@@ -80,25 +110,42 @@ impl Engine {
         if !anchor.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.')) {
             return None;
         }
-        let ty = format!("TBlock{size}");
-        let stream = format!("Typed{}", -file);
-        let block = format!("Block{at:04X}_{size}");
-        let views = [
-            (ty.clone(), format!("type:array[0..{}] of Byte", size - 1)),
-            (stream.clone(), format!("file of {ty} absolute {local}")),
-            (block.clone(), format!("{ty} absolute {anchor}")),
-        ];
-        if views.iter().any(|(name, view)| self.ctx.index_views.get(name).is_some_and(|old| old != view)) {
-            return None;
-        }
-        self.ctx.index_views.extend(views);
-        Some(self.commit_file_io(pos, stop, format!("  {verb}({stream}, {block});")))
+        Some(anchor)
     }
 
-    fn typed_matrix_write(&mut self, pos: i64) -> Option<RowVerdict> {
+    // TPC G+ triples DI via SI and folds the one-based lower bound
+    // into LEA. Require the sized open and the whole buffer to agree.
+    fn indexed_frame_block(&self, code: &[crate::s6::MInsn], size: i64, ty: &str)
+        -> Option<(String, String, String)>
+    {
+        let [load, widen, di, save, shift, add, lea, ss, push] = code else { return None };
+        let ("local", id, 1) = s1a::index_counter_load(load)? else { return None };
+        let (index, kind) = self.ctx.frame_locals.get(&id)?;
+        if kind != "byte" || (id <= 128) != (load.raw.len() == 3) || size != 3
+            || widen.raw != [0x30, 0xe4] || di.raw != [0x8b, 0xf8] || save.raw != [0x8b, 0xf7]
+            || shift.raw != [0xd1, 0xe7] || add.raw != [1, 0xf7]
+            || ss.raw != [0x16] || push.raw != [0x57]
+        { return None }
+        let disp = match lea.raw.as_slice() {
+            &[0x8d, 0x7b, d] => i64::from(d as i8),
+            &[0x8d, 0xbb, lo, hi] => i64::from(i16::from_le_bytes([lo, hi])),
+            _ => return None,
+        };
+        let depth = -disp - size;
+        let (anchor, bytes) = self.ctx.frame_buffers.get(&depth)?;
+        if (disp >= -128) != (lea.raw.len() == 3) || depth > self.ctx.sub_sp
+            || *bytes > depth || bytes % size != 0 || !(2..=255).contains(&(bytes / size))
+        { return None }
+        let block = format!("Blocks{depth}_{size}");
+        let view = format!("array[1..{}] of {ty} absolute {anchor}", bytes / size);
+        let argument = format!("{block}[{index}]");
+        Some((block, view, argument))
+    }
+
+    fn typed_matrix_transfer(&mut self, pos: i64) -> Option<RowVerdict> {
         let v = self.insns.get(pos as usize..)?.get(..17)?;
         if !self.ctx.g_plus || v[16].raw != [0x83, 0xc4, 4] || !self.has_link()
-            || !v[15].reloc || !self.is_helper(&v[15], "file_write_typed")
+            || !v[15].reloc
             || self.ctx.system_seg.is_none() || v[4].raw != [0x30, 0xe4]
             || v[5].raw != [0x8b, 0xd0] || v[7].raw != v[4].raw
             || v[9].raw != [0x8b, 0x7e, 4] || v[10].raw != [3, 0xf8]
@@ -107,6 +154,7 @@ impl Engine {
             || v.iter().any(|i| self.ctx.unlifted_sites.contains(&i.addr))
             || v[..15].iter().any(|i| i.reloc) || v[16].reloc
         { return None }
+        let verb = self.typed_transfer_verb(&v[15])?;
         let ("frame", file, 3) = s1a::block_far_ptr(v, 0)? else { return None };
         let &[0x6b, 0xc0, pitch @ 4..=127] = v[8].raw.as_slice() else { return None };
         let &[0x81, 0xc7, lo, hi] = v[12].raw.as_slice() else { return None };
@@ -114,7 +162,15 @@ impl Engine {
         if depth <= 128 || pitch.is_power_of_two() || file > -128 || -file > self.ctx.sub_sp
             || self.standard_files.contains(&file) || self.frame_component_size(file, pos, true)? != 1
         { return None }
-        let key = self.unit_matrix_key(1, (depth, pitch.into()))?;
+        // A grid inside anonymous parent padding has no standalone
+        // declaration. Keep the prefix in a local absolute view.
+        let key = self.unit_matrix_key(1, (depth, pitch.into()));
+        let (matrix, alias) = if let Some((_, name)) = &key {
+            (name.clone(), None)
+        } else {
+            let grid = self.byte_grid_view(1, depth, pitch.into())?;
+            (grid.expression, Some((grid.name, grid.declaration)))
+        };
         let index = |at: usize| {
             let ("local", id, 1) = s1a::index_counter_load(&v[at])? else { return None };
             let (name, kind) = self.ctx.frame_locals.get(&id)?;
@@ -123,10 +179,11 @@ impl Engine {
         let stream = format!("Typed{}", -file);
         let view = format!("file of Byte absolute {}", s1b_help::untyped_file_name(&self.ctx, file)?);
         if self.ctx.index_views.get(&stream).is_some_and(|old| old != &view) { return None }
-        let line = format!("  Write({stream}, {}[{}, {}]);", key.1, index(6)?, index(3)?);
+        let line = format!("  {verb}({stream}, {matrix}[{}, {}]);", index(6)?, index(3)?);
         let stop = self.take_rtl(pos, v[16].end() - v[0].addr)?;
         self.ctx.index_views.insert(stream, view);
-        self.found.array_refs.insert(key);
+        self.ctx.index_views.extend(alias);
+        self.found.array_refs.extend(key);
         Some(self.commit_file_io(pos, stop, line))
     }
 }
@@ -169,36 +226,97 @@ mod tests {
         (Engine::new(insns, ctx, false), pos as i64)
     }
 
-    #[test]
-    fn matrix_write_requires_visible_byte_indices() {
+    fn unit_sample(unit: usize, start: usize, end: usize, at: i64)
+        -> (Vec<crate::s6::MInsn>, SpanCtx, i64)
+    {
         let (sample, _) = sample(true);
-        let image = &include_bytes!("../../corpus/DIGIWARR.EXE")[0x14f0 + 0xc6b0..];
-        let body = &image[0x5cce..0x5e8f];
+        let image = &include_bytes!("../../corpus/DIGIWARR.EXE")[0x14f0 + unit..];
+        let body = &image[start..end];
         let relocs = body.windows(5).enumerate().filter_map(|(i, w)| {
-            (w[0] == 0x9a && w[3..] == [0x34, 0x1a]).then_some((0x5cce + i + 3) as i64)
+            (w[0] == 0x9a && w[3..] == [0x34, 0x1a]).then_some((start + i + 3) as i64)
         }).collect();
-        let insns = disassemble_rs(body, 0x5cce, &relocs);
-        let pos = insns.iter().position(|i| i.addr == 0x5e19).unwrap() as i64;
+        let insns = disassemble_rs(body, start as i64, &relocs);
+        let pos = insns.iter().position(|i| i.addr == at).unwrap() as i64;
         let mut ctx = sample.ctx;
-        ctx.body_start = 0x5cce;
-        ctx.body_end = 0x5e8f;
+        ctx.body_start = start as i64;
+        ctx.body_end = end as i64;
+        (insns, ctx, pos)
+    }
+
+    fn matrix_sample(unit: usize, start: usize, end: usize, at: i64) -> (Engine, i64) {
+        let (insns, mut ctx, pos) = unit_sample(unit, start, end, at);
         ctx.sub_sp = 396;
         ctx.spans = vec![0, ctx.body_start];
         ctx.nested_owners.insert(ctx.body_start, 0);
-        ctx.unit_arrays.entry(0).or_default().2.insert((4172, 50), "Grid".into());
         ctx.slots.push(crate::model::ParamSlotMirror {
             offset: 4, size: 2, typename: "Word".into(), capacity: None,
             is_link: true, is_result: false, is_var: false,
         });
-        ctx.frame_locals = [(138, ("F".into(), "file".into())),
+        (Engine::new(insns, ctx, false), pos)
+    }
+
+    #[test]
+    fn indexed_transfer_requires_complete_rows_and_matching_open() {
+        for case in 0..6 {
+            let (insns, mut ctx, pos) = unit_sample(0xc6b0, 0x26fd, 0x2897, 0x283d);
+            ctx.sub_sp = 6646;
+            ctx.frame_locals = [(6646, ("F".into(), "file".into())),
+                (767, ("I".into(), "byte".into()))].into();
+            ctx.frame_buffers.insert(762, ("Data".into(), 750));
+            let mut e = Engine::new(insns, ctx, false);
+            let p = pos as usize;
+            match case {
+                0 => e.ctx.frame_buffers.get_mut(&762).unwrap().1 -= 1,
+                1 => e.insns[p + 9].raw[2] += 1,
+                2 => e.insns[p + 8].raw[1] = 0xf0,
+                3 => e.insns.iter_mut().find(|i| i.raw == [0x6a, 3]).unwrap().raw[1] = 4,
+                4 => { e.label_addrs.insert(e.insns[p + 3].addr); }
+                _ => {
+                    assert_eq!(e.attempt_blockrw(pos), RowVerdict::Commit(pos + 14));
+                    assert_eq!(e.found.flats[&0x283d].1, ["  Write(Typed6646, Blocks762_3[I]);"]);
+                    assert_eq!(e.ctx.index_views["Blocks762_3"], "array[1..250] of TBlock3 absolute Data");
+                    assert_eq!(e.ctx.index_views["Typed6646"], "file of TBlock3 absolute F");
+                    continue;
+                }
+            }
+            assert_eq!(e.typed_frame_transfer(pos), None, "case {case}");
+            assert!(e.ctx.index_views.is_empty() && e.consumed.is_empty());
+        }
+    }
+
+    #[test]
+    fn typed_read_inside_parent_padding() {
+        let (mut e, pos) = matrix_sample(0x1760, 0x8ff, 0xa12, 0x9a5);
+        e.ctx.sub_sp = 386;
+        e.ctx.frame_locals.insert(129, ("I".into(), "byte".into()));
+        let owner = e.ctx.body_start;
+        e.ctx.outer_buffers.insert(owner, [(4600, ("Pad2".into(), 2919))].into());
+        assert_eq!(e.typed_matrix_transfer(pos), None);
+        assert!(e.ctx.index_views.is_empty());
+        e.ctx.frame_locals.insert(130, ("J".into(), "byte".into()));
+        assert_eq!(e.attempt_blockrw(pos), RowVerdict::Commit(pos + 17));
+        assert_eq!(e.found.flats[&0x9a5].1, ["  Read(Typed128, OuterGrid4182x50.Rows[I, J]);"]);
+        assert!(e.ctx.index_views["OuterGrid4182x50"].ends_with("absolute Pad2"));
+        assert!(e.found.array_refs.is_empty());
+    }
+
+    fn check_matrix_transfer(start: usize, end: usize, at: i64, verb: &str) {
+        let (mut e, pos) = matrix_sample(0xc6b0, start, end, at);
+        e.ctx.unit_arrays.entry(0).or_default().2.insert((4172, 50), "Grid".into());
+        e.ctx.frame_locals = [(138, ("F".into(), "file".into())),
             (139, ("I".into(), "byte".into()))].into();
-        let mut e = Engine::new(insns, ctx, false);
-        assert_eq!(e.typed_matrix_write(pos), None);
+        assert_eq!(e.typed_matrix_transfer(pos), None);
         assert!(e.ctx.index_views.is_empty());
         e.ctx.frame_locals.insert(140, ("J".into(), "byte".into()));
         assert_eq!(e.attempt_blockrw(pos), RowVerdict::Commit(pos + 17));
-        assert_eq!(e.found.flats[&0x5e19].1, ["  Write(Typed138, Grid[I, J]);"]);
+        assert_eq!(e.found.flats[&at].1, [format!("  {verb}(Typed138, Grid[I, J]);")]);
         assert_eq!(e.ctx.index_views["Typed138"], "file of Byte absolute F");
+    }
+
+    #[test]
+    fn matrix_transfers_require_visible_byte_indices() {
+        check_matrix_transfer(0x5cce, 0x5e8f, 0x5e19, "Write");
+        check_matrix_transfer(0x6bfc, 0x6d8a, 0x6d1a, "Read");
     }
 
     #[test]
