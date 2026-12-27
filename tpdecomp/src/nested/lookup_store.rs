@@ -1,6 +1,6 @@
 //! A signed far or local byte selects a DS word or its low byte. In the matrix
-//! form, the unsigned owner parameter supplies the row. The load must
-//! feed the cell store directly, without intervening arithmetic on CX.
+//! form, the unsigned owner parameter supplies the row. A high byte
+//! may be adjusted by a signed local before staging the result in CL.
 
 use crate::index_expr::{parse, Expr, LiveDi, Source, Widen};
 use crate::s1b::{Engine, STATEMENT_CAP};
@@ -144,6 +144,36 @@ impl Engine {
         Some((widen + 9, pitch / 2, format!("{},{column}", self.render_index_expr(&src)?)))
     }
 
+    fn signed_lookup_local(&self, pos: i64) -> Option<String> {
+        let code = self.insns.get(pos as usize..)?.get(..2)?;
+        let local = parse(code, LiveDi::None)?;
+        if local.reg != 0 || local.end != 2
+            || !matches!(local.expr, Expr::Leaf(Source::Frame(d), Widen::Signed) if d < 0)
+        {
+            return None;
+        }
+        self.render_index_expr(&local.expr)
+    }
+
+    fn adjusted_matrix_store(&mut self, pos: i64) -> Option<i64> {
+        // TPC saves the subtrahend in CX because DX carries the column
+        // offset. The unsigned load is one byte above the Word view.
+        let delta = self.signed_lookup_local(pos)?;
+        let column = self.signed_lookup_local(pos + 3)?;
+        let (at, columns, index) = self.lookup_matrix_column(pos + 4, column)?;
+        let [load, widen, sub, stage, ..] = self.insns.get(at as usize..)? else { return None };
+        let &[0x8a, 0x85, lo, hi] = load.raw.as_slice() else { return None };
+        if widen.raw != [0x30, 0xe4] || sub.raw != [0x2b, 0xc1] || stage.raw != [0x8a, 0xc8] {
+            return None;
+        }
+        let (stop, target, key) = self.unit_cell_store(at + 4, 1)?;
+        let base = u16::from_le_bytes([lo, hi]).wrapping_sub(1);
+        let (access, name, decl) = self.lookup_view(base, columns, &index)?;
+        self.commit_cell_store(pos, stop, &target, key, &format!("Byte(Hi({access}) - {delta})"))?;
+        self.ctx.index_views.insert(name, decl);
+        Some(stop)
+    }
+
     pub(super) fn unit_lookup_store(&mut self, pos: i64) -> Option<i64> {
         let code = self.insns.get(pos as usize..)?;
         if !self.ctx.g_plus || self.ctx.unit_arrays.is_empty() { return None; }
@@ -156,14 +186,11 @@ impl Engine {
             self.ctx.index_views.insert(name, decl);
             return Some(stop);
         }
-        let (at, columns, index) = if code[0].raw.first() == Some(&0x8a)
-            && code.get(2)?.raw == [0xd1, 0xe0]
-        {
-            let column = parse(&code[..2], LiveDi::None)?;
-            if !matches!(column.expr, Expr::Leaf(Source::Frame(d), Widen::Signed) if d < 0) {
-                return None;
-            }
-            self.lookup_matrix_column(pos + 1, self.render_index_expr(&column.expr)?)?
+        if code[0].raw.first() == Some(&0x8a) && code.get(2)?.raw == [0x8b, 0xc8] {
+            return self.adjusted_matrix_store(pos);
+        }
+        let (at, columns, index) = if code[0].raw.first() == Some(&0x8a) && code.get(2)?.raw == [0xd1, 0xe0] {
+            self.lookup_matrix_column(pos + 1, self.signed_lookup_local(pos)?)?
         } else if code[0].raw.first() == Some(&0x8a) {
             let parsed = parse(code, LiveDi::None)?;
             let (end, index) = match &parsed.expr {

@@ -554,6 +554,33 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn high_matrix_byte_subtracts_the_saved_signed_local() {
+        let code = vec![
+            0x8a, 0x46, 0xfe, 0x98, 0x8b, 0xc8,
+            0x8a, 0x46, 0xff, 0x98, 0xd1, 0xe0, 0x8b, 0xd0, 0x8b, 0x7e, 4,
+            0x36, 0x8a, 0x45, 6, 0x30, 0xe4, 0x8b, 0xf8, 0xc1, 0xe7, 3,
+            3, 0xfa, 0x8a, 0x85, 0xfd, 0xff, 0x30, 0xe4, 0x2b, 0xc1, 0x8a, 0xc8,
+        ];
+        let scan = |byte| {
+            let mut e = fixture(code.clone(), true, true, byte);
+            e.ctx.program_gaps.insert(82, 790);
+            e
+        };
+        let mut e = scan(true);
+        assert_eq!(e.unit_array_copy(0), Some(e.insns.len() as i64));
+        let text = e.found.flats[&4].1.iter().map(|s| s.trim()).collect::<Vec<_>>().join(" ");
+        assert!(text.ends_with(":= Byte(Hi(LookupFFFCC4.A[A1,ShortInt(I)]) - ShortInt(J));"), "{text}");
+        assert_eq!(e.ctx.index_views.len(), 1);
+        assert_eq!(scan(false).unit_array_copy(0), None);
+        for (i, raw) in [(2, [0x8b, 0xd0]), (14, [0x30, 0xc0]), (15, [0x2b, 0xc2]), (16, [0x8a, 0xd0])] {
+            let mut e = scan(true);
+            e.insns[i].raw = raw.to_vec();
+            assert_eq!(e.unit_array_copy(0), None);
+            assert!(e.found.flats.is_empty() && e.found.array_refs.is_empty() && e.ctx.index_views.is_empty());
+        }
+    }
+
+    #[test]
     fn signed_local_matrix_column_requires_the_saved_word_offset() {
         for byte in [false, true] {
             let mut code = vec![
