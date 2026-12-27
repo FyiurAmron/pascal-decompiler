@@ -13,6 +13,10 @@ fn jump(ins: &MInsn, target: i64) -> bool {
 }
 
 fn straight(ins: &MInsn, start: i64, end: i64) -> bool {
+    if let &[0x9a, a, b, c, d] = ins.raw.as_slice() {
+        return ins.reloc && ins.branch_target.is_none()
+            && ins.far_call == Some((u16::from_le_bytes([c,d]).into(), u16::from_le_bytes([a,b]).into()));
+    }
     if let &[0xe8, lo, hi] = ins.raw.as_slice() {
         let target = (ins.end() + i64::from(i16::from_le_bytes([lo, hi]))) & 0xffff;
         return ins.branch_target == Some(target) && !(start..end).contains(&target);
@@ -26,9 +30,9 @@ fn straight(ins: &MInsn, start: i64, end: i64) -> bool {
 /// case stop. An empty label denotes ELSE, even when its range is empty.
 /// The caller checks incoming edges from outside the statement.
 pub fn case_arms(code: &[MInsn]) -> Option<(String, Vec<(String, usize, usize)>, usize)> {
-    let code = &code[..code.len().min(512)];
+    let code = &code[..code.len().min(2048)];
     let load = code.first()?;
-    if !matches!(load.raw.as_slice(), [0xa0 | 0xa1, _, _] | [0x8b, 0x46, _] | [0x8b, 0x86, _, _])
+    if !matches!(load.raw.as_slice(), [0xa0 | 0xa1, _, _] | [0x8a | 0x8b, 0x46, _] | [0x8b, 0x86, _, _])
         || load.branch_target.is_some() || load.reloc || load.far_call.is_some()
         || !(0..=0xffff).contains(&load.addr)
     {
@@ -36,6 +40,8 @@ pub fn case_arms(code: &[MInsn]) -> Option<(String, Vec<(String, usize, usize)>,
     }
     let selector = if let [0xa0, lo, hi] = *load.raw.as_slice() {
         format!("B{:04X}", u16::from_le_bytes([lo, hi]))
+    } else if let [0x8a, 0x46, d @ 128..=255] = *load.raw.as_slice() {
+        format!("L{:04X}", -i16::from(d as i8))
     } else {
         crate::tp55_context::word(code)?.1
     };
@@ -60,7 +66,7 @@ fn value(ins: &MInsn, byte: bool) -> Option<i16> {
 /// Parse from the first CMP after a caller-validated AX selector. All
 /// instruction indices are relative to the original slice, including ELSE.
 pub fn arms(code: &[MInsn], first: usize) -> Option<(Vec<(String, usize, usize)>, usize)> {
-    parse(code, first, first == 1 && code.first()?.raw.first() == Some(&0xa0))
+    parse(code, first, first == 1 && matches!(code.first()?.raw.first(), Some(0xa0 | 0x8a)))
 }
 
 pub fn byte_arms(code: &[MInsn]) -> Option<(Vec<(String, usize, usize)>, usize)> {
@@ -69,7 +75,7 @@ pub fn byte_arms(code: &[MInsn]) -> Option<(Vec<(String, usize, usize)>, usize)>
 }
 
 fn parse(code: &[MInsn], first: usize, byte: bool) -> Option<(Vec<(String, usize, usize)>, usize)> {
-    let code = &code[..code.len().min(512)];
+    let code = &code[..code.len().min(2048)];
     let start = code.first()?.addr;
     let mut addr = code.get(first)?.addr;
     value(&code[first], byte)?;
@@ -93,6 +99,14 @@ fn parse(code: &[MInsn], first: usize, byte: bool) -> Option<(Vec<(String, usize
             let target = branch.end() + i64::from(d);
             if branch.branch_target != Some(target) { return None; }
             pos += 2;
+            if op == 0x74 && d == 3 && code.get(pos).is_some_and(|j| j.raw.first() == Some(&0xe9)) {
+                let long = &code[pos];
+                if long.end() != target || hit.is_some_and(|a| a != target) || !jump(long, long.branch_target?) {
+                    return None;
+                }
+                pos += 1;
+                break long.branch_target?;
+            }
             if op == 0x75 {
                 if hit.is_some_and(|a| a != branch.end()) { return None; }
                 break target;
@@ -126,13 +140,18 @@ fn parse(code: &[MInsn], first: usize, byte: bool) -> Option<(Vec<(String, usize
     let end = join?;
     if seen.len() < 2 { return None; }
     for ins in &code[first..pos] {
-        if ins.addr != addr || ins.reloc || ins.far_call.is_some() || ins.raw.is_empty() {
+        if ins.addr != addr || ins.reloc != ins.far_call.is_some() || ins.raw.is_empty() {
             return None;
         }
         addr = ins.end();
     }
     if addr != end || result.iter().any(|&(_, lo, hi)| {
-        !code[lo..hi].iter().all(|i| straight(i, start, end))
+        // A nested guard or loop must stay within its own arm. The
+        // renderer requires a complete parse of every nested statement.
+        !code[lo..hi].iter().all(|i| straight(i, start, end) || (
+            matches!(i.raw.first(), Some(0x70..=0x7f | 0xeb | 0xe9))
+            && i.branch_target.is_some_and(|t| (t == code[hi - 1].end() && i.end() != t)
+                || code[lo..hi].binary_search_by_key(&t, |ins| ins.addr).is_ok())))
     }) { return None; }
     Some((result, pos))
 }

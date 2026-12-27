@@ -1,9 +1,12 @@
-//! TP 5.5 ascending Integer loops with a run-time initial or final value.
+//! TP 5.5 Integer loops with a run-time initial or final value.
 
 use crate::{s6::MInsn, tp55_context::word};
 
 fn local(raw: &[u8], opcode: u8) -> Option<i64> {
-    let reg = if matches!(opcode, 0x81 | 0x83) { 0x38 } else { 0 };
+    local_reg(raw, opcode, if matches!(opcode, 0x81 | 0x83) { 0x38 } else { 0 })
+}
+
+fn local_reg(raw: &[u8], opcode: u8, reg: u8) -> Option<i64> {
     if raw.first() != Some(&opcode) {
         return None;
     }
@@ -53,6 +56,14 @@ fn cmp_constant(ins: &MInsn, slot: i64, high: i16) -> bool {
 /// Return (BP displacement, low, high, first body index, exclusive body end,
 /// exclusive loop end). The caller checks frame ownership and outside edges.
 pub fn for_loop(code: &[MInsn]) -> Option<(i64, String, String, usize, usize, usize)> {
+    counted(code, false)
+}
+
+pub fn descending(code: &[MInsn]) -> Option<(i64, String, String, usize, usize, usize)> {
+    counted(code, true)
+}
+
+fn counted(code: &[MInsn], down: bool) -> Option<(i64, String, String, usize, usize, usize)> {
     if !matches!(code.first()?.raw.first(), Some(0x8b | 0xa1)) {
         return None;
     }
@@ -73,7 +84,7 @@ pub fn for_loop(code: &[MInsn]) -> Option<(i64, String, String, usize, usize, us
         let high = i16::from_le_bytes([*l, *h]);
         (value, high.to_string(), n + 1, Some(high))
     };
-    let (store, exit) = branch(code, guard, 0x7f)?;
+    let (store, exit) = branch(code, guard, if down { 0x7c } else { 0x7f })?;
     let slot = local(&code.get(store)?.raw, 0x89)?;
     let skip = code.get(store + 1)?;
     let step = code.get(store + 2)?;
@@ -81,7 +92,7 @@ pub fn for_loop(code: &[MInsn]) -> Option<(i64, String, String, usize, usize, us
     if saved.is_some_and(|tmp| tmp + 2 > slot)
         || !matches!(skip.raw.as_slice(), [0xeb, _])
         || skip.branch_target != Some(step.end())
-        || local(&step.raw, 0xff) != Some(slot)
+        || local_reg(&step.raw, 0xff, if down { 8 } else { 0 }) != Some(slot)
         || !(step.end() + 1..=0xffff).contains(&exit)
     {
         return None;
@@ -135,7 +146,7 @@ pub fn explicit_size(code: &[MInsn], locals: i64) -> i64 {
     let mut implicit = std::collections::BTreeSet::new();
     for (i, ins) in code.iter().enumerate() {
         if !matches!(ins.raw.first(), Some(0x8b | 0xa1)) { continue; }
-        let Some((_, _, _, _, last, end)) = for_loop(&code[i..]) else { continue };
+        let Some((_, _, _, _, last, end)) = for_loop(&code[i..]).or_else(|| descending(&code[i..])) else { continue };
         let Some(tmp) = local(&code[i + last + 1].raw, 0x3b) else { continue };
         if !code[..i].iter().chain(&code[i + end..]).any(|op| uses(op, tmp)) {
             implicit.insert(-tmp);
@@ -153,6 +164,17 @@ mod tests {
 
     fn decode(raw: &[u8]) -> Vec<MInsn> {
         disassemble_rs(raw, 0x100, &Default::default())
+    }
+
+    #[test]
+    fn descending_requires_both_signed_exit_and_decrement() {
+        let mut code = decode(b"\x8b\x46\x08\x05\x02\x00\x89\x86\xfc\xfe\x8b\x46\x08\
+                    \x3b\x86\xfc\xfe\x7c\x15\x89\x86\xfe\xfe\xeb\x04\
+                    \xff\x8e\xfe\xfe\x40\x8b\x86\xfe\xfe\x3b\x86\xfc\xfe\x75\xf1");
+        assert!(descending(&code).is_some());
+        assert!(for_loop(&code).is_none());
+        code[8].raw[1] = 0x86;
+        assert!(descending(&code).is_none());
     }
 
     #[test]
