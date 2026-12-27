@@ -167,15 +167,12 @@ mod shortint_call_exit_tests {
 }
 
 #[cfg(test)]
-mod integer_param_else_tests {
+mod parameter_condition_tests {
     use crate::model::ParamSlotMirror;
     use crate::s1b::{Engine, RowVerdict, SpanCtx};
     use crate::s6::disassemble_rs;
 
-    fn scan(compare: &[u8], lhs: &str, skip: u8) -> Engine {
-        // TPC 7.0/7.01: if B >= A (or 25, 200) then X := 3 else Fallback.
-        let mut code = compare.to_vec();
-        code.extend([0x7c, 8, 0xc7, 6, 0x50, 0, 3, 0, 0xeb, skip, 0x0e, 0xe8, 0xd1, 0xff]);
+    fn engine(code: &[u8], lhs: &str) -> Engine {
         let slot = |offset, kind: &str| ParamSlotMirror {
             offset, size: 2, is_var: false, typename: kind.into(),
             capacity: None, is_link: false, is_result: false,
@@ -185,7 +182,32 @@ mod integer_param_else_tests {
             body_end: code.len() as i64,
             ..SpanCtx::default()
         };
-        Engine::new(disassemble_rs(&code, 0, &Default::default()), ctx, false)
+        Engine::new(disassemble_rs(code, 0, &Default::default()), ctx, false)
+    }
+
+    fn scan(compare: &[u8], lhs: &str, skip: u8) -> Engine {
+        // TPC 7.0/7.01: if B >= A (or 25, 200) then X := 3 else Fallback.
+        let mut code = compare.to_vec();
+        code.extend([0x7c, 8, 0xc7, 6, 0x50, 0, 3, 0, 0xeb, skip, 0x0e, 0xe8, 0xd1, 0xff]);
+        engine(&code, lhs)
+    }
+
+    #[test]
+    fn signed_byte_bounds_keep_separate_assignments() {
+        let code = [
+            0x80, 0x7e, 6, 0xfd, 0x7d, 4, 0xc6, 0x46, 6, 0xfd,
+            0x80, 0x7e, 6, 12, 0x7e, 4, 0xc6, 0x46, 6, 12,
+        ];
+        let mut e = engine(&code, "Byte");
+        assert_eq!(e.attempt_param_cond(0), RowVerdict::Commit(2));
+        assert_eq!(e.attempt_param_cond(3), RowVerdict::Commit(5));
+        assert_eq!(e.found.conds[&0], (10, "  if ShortInt(A1) < -3 then".into(), 6));
+        assert_eq!(e.found.conds[&10], (20, "  if ShortInt(A1) > 12 then".into(), 16));
+
+        let mut indirect = engine(&code, "Byte");
+        indirect.ctx.slots[1].is_var = true;
+        assert_eq!(indirect.attempt_param_cond(0), RowVerdict::Next);
+        assert!(indirect.consumed.is_empty());
     }
 
     #[test]

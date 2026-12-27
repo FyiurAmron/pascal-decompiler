@@ -1554,7 +1554,21 @@ impl Engine {
         }
         if slot.typename == "Byte" && width_s == "byte" {
             if signed == Some("s") {
-                return None;
+                // ShortInt changes the branch and the immediate's sign,
+                // without widening the comparison or retyping the formal.
+                let (_, disp, value, _, width, _, _, len) =
+                    s1a::param_cmp_cond(&self.insns, first_pos)?;
+                // A clamp stores the same bound back to the same byte.
+                let store = self.insns.get(jump_pos as usize + 1)?;
+                if slot.is_var || jump_pos != first_pos + 1 || disp != off
+                    || jump.branch_target != Some(store.end()) || store.reloc
+                    || store.raw.first() != Some(&0xc6) || store.raw[1] != first.raw[1] & 0xc7
+                    || store.raw[2..] != first.raw[2..]
+                    || width != 0 || (off <= 127) != (len == 6)
+                {
+                    return None;
+                }
+                return Some(format!("ShortInt({name}) {rel} {}", value as i8));
             }
             return Some(format!("{name} {rel} {imm}"));
         }
