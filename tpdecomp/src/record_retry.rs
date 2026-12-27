@@ -108,6 +108,13 @@ impl Engine {
         self.found.repeats.insert(head, (top, exit, line));
         self.consumed.extend(start as i64..start as i64 + 4);
         self.consumed.extend(pos as i64..next as i64);
+        for at in start + 4..pos {
+            if self.insns[at].raw.first() == Some(&0x8d) && !self.consumed.contains(&(at as i64))
+                && self.saved_record_transfer(at as i64, depth).is_some()
+            {
+                break;
+            }
+        }
         Some(depth)
     }
 
@@ -159,7 +166,7 @@ impl Engine {
             {
                 return None;
             }
-            comparisons.push(format!("{} <> {name}", word(n)));
+            comparisons.push(format!("({} <> {name})", word(n)));
         }
         let [0x26, 0x6b, operand @ .., pitch @ 1..=127] = v[15].raw.as_slice() else { return None };
         if disp(operand)? != x || operand[0] & 56 != 0 { return None }

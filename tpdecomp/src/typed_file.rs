@@ -6,6 +6,46 @@ use crate::s1b::{Engine, RowVerdict};
 use crate::s1b_help;
 
 impl Engine {
+    // Inside a saved WITH, TPC reuses the record pointer for both the
+    // subscript and the destination. A separate pointer view reloads ES:DI.
+    pub(crate) fn saved_record_transfer(&mut self, pos: i64, depth: i64) -> Option<()> {
+        let code = self.insns.get(pos as usize..pos as usize + 15)?;
+        let ("frame", file, _) = s1a::block_far_ptr(code, 0)? else { return None };
+        let pointer = self.far_base(pos + 3)?;
+        let (index, bias, end) = self.far_address_at(&pointer, pos + 4)?;
+        if pointer.offset != -depth || end != pos + 11 || !(0..32767).contains(&index)
+            || !(-2..=0).contains(&bias) || code[11].raw != [6] || code[12].raw != [0x57]
+            || code[14].raw != [0x83, 0xc4, 4] || !code[13].reloc
+            || code[1..].iter().any(|i| self.label_addrs.contains(&i.addr) || self.jumpers.contains_key(&i.addr))
+            || self.standard_files.contains(&file) || self.frame_component_size(file, pos, true)? != 3
+            || self.take_rtl(pos, code[14].end() - code[0].addr)? != pos + 15
+        { return None }
+        let verb = self.typed_transfer_verb(&code[13])?;
+        let name = s1b_help::untyped_file_name(&self.ctx, file)?;
+        let stream = format!("Typed{}", -file);
+        let views = [
+            ("TBlock3".to_owned(), "type:array[0..2] of Byte".to_owned()),
+            (stream.clone(), format!("file of TBlock3 absolute {name}")),
+        ];
+        if views.iter().any(|(n, t)| self.ctx.index_views.get(n).is_some_and(|old| old != t)) {
+            return None;
+        }
+        let (prefix, low) = match bias {
+            -2 => ("Prefix: Byte; ", 1),
+            -1 => ("Prefix: Word; ", 1),
+            _ => ("", 0),
+        };
+        let fields = self.ctx.index_views.get_mut("TByteFields")?;
+        let ty = fields.strip_suffix(" end")?;
+        let tag = ty.lines().count() - 1;
+        *fields = format!("{ty};\n    {tag}:({prefix}Rows: array[{low}..255] of TBlock3) end");
+        self.ctx.index_views.extend(views);
+        let at = self.ctx.index_views.get_index_of("TBlock3")?;
+        self.ctx.index_views.move_index(at, 0);
+        self.commit_file_io(pos, pos + 15, format!("  {verb}({stream}, Rows[Cells[{index}]]);"));
+        Some(())
+    }
+
     /// Require one consistent component size and a straight-line open
     /// before the transfer. The RTL offsets alone do not identify System.
     fn frame_component_size(&self, file: i64, pos: i64, allow_bypass: bool) -> Option<i64> {
