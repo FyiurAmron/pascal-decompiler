@@ -121,6 +121,13 @@ impl Engine {
             let prefix = if self.ctx.local_tables.contains(&base) { "" } else { &self.ctx.prefix };
             return Some((Target { text: format!("{prefix}{name}[{index}]"), view: None }, count));
         }
+        // A pointer vector can start inside a larger DS gap. Use the same
+        // bounded view as indexed pointer reads, including the leading pad.
+        if stride == 4 {
+            if let Some((text, name, view)) = self.ds_index_view(base, stride, 1, index, "Pointer", false) {
+                return Some((Target { text, view: Some((name, view)) }, count));
+            }
+        }
         // TPC folds the lower bound into the displacement. Try zero and
         // one as origins, requiring a named anchor in the first record.
         let (low, anchor, entry) = [0, 1].into_iter().find_map(|low| {
@@ -256,6 +263,26 @@ mod tests {
         assert_eq!(e.sized_heap_statement(0), Some(9));
         assert_eq!(e.ctx.index_views["HeapTable004E"],
             "array[1..255] of packed record A: LongInt; P: Pointer; B: Word; end absolute UnitOne.Base");
+    }
+
+    #[test]
+    fn staged_pointer_in_gap_requires_a_complete_cell() {
+        let mut e = engine(&[
+            0x6a, 32, 0x9a, 1, 0, 16, 0, 0x8b, 0xc8, 0x8b, 0xda, 0x8a, 0x46, 0xff,
+            0x30, 0xe4, 0x8b, 0xf8, 0xc1, 0xe7, 2, 0x89, 0x8d, 16, 2, 0x89, 0x9d, 18, 2,
+        ]);
+        e.ctx.main_body = false;
+        e.ctx.program_gaps.insert(512, 19);
+        assert_eq!(e.sized_heap_statement(0), None);
+        e.ctx.program_gaps.insert(512, 29);
+        e.jumpers.entry(e.insns[8].addr).or_default().push(0);
+        assert_eq!(e.sized_heap_statement(0), None);
+        assert!(e.ctx.index_views.is_empty());
+        e.jumpers.clear();
+        assert_eq!(e.sized_heap_statement(0), Some(10));
+        assert_eq!(e.found.flats[&0].1, ["  GetMem(Ptrs0210.A[I], 32);"]);
+        assert_eq!(e.ctx.index_views["Ptrs0210"],
+            "packed record P: array[1..16] of Byte;\n    A: array[0..2] of Pointer\n  end absolute F0200");
     }
 
     #[test]
