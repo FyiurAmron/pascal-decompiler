@@ -82,11 +82,45 @@ impl Engine {
         Some(stop)
     }
 
+    // Consecutive updates to distinct parent bytes reuse DI. Neither
+    // statement alone accounts for the complete static-link lifetime.
+    fn captured_inc_reset(&mut self, pos: i64) -> Option<i64> {
+        let [link, inc, store, ..] = self.insns.get(pos as usize..)? else { return None };
+        if link.raw != [0x8b, 0x7e, 4] || !self.ctx.g_plus || !self.has_link() {
+            return None;
+        }
+        let a = ss(inc, 0xfe, 0x45)?;
+        let [0x36, 0xc6, operand @ .., value] = store.raw.as_slice() else { return None };
+        if !matches!(operand.first(), Some(0x45 | 0x85)) { return None }
+        let b = crate::far_record::disp(operand)?;
+        let (counter, ty) = self.outer_local(a)?;
+        let (other, kind) = self.outer_local(b)?;
+        if a == b || ty != "byte" || kind != "byte"
+            || link.end() != inc.addr || inc.end() != store.addr
+            || self.label_addrs.contains(&inc.addr) || self.label_addrs.contains(&store.addr)
+            || self.cond_crossed(link.addr, store.end())
+            || self.straight_group(pos, 3)? != pos + 3
+        {
+            return None;
+        }
+        let lines = vec![format!("  Inc({counter});"), format!("  {other} := {value};")];
+        if lines.iter().any(|line| line.len() > STATEMENT_CAP) { return None }
+        self.found.flats.insert(link.addr, (store.end(), lines));
+        self.consumed.extend(pos..pos + 3);
+        Some(pos + 3)
+    }
+
     pub(super) fn captured_counter_tail(&mut self, pos: i64) -> Option<i64> {
+        if let Some(stop) = self.captured_inc_reset(pos) {
+            return Some(stop);
+        }
         if let Some(stop) = self.captured_word_guard(pos) {
             return Some(stop);
         }
         let code = self.insns.get(pos as usize..)?;
+        if code.len() == 18 && code[2].raw.first() == Some(&0x74) {
+            return self.exclusive_counter_tail(pos);
+        }
         if code.len() == 28 && code[1].raw.starts_with(&[0x36, 0x8a]) {
             return self.rebalance_counters(pos);
         }
@@ -159,6 +193,68 @@ impl Engine {
         } else {
             lines.push(format!("  if {carry} then Inc({high});"));
         }
+        if lines.iter().any(|s| s.len() > STATEMENT_CAP) { return None; }
+        let stop = self.take(pos, end - link.addr)?;
+        self.found.flats.insert(link.addr, (end, lines));
+        self.consumed.extend(pos..stop);
+        Some(stop)
+    }
+
+    // Two short-circuit conjunctions share an Exit. TPC reloads DI for
+    // the second conjunction and again when selecting the counter.
+    fn exclusive_counter_tail(&mut self, pos: i64) -> Option<i64> {
+        let code = self.insns.get(pos as usize..)?;
+        let [link, a, failed, b, both, reload, a2, yes, b2, other, exit,
+            select, a3, skip, inc, done, alt, inc2] = code else { return None };
+        let end = self.ctx.body_end;
+        if !self.ctx.g_plus || !self.has_link() || inc2.end() != end
+            || link.raw != [0x8b, 0x7e, 4] || reload.raw != link.raw
+            || select.raw != link.raw || alt.raw != link.raw
+            || a.raw != a2.raw || a.raw != a3.raw || b.raw != b2.raw
+            || code.iter().any(|i| i.reloc) || self.cond_crossed(link.addr, end)
+        {
+            return None;
+        }
+        for (branch, op, target) in [
+            (failed, 0x74, reload.addr), (both, 0x75, exit.addr),
+            (yes, 0x75, select.addr), (other, 0x75, select.addr),
+            (exit, 0xeb, end), (skip, 0x74, alt.addr), (done, 0xeb, end),
+        ] {
+            if branch.raw.first() != Some(&op) || branch.branch_target != Some(target) {
+                return None;
+            }
+        }
+        if code.windows(2).any(|p| {
+            let addr = p[1].addr;
+            p[0].end() != addr || (self.label_addrs.contains(&addr)
+                && ![reload.addr, exit.addr, select.addr, alt.addr].contains(&addr))
+        }) || self.jumpers.get(&reload.addr)?.as_slice() != [failed.addr]
+            || self.jumpers.get(&exit.addr)?.as_slice() != [both.addr]
+            || self.jumpers.get(&select.addr)?.as_slice() != [yes.addr, other.addr]
+            || self.jumpers.get(&alt.addr)?.as_slice() != [skip.addr]
+        {
+            return None;
+        }
+        let byte = |disp| {
+            let (name, kind) = self.outer_local(disp)?;
+            (kind == "byte").then_some(name)
+        };
+        let tested = |cmp: &MInsn| {
+            let [0x36, 0x80, 0x7d | 0xbd, .., 0] = cmp.raw.as_slice() else { return None };
+            byte(crate::far_record::disp(&cmp.raw[2..cmp.raw.len() - 1])?)
+        };
+        let x = tested(a)?;
+        let y = tested(b)?;
+        let first = byte(ss(inc, 0xfe, 0x45)?)?;
+        let second = byte(ss(inc2, 0xfe, 0x45)?)?;
+        let lines = vec![
+            format!("  if (({x} <> 0) and ({y} <> 0)) or (({x} = 0) and ({y} = 0)) then Exit;"),
+            format!("  if {x} <> 0 then begin"),
+            format!("    Inc({first});"),
+            "    Exit;".into(),
+            "  end;".into(),
+            format!("  Inc({second});"),
+        ];
         if lines.iter().any(|s| s.len() > STATEMENT_CAP) { return None; }
         let stop = self.take(pos, end - link.addr)?;
         self.found.flats.insert(link.addr, (end, lines));
@@ -261,6 +357,53 @@ mod tests {
         frame.insert(3, ("X".into(), "byte".into()));
         frame.insert(4, ("Y".into(), "byte".into()));
         Engine::new(crate::s6::disassemble_rs(code, 0, &Default::default()), ctx, false)
+    }
+
+    #[test]
+    fn captured_increment_reuses_link_for_private_byte_reset() {
+        let bytes = b"\x8b\x7e\x04\x36\xfe\x45\xfd\x36\xc6\x45\xfc\x01";
+        let mut e = scan(bytes);
+        e.label_addrs.insert(7);
+        assert_eq!(e.captured_counter_tail(0), None);
+        e.label_addrs.clear();
+        e.insns[2].raw[3] = 0xfd;
+        assert_eq!(e.captured_counter_tail(0), None);
+        assert!(e.consumed.is_empty());
+        e.insns[2].raw[3] = 0xfc;
+        assert_eq!(e.captured_counter_tail(0), Some(3));
+        assert_eq!(e.found.flats[&0].1, ["  Inc(X);", "  Y := 1;"]);
+    }
+
+    #[test]
+    fn exclusive_counters_require_matching_tests_and_private_joins() {
+        let code = b"\x8b\x7e\x04\x36\x80\xbd\x00\xff\x00\x74\x08\x36\x80\xbd\xff\xfe\x00\x75\x13\
+            \x8b\x7e\x04\x36\x80\xbd\x00\xff\x00\x75\x0a\x36\x80\xbd\xff\xfe\x00\x75\x02\xeb\x18\
+            \x8b\x7e\x04\x36\x80\xbd\x00\xff\x00\x74\x06\x36\xfe\x45\xfd\xeb\x07\
+            \x8b\x7e\x04\x36\xfe\x45\xfc";
+        let engine = || {
+            let mut e = scan(code);
+            let frame = e.ctx.outer_frames.get_mut(&0).unwrap();
+            frame.insert(256, ("A".into(), "byte".into()));
+            frame.insert(257, ("B".into(), "byte".into()));
+            e
+        };
+        let mut e = engine();
+        assert_eq!(e.captured_counter_tail(0), Some(18));
+        assert_eq!(e.found.flats[&0].1, [
+            "  if ((A <> 0) and (B <> 0)) or ((A = 0) and (B = 0)) then Exit;",
+            "  if A <> 0 then begin", "    Inc(X);", "    Exit;", "  end;", "  Inc(Y);",
+        ]);
+        for case in 0..4 {
+            let mut e = engine();
+            match case {
+                0 => e.insns[12].raw[5] = 1,
+                1 => e.insns[7].branch_target = Some(38),
+                2 => e.jumpers.get_mut(&40).unwrap().push(-2),
+                _ => e.ctx.outer_frames.get_mut(&0).unwrap().get_mut(&4).unwrap().1 = "word".into(),
+            }
+            assert_eq!(e.captured_counter_tail(0), None);
+            assert!(e.consumed.is_empty());
+        }
     }
 
     #[test]
