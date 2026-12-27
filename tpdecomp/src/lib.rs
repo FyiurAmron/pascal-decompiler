@@ -91,6 +91,7 @@ pub mod system_recovery;
 pub mod toolchain;
 mod tp55_calls;
 mod tp55_compare_result;
+mod tp55_context;
 mod tp55_crt;
 mod tp55_entry;
 mod tp55_far_calls;
