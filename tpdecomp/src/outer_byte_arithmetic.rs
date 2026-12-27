@@ -56,6 +56,9 @@ impl Engine {
             if ta != "byte" || tb != "byte" { return None }
             (5, format!("  {b} := {a} + 1;"))
         } else if let Some(disp) = ss(code.get(1)?, 0x8b, 0x45) {
+            if code.get(3)?.raw.starts_with(&[0x36, 0x89]) {
+                return self.outer_clamp(pos, disp);
+            }
             (12, self.guarded_outer_dec(code.get(..12)?, disp)?)
         } else if let Some(line) = self.outer_dec_choice(code) {
             // Only the failed floor test may enter the second arm.
@@ -85,6 +88,61 @@ impl Engine {
         }
         let stop = self.straight_group(pos, count)?;
         self.commit_line(pos, stop, line)
+    }
+
+    // The first signed comparison reuses DI from the subtraction.
+    // Each else arm reloads the link, including the low-byte copy.
+    fn outer_clamp(&mut self, pos: i64, disp: i64) -> Option<i64> {
+        let code = self.insns.get(pos as usize..)?.get(..16)?;
+        let [link, _, sub, save, low, ge, floor, skip, again, high, le, ceil, done,
+            reload, copy, store] = code else { return None };
+        let &[0x2d, lo, hi] = sub.raw.as_slice() else { return None };
+        let delta = i16::from_le_bytes([lo, hi]);
+        let dst = ss(store, 0x88, 0x45)?;
+        let bound = |cmp: &MInsn, write: &MInsn| {
+            let (&n, dest) = write.raw.strip_prefix(&[0x36, 0xc6])?.split_last()?;
+            if dest != &store.raw[2..] { return None; }
+            let operand = if n < 128 {
+                cmp.raw.strip_prefix(&[0x36, 0x83])?.strip_suffix(&[n])?
+            } else {
+                cmp.raw.strip_prefix(&[0x36, 0x81])?.strip_suffix(&[n, 0])?
+            };
+            (matches!(operand.first(), Some(0x7d | 0xbd))
+                && crate::far_record::disp(operand)? == disp).then_some(n)
+        };
+        let min = bound(low, floor)?;
+        let max = bound(high, ceil)?;
+        if delta < 3 || min >= max || ss(save, 0x89, 0x45)? != disp
+            || ss(copy, 0x8a, 0x45)? != disp || again.raw != link.raw || reload.raw != link.raw
+            || ge.raw.first() != Some(&0x7d) || ge.branch_target != Some(again.addr)
+            || le.raw.first() != Some(&0x7e) || le.branch_target != Some(reload.addr)
+            || [skip, done].iter().any(|j| j.raw.first() != Some(&0xeb)
+                || j.branch_target != Some(store.end()))
+            || self.jumpers.get(&again.addr)?.as_slice() != [ge.addr]
+            || self.jumpers.get(&reload.addr)?.as_slice() != [le.addr]
+            || code.iter().any(|i| i.reloc || self.ctx.unlifted_sites.contains(&i.addr))
+            || code.windows(2).any(|p| p[0].end() != p[1].addr
+                || p[1].addr != again.addr && p[1].addr != reload.addr
+                    && (self.label_addrs.contains(&p[1].addr) || self.jumpers.contains_key(&p[1].addr)))
+        {
+            return None;
+        }
+        let (src, _) = self.outer_local(disp)?;
+        let signed = self.signed_outer_bound(disp)?;
+        let (out, ty) = self.outer_local(dst)?;
+        let lines = vec![
+            format!("  {src} := {src} - {delta};"),
+            format!("  if {signed} < {min} then {out} := {min}"),
+            format!("  else if {signed} > {max} then {out} := {max}"),
+            format!("  else {out} := Byte({src});"),
+        ];
+        let stop = self.take(pos, store.end() - link.addr)?;
+        if ty != "byte" || stop != pos + 16 || lines.iter().any(|s| s.len() > crate::s1b::STATEMENT_CAP) {
+            return None;
+        }
+        self.found.flats.insert(link.addr, (store.end(), lines));
+        self.consumed.extend(pos..stop);
+        Some(stop)
     }
 
     // TPC keeps the static link in DI across the second unsigned DIV.
@@ -190,16 +248,31 @@ impl Engine {
         Some(stop)
     }
 
-    // Length of a grandparent string row, plus one. The comparison
-    // leaves DI on the parent, so the assignment omits the first link.
+    // Length of a grandparent string row, plus one. TPC either assigns
+    // AX immediately or saves it in DX for a comparison.
     fn outer_length_limit(&mut self, pos: i64) -> Option<i64> {
-        let code = self.insns.get(pos as usize..)?.get(..28)?;
+        let tail = self.insns.get(pos as usize..)?;
+        let code = tail.get(..11)?;
         let link = [0x8b, 0x7e, 4];
-        let jump = &code[27];
-        let target = jump.branch_target?;
         if code[0].raw != link || code[4].raw != link || code[5].raw != [0x36, 0x8b, 0x7d, 4]
             || code[6].raw != [3, 0xf8] || code[8].raw != [0x30, 0xe4] || code[9].raw != [0x40]
-            || code[10].raw != [0x8b, 0xd0] || code[11].raw != link || code[13].raw != [0x98]
+        {
+            return None;
+        }
+        let stride = super::outer_string::row_stride(&code[3])?;
+        let rows = self.outer_string_array(2, -ss(&code[7], 0x8a, 0x45)?, stride)?;
+        let index = self.row_index_byte(&code[1], &code[2])?;
+        let rhs = format!("Length({rows}[{index}]) + 1");
+        if code[10].raw == link {
+            return self.outer_length_clamp(pos, &rhs);
+        }
+
+        // The comparison leaves DI on the parent, so the assignment
+        // omits the first link.
+        let code = tail.get(..28)?;
+        let jump = &code[27];
+        let target = jump.branch_target?;
+        if code[10].raw != [0x8b, 0xd0] || code[11].raw != link || code[13].raw != [0x98]
             || code[14].raw != [0x3b, 0xc2] || code[15].raw.first() != Some(&0x7e)
             || code[15].branch_target != Some(jump.end())
             || code[1..10].iter().zip(&code[16..25]).any(|(a, b)| a.raw != b.raw)
@@ -210,15 +283,11 @@ impl Engine {
         {
             return None;
         }
-        let stride = super::outer_string::row_stride(&code[3])?;
-        let rows = self.outer_string_array(2, -ss(&code[7], 0x8a, 0x45)?, stride)?;
-        let index = self.row_index_byte(&code[1], &code[2])?;
         let signed = self.row_index_byte(&code[12], &code[13])?;
         let dest = self.captured_byte(&code[26], 0x88, 0x45)?;
         if ss(&code[12], 0x8a, 0x45)? != ss(&code[26], 0x88, 0x45)? {
             return None;
         }
-        let rhs = format!("Length({rows}[{index}]) + 1");
         let header = format!("  if {signed} > {rhs} then");
         let store = format!("  {dest} := {rhs};");
         let stop = self.straight_group(pos, code.len())?;
@@ -228,6 +297,31 @@ impl Engine {
         self.found.conds.insert(code[0].addr, (jump.end(), header, code[16].addr));
         self.found.flats.insert(code[16].addr, (jump.addr, vec![store]));
         self.found.gotos.insert(jump.addr, (target, format!("  goto L{target:04X};"), jump.end()));
+        self.consumed.extend(pos..stop);
+        Some(stop)
+    }
+
+    // The byte store leaves DI live for both the signed test and the
+    // conditional overwrite. Keep all three accesses in one group.
+    fn outer_length_clamp(&mut self, pos: i64, rhs: &str) -> Option<i64> {
+        let code = self.insns.get(pos as usize..)?.get(..15)?;
+        let [store, cmp, skip, set] = &code[11..] else { return None };
+        let dest = self.captured_byte(store, 0x88, 0x45)?;
+        let (&limit, operand) = cmp.raw.split_last()?;
+        let mode = store.raw[2];
+        if limit > 127
+            || operand.strip_prefix(&[0x36, 0x80, mode + 0x38]) != Some(&store.raw[3..])
+            || set.raw.strip_prefix(&[0x36, 0xc6, mode]) != Some(&cmp.raw[3..])
+            || skip.raw.first() != Some(&0x7e) || skip.branch_target != Some(set.end())
+            || code.windows(2).any(|p| p[0].end() != p[1].addr || self.label_addrs.contains(&p[1].addr))
+        {
+            return None;
+        }
+        let lines = vec![format!("  {dest} := {rhs};"),
+            format!("  if ShortInt({dest}) > {limit} then {dest} := {limit};")];
+        if lines.iter().any(|line| line.len() > crate::s1b::STATEMENT_CAP) { return None; }
+        let stop = self.straight_group(pos, code.len())?;
+        self.found.flats.insert(code[0].addr, (set.end(), lines));
         self.consumed.extend(pos..stop);
         Some(stop)
     }
@@ -558,22 +652,46 @@ mod tests {
         }
     }
 
+    const ROW_LENGTH: &[u8] = b"\x36\x8a\x45\xfe\x98\x6b\xc0\x09\x8b\x7e\x04\
+        \x36\x8b\x7d\x04\x03\xf8\x36\x8a\x45\xd9\x30\xe4\x40";
+
+    fn row_length(tail: &[u8]) -> Engine {
+        let bytes = [&b"\x8b\x7e\x04"[..], ROW_LENGTH, tail].concat();
+        let mut ctx = example().ctx;
+        ctx.body_end = 10 + bytes.len() as i64;
+        ctx.nested_owners.insert(1, 0);
+        ctx.outer_frames.insert(5, [(1, ("Col".into(), "byte".into())),
+            (2, ("I".into(), "byte".into()))].into());
+        ctx.outer_frames.insert(1, [(30, ("Rows".into(), "array:39:9:1".into()))].into());
+        Engine::new(crate::s6::disassemble_rs(&bytes, 10, &Default::default()), ctx, false)
+    }
+
+    #[test]
+    fn row_length_clamp_requires_same_byte_and_limit() {
+        let make = || row_length(b"\x8b\x7e\x04\x36\x88\x45\xff\x36\x80\x7d\xff\x08\
+                                   \x7e\x05\x36\xc6\x45\xff\x08");
+        let mut e = make();
+        assert_eq!(e.outer_byte_arithmetic(0), Some(15));
+        assert_eq!(e.found.flats[&10].1, [
+            "  Col := Length(Rows[ShortInt(I)]) + 1;",
+            "  if ShortInt(Col) > 8 then Col := 8;",
+        ]);
+        for (i, j) in [(11, 3), (12, 3), (13, 0), (14, 3), (14, 4)] {
+            let mut e = make();
+            e.insns[i].raw[j] ^= 1;
+            assert_eq!(e.outer_byte_arithmetic(0), None);
+            assert!(e.consumed.is_empty());
+        }
+        let mut e = make();
+        e.label_addrs.insert(e.insns[12].addr);
+        assert_eq!(e.outer_byte_arithmetic(0), None);
+    }
+
     #[test]
     fn row_length_limit_requires_matching_row_and_destination() {
-        let row = b"\x36\x8a\x45\xfe\x98\x6b\xc0\x09\x8b\x7e\x04\x36\x8b\x7d\x04\
-                    \x03\xf8\x36\x8a\x45\xd9\x30\xe4\x40";
-        let bytes = [&b"\x8b\x7e\x04"[..], row,
-            b"\x8b\xd0\x8b\x7e\x04\x36\x8a\x45\xff\x98\x3b\xc2\x7e\x21",
-            row, b"\x8b\x7e\x04\x36\x88\x45\xff\xeb\x01\x90\x90"].concat();
-        let make = || {
-            let mut ctx = example().ctx;
-            ctx.body_end = 10 + bytes.len() as i64;
-            ctx.nested_owners.insert(1, 0);
-            ctx.outer_frames.insert(5, [(1, ("Col".into(), "byte".into())),
-                (2, ("I".into(), "byte".into()))].into());
-            ctx.outer_frames.insert(1, [(30, ("Rows".into(), "array:39:9:1".into()))].into());
-            Engine::new(crate::s6::disassemble_rs(&bytes, 10, &Default::default()), ctx, false)
-        };
+        let tail = [&b"\x8b\xd0\x8b\x7e\x04\x36\x8a\x45\xff\x98\x3b\xc2\x7e\x21"[..],
+            ROW_LENGTH, b"\x8b\x7e\x04\x36\x88\x45\xff\xeb\x01\x90\x90"].concat();
+        let make = || row_length(&tail);
         let mut e = make();
         assert_eq!(e.outer_byte_arithmetic(0), Some(28));
         assert_eq!(e.found.conds[&10].1, "  if ShortInt(Col) > Length(Rows[ShortInt(I)]) + 1 then");
@@ -607,6 +725,32 @@ mod tests {
             assert_eq!(e.outer_byte_arithmetic(0), None);
             assert!(e.consumed.is_empty());
         }
+    }
+
+    #[test]
+    fn captured_clamp_requires_matching_bounds_and_private_arms() {
+        let bytes = [
+            0x8b,0x7e,4, 0x36,0x8b,0x85,0x28,0xf7, 0x2d,8,0, 0x36,0x89,0x85,0x28,0xf7,
+            0x36,0x83,0xbd,0x28,0xf7,1, 0x7d,8, 0x36,0xc6,0x85,0x27,0xf7,1, 0xeb,33,
+            0x8b,0x7e,4, 0x36,0x81,0xbd,0x28,0xf7,200,0, 0x7e,8,
+            0x36,0xc6,0x85,0x27,0xf7,200, 0xeb,13, 0x8b,0x7e,4,
+            0x36,0x8a,0x85,0x28,0xf7, 0x36,0x88,0x85,0x27,0xf7,
+        ];
+        let mut ctx = example().ctx;
+        ctx.body_end = 10 + bytes.len() as i64;
+        let mut e = Engine::new(crate::s6::disassemble_rs(&bytes, 10, &Default::default()), ctx, false);
+        let arm = e.insns[13].addr;
+        e.jumpers.get_mut(&arm).unwrap().push(0);
+        assert_eq!(e.outer_byte_arithmetic(0), None);
+        e.jumpers.get_mut(&arm).unwrap().pop();
+        e.insns[11].raw[5] -= 1;
+        assert_eq!(e.outer_byte_arithmetic(0), None);
+        e.insns[11].raw[5] += 1;
+        assert_eq!(e.outer_byte_arithmetic(0), Some(16));
+        assert_eq!(e.found.flats[&10].1, [
+            "  N := N - 8;", "  if Integer(N) < 1 then B := 1",
+            "  else if Integer(N) > 200 then B := 200", "  else B := Byte(N);",
+        ]);
     }
 
     #[test]

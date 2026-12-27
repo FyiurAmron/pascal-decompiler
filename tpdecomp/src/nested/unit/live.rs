@@ -206,6 +206,23 @@ impl Engine {
         }
         let call = own_name(&self.ctx, target);
         let lines = match &code[depth..at - 1] {
+            // TPC saves the captured subtrahend in BX across signed
+            // division. DI still addresses the frame for the store and call.
+            [rhs, extend, save, _, cwd, divisor, div, sub, inc, dst] if depth == 1 => {
+                let &[0xb9, lo, hi] = divisor.raw.as_slice() else { return None };
+                let n = i16::from_le_bytes([lo, hi]);
+                let (local, ty) = self.ctx.frame_locals.get(&self.frame_disp(pos + 4, 0x8b, 0)?)?;
+                if ty != "integer" || n < 2 || extend.raw != [0x30, 0xe4]
+                    || save.raw != [0x8b, 0xd8] || cwd.raw != [0x99] || div.raw != [0xf7, 0xf9]
+                    || sub.raw != [0x2b, 0xc3] || inc.raw != [0x40]
+                    || code[..=at].iter().any(|i| self.ctx.unlifted_sites.contains(&i.addr))
+                {
+                    return None;
+                }
+                let right = byte(field(rhs, 0x8a, 0, false)?)?;
+                let out = byte(field(dst, 0x88, 0, false)?)?;
+                vec![format!("  {out} := {local} div {n} - {right} + 1;"), format!("  {call};")]
+            }
             [cmp, jump] if jump.branch_target == Some(code[at].end()) => {
                 let name = byte(field(cmp, 0x80, 7, true)?)?;
                 let op = match jump.raw.first()? {
@@ -346,6 +363,22 @@ mod tests {
         let mut e = Engine::new(disassemble_rs(&tail, 68, &Default::default()), ctx, true);
         assert_eq!(e.unit_link_updates(0), Some(3));
         assert_eq!(e.found.flats[&68].1, ["  Flag := 0;"]);
+    }
+
+    #[test]
+    fn signed_quotient_update_preserves_sibling_link() {
+        let mut e = scan(&[
+            0x36,0x8a,0x45,0xfe, 0x30,0xe4, 0x8b,0xd8, 0x8b,0x46,0xfe, 0x99,
+            0xb9,128,0, 0xf7,0xf9, 0x2b,0xc3, 0x40, 0x36,0x88,0x45,0xfd,
+        ]);
+        e.ctx.frame_locals.insert(2, ("I".into(), "word".into()));
+        assert_eq!(e.unit_link_updates(0), None);
+        e.ctx.frame_locals.insert(2, ("I".into(), "integer".into()));
+        e.insns[8].raw[1] = 0xc2;
+        assert_eq!(e.unit_link_updates(0), None);
+        e.insns[8].raw[1] = 0xc3;
+        assert_eq!(e.unit_link_updates(0), Some(13));
+        assert_eq!(e.found.flats[&68].1, ["  Row := I div 128 - Count + 1;", "  P0000;"]);
     }
 
     #[test]
