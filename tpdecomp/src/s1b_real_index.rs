@@ -1,4 +1,4 @@
-//! G+ indexed Real stores. TPC saves the accumulator for both a binary
+//! G+ Real stores with absolute views. TPC saves the accumulator for both a binary
 //! operand and a destination address. Only the latter restores AX:BX:DX.
 
 use crate::s1a;
@@ -181,17 +181,25 @@ impl Scan<'_> {
                 }
                 return Some((text, 0, false));
             }
-            // A signed table subscript, optionally the difference of two
-            // fields. Only a single scale can leave the saved DX intact.
+            // TPC saves the right subscript in DX. The left operand can
+            // be a literal or a single-scale field that leaves DX intact.
             if self.take(&[0x8b, 0xd0]).is_some() {
-                let left = self.index()?;
-                if left.columns != 1 {
-                    return None;
-                }
-                let field = self.displacement(0x8a, 0x85)?;
-                self.take(&[0x98])?;
+                let lhs = if let [0xb8, lo, hi] = *self.raw()? {
+                    let value = i16::from_le_bytes([lo, hi]);
+                    if value <= 0 { return None }
+                    self.at += 1;
+                    value.to_string()
+                } else {
+                    let left = self.index()?;
+                    if left.columns != 1 {
+                        return None;
+                    }
+                    let field = self.displacement(0x8a, 0x85)?;
+                    self.take(&[0x98])?;
+                    self.field(left, field, false)?
+                };
                 self.take(&[0x2b, 0xc2])?;
-                text = format!("{} - {text}", self.field(left, field, false)?);
+                text = format!("{lhs} - {text}");
             }
             self.real_scale()?;
             Index { text, stride: 6, columns: 1, signed: true }
@@ -232,18 +240,18 @@ impl Scan<'_> {
         self.real_view(&self.engine.outer_local(base)?.0)
     }
 
-    // A Real split into three frame words can also supply CX:SI:DI
-    // directly from BP, without loading the enclosing frame into DI.
-    fn local_real_arg(&mut self) -> Option<String> {
-        let [0x8b, 0x4e, d] = *self.raw()? else { return None };
+    // Three frame words supply CX:SI:DI or receive AX:BX:DX.
+    fn local_real(&mut self, store: bool) -> Option<String> {
+        let [_, _, d] = *self.raw()? else { return None };
         let depth = -i64::from(d as i8);
         let ctx = &self.engine.ctx;
         if depth < 6 || depth > ctx.sub_sp {
             return None;
         }
-        for (offset, mode) in [(0, 0x4e), (2, 0x76), (4, 0x7e)] {
-            let slot = depth - offset;
-            self.take(&[0x8b, mode, (-slot) as u8])?;
+        let (op, modes) = if store { (0x89, [0x46, 0x5e, 0x56]) } else { (0x8b, [0x4e, 0x76, 0x7e]) };
+        for (i, mode) in modes.into_iter().enumerate() {
+            let slot = depth - 2 * i as i64;
+            self.take(&[op, mode, (-slot) as u8])?;
             if ctx.frame_locals.get(&slot)?.1 != "word" {
                 return None;
             }
@@ -261,20 +269,68 @@ impl Scan<'_> {
         Some(name)
     }
 
-    fn far_byte(&mut self) -> Option<String> {
-        let (cell, len, (name, view)) = self.engine.far_pointer_cell(&self.engine.insns[self.at as usize..])?;
-        self.at += len as i64;
-        let [0x26, 0x8a, 0x45, offset @ 1..=127] = *self.raw()? else { return None };
+    // A six-byte argument can survive as three Word parameters. Keep the
+    // caller ABI and overlay the low slot only for a complete Real use.
+    fn rounded_parameter(&mut self, base: i64) -> Option<String> {
+        let ctx = &self.engine.ctx;
+        let code = &self.engine.insns;
+        let (anchor, first) = s1b_help::value_param(ctx, base)?;
+        let real = first.typename == "Real" && first.size == 6;
+        for (i, reg) in [0, 3, 2].into_iter().enumerate() {
+            let disp = base + 2 * i as i64;
+            if !real {
+                let (_, slot) = s1b_help::value_param(ctx, disp)?;
+                if slot.size != 2 || slot.typename != "Word" { return None }
+            }
+            if s1a::reg_load(code.get(self.at as usize)?)? != (reg, ("frame", disp)) {
+                return None;
+            }
+            self.at += 1;
+        }
+        let (literal, stop) = s1b_help::real_const(code, self.at, (1, 6, 7))?;
+        self.at = stop;
+        let op = s1b_help::real_binary(&self.helper()?)?;
+        if self.at >= code.len() as i64 || !self.engine.helper_named(self.at, "real_round") {
+            return None;
+        }
         self.at += 1;
+        let ((tag, offset), width, length) = self.engine.real_store_at(self.at)?;
+        let (dest, kind) = s1b_help::word_ref_entry(ctx, &tag, offset)?;
+        if width != "word" || !matches!(kind.as_str(), "integer" | "word") {
+            return None;
+        }
+        self.at += length;
+        let operand = if real { anchor } else { self.real_view(&anchor)? };
+        Some(format!("  {dest} := Round({operand} {op} {literal});"))
+    }
+
+    fn far_byte(&mut self) -> Option<String> {
+        let (field, name, view) = if self.raw()?.first() == Some(&0xc4) {
+            let base = self.engine.far_base(self.at)?;
+            let leaf = self.engine.far_leaf_at(&base, base.end)?;
+            let (name, view) = base.view?;
+            if -base.offset > self.engine.ctx.sub_sp || leaf.index.is_some()
+                || leaf.width != 1 || leaf.reg != 0 || !(0..32767).contains(&leaf.disp)
+            {
+                return None;
+            }
+            self.at = leaf.end;
+            (format!("{name}[{}]", leaf.disp), name, view)
+        } else {
+            let (cell, len, (name, view)) = self.engine.far_pointer_cell(&self.engine.insns[self.at as usize..])?;
+            self.at += len as i64;
+            let [0x26, 0x8a, 0x45, offset @ 1..=127] = *self.raw()? else { return None };
+            self.at += 1;
+            // A second PChar dereference folds the offset into ES:[DI+d].
+            (format!("PChar(@{cell})[{offset}]"), name, view)
+        };
         self.take(&[0x30, 0xe4])?;
         self.take(&[0x31, 0xd2])?;
         if self.helper()? != "int_to_real" || !self.engine.available_index_view(&name, &view) {
             return None;
         }
         self.views.insert(name, view);
-        // Adding offset to the subscript would emit ADD AX,imm before
-        // saving CX. A second PChar dereference folds it into ES:[DI+d].
-        Some(format!("Ord(PChar(@{cell})[{offset}])"))
+        Some(format!("Ord({field})"))
     }
 
     fn operand(&mut self) -> Option<(String, i64, bool)> {
@@ -287,8 +343,20 @@ impl Scan<'_> {
 
     fn assignment(&mut self) -> Option<String> {
         let code = &self.engine.insns;
+        if let Some((0, ("frame", base))) = s1a::reg_load(code.get(self.at as usize)?) {
+            if base > 0 {
+                return self.rounded_parameter(base);
+            }
+        }
         let mut saved = Vec::new();
-        let mut acc = self.operand()?;
+        let mut acc = if code.get(self.at as usize + 2).is_some_and(|i| i.raw == [0x99]) {
+            let local = self.counter(false)?;
+            self.take(&[0x99])?;
+            if self.helper()? != "int_to_real" { return None }
+            (local, 0, false)
+        } else {
+            self.operand()?
+        };
         loop {
             if s1a::push_acc(code, self.at) {
                 self.at += 3;
@@ -325,7 +393,12 @@ impl Scan<'_> {
                 }
                 (self.outer_real(false)?, 0, true)
             } else if self.raw()?.starts_with(&[0x8b, 0x4e]) {
-                (self.local_real_arg()?, 0, true)
+                (self.local_real(false)?, 0, true)
+            } else if self.raw()?.starts_with(&[0x89, 0x46]) {
+                if !saved.is_empty() || !acc.2 || self.views.is_empty() {
+                    return None;
+                }
+                return Some(format!("  {} := {};", self.local_real(true)?, acc.0));
             } else {
                 let (literal, stop) = s1b_help::real_const(code, self.at, (1, 6, 7))?;
                 self.at = stop;
@@ -383,7 +456,8 @@ impl Engine {
         let stop = scan.at;
         if (pos..stop).any(|i| {
             let ins = &self.insns[i as usize];
-            self.consumed.contains(&i) || (ins.reloc && ins.far_call.is_none())
+            self.consumed.contains(&i) || self.ctx.unlifted_sites.contains(&ins.addr)
+                || (ins.reloc && ins.far_call.is_none())
                 || (i != pos && (self.label_addrs.contains(&ins.addr) || self.jumpers.contains_key(&ins.addr)))
         }) {
             return None;
@@ -391,5 +465,105 @@ impl Engine {
         let views = scan.views;
         self.ctx.index_views.extend(views);
         Some((line, stop))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::s1b::SpanCtx;
+
+    fn scan(code: &[u8]) -> Engine {
+        let mut ctx = SpanCtx {
+            g_plus: true, sub_sp: 12, body_end: code.len() as i64, ..Default::default()
+        };
+        ctx.frame_locals.insert(1, ("I".into(), "byte".into()));
+        for depth in [4, 6, 8, 10, 12] {
+            ctx.frame_locals.insert(depth, (format!("L{depth}"), "word".into()));
+        }
+        ctx.program_gaps.insert(80, 1024);
+        let mut e = Engine::new(crate::s6::disassemble_rs(code, 0, &Default::default()), ctx, false);
+        e.ctx.system_seg = Some(9);
+        e.ctx.helpers.insert(0x8a7, crate::model::HelperMirror {
+            name: "real_mul".into(), pops: 0, framed: false, note: String::new(),
+        });
+        e
+    }
+
+    #[test]
+    fn round_scaled_word_parameters_requires_a_complete_value() {
+        let code = [
+            0x8b, 0x46, 4, 0x8b, 0x5e, 6, 0x8b, 0x56, 8,
+            0xb9, 0x82, 0, 0x31, 0xf6, 0x31, 0xff,
+            0x9a, 0xa7, 8, 9, 0, 0x9a, 0xc7, 8, 9, 0, 0x89, 0x46, 0xfc,
+        ];
+        let mut e = scan(&code);
+        e.ctx.bundle_rows = true;
+        e.ctx.slots = [8, 6, 4].into_iter().map(|offset| crate::model::ParamSlotMirror {
+            offset, size: 2, typename: "Word".into(), is_var: false,
+            is_link: false, is_result: false, capacity: None,
+        }).collect();
+        e.ctx.helpers.insert(0x8c7, crate::model::HelperMirror {
+            name: "real_round".into(), pops: 0, framed: false, note: String::new(),
+        });
+        e.ctx.slots[1].is_var = true;
+        assert!(e.indexed_real_assignment(0).is_none());
+        e.ctx.slots[1].is_var = false;
+        e.label_addrs.insert(e.insns[6].addr);
+        assert!(e.indexed_real_assignment(0).is_none());
+        assert!(e.ctx.index_views.is_empty());
+        e.label_addrs.clear();
+        let mut merged = scan(&code);
+        merged.ctx = e.ctx.clone();
+        merged.ctx.slots.drain(..2);
+        merged.ctx.slots[0].typename = "Real".into();
+        merged.ctx.slots[0].size = 6;
+        assert_eq!(merged.indexed_real_assignment(0).unwrap().0, "  L4 := Round(A0 * 2.0);");
+        assert!(merged.ctx.index_views.is_empty());
+        e.attempt_real_store(0);
+        assert_eq!(e.found.flats[&0].1, ["  L4 := Round(RealA2 * 2.0);"]);
+        assert_eq!(e.ctx.index_views["RealA2"], "Real absolute A2");
+    }
+
+    #[test]
+    fn far_numerator_over_reverse_index_stores_three_words() {
+        let code = [
+            0x8a, 0x46, 0xff, 0x98, 0x6b, 0xf8, 7, 0x8a, 0x85, 0xb4, 0, 0x98,
+            0x8b, 0xd0, 0xb8, 2, 0, 0x2b, 0xc2, 0x8b, 0xf8, 0xd1, 0xe7,
+            0x8b, 0xf7, 0xd1, 0xe7, 1, 0xf7, 0x8b, 0x85, 0, 1, 0x8b, 0x9d, 2, 1,
+            0x8b, 0x95, 4, 1, 0x52, 0x53, 0x50, 0xc4, 0x7e, 0xf4, 0x26, 0x8a, 0x45, 4,
+            0x30, 0xe4, 0x31, 0xd2, 0x9a, 0xbb, 8, 9, 0, 0x59, 0x5e, 0x5f,
+            0x9a, 0xad, 8, 9, 0, 0x89, 0x46, 0xf8, 0x89, 0x5e, 0xfa, 0x89, 0x56, 0xfc,
+        ];
+        let mut e = scan(&code);
+        let text = "  RealL8 := Ord(Fields12[4]) / R0100.A[2 - S00B4.A[ShortInt(I)].V];";
+        assert_eq!(e.indexed_real_assignment(0), Some((text.into(), e.insns.len() as i64)));
+        assert_eq!(e.ctx.index_views["Fields12"], "PChar absolute L12");
+        assert_eq!(e.ctx.index_views["RealL8"], "Real absolute L8");
+        let mut broken = code;
+        *broken.last_mut().unwrap() = 0xfe;
+        let mut e = scan(&broken);
+        assert!(e.indexed_real_assignment(0).is_none());
+        assert!(e.ctx.index_views.is_empty());
+    }
+
+    #[test]
+    fn signed_local_divided_by_frame_real_updates_indexed_field() {
+        let index = [0x8a, 0x46, 0xff, 0x98, 0x6b, 0xf8, 7];
+        let mut code = vec![
+            0x8a, 0x46, 0xff, 0x98, 0x99, 0x9a, 0xbb, 8, 9, 0,
+            0x8b, 0x4e, 0xf8, 0x8b, 0x76, 0xfa, 0x8b, 0x7e, 0xfc,
+            0x9a, 0xad, 8, 9, 0, 0x52, 0x53, 0x50,
+        ];
+        code.extend(index);
+        code.extend([0x8b, 0x85, 0xb4, 0, 0x8b, 0x9d, 0xb6, 0, 0x8b, 0x95, 0xb8, 0,
+            0x59, 0x5e, 0x5f, 0x9a, 0x9b, 8, 9, 0, 0x52, 0x53, 0x50]);
+        code.extend(index);
+        code.extend([0x58, 0x5b, 0x5a, 0x89, 0x85, 0xb4, 0, 0x89, 0x9d, 0xb6, 0, 0x89, 0x95, 0xb8, 0]);
+        let mut e = scan(&code);
+        let text = "  R00B4.A[ShortInt(I)].V := R00B4.A[ShortInt(I)].V - ShortInt(I) / RealL8;";
+        assert_eq!(e.indexed_real_assignment(0), Some((text.into(), e.insns.len() as i64)));
+        code[6] = 0xad;
+        assert!(scan(&code).indexed_real_assignment(0).is_none());
     }
 }
