@@ -36,7 +36,8 @@ fn indexed(code: &[MInsn], immediate: bool) -> Option<(String, Option<i16>)> {
 
 /// Return the fallthrough predicate and the address skipped to on failure.
 pub fn condition(code: &[MInsn], _ctx: &Facts) -> Option<(usize, String, i64)> {
-    let (n, lhs, rhs) = if let Some((n, lhs)) = word(code).or_else(|| crate::tp55_indexed::expression(code)) {
+    let (n, lhs, rhs) = if let Some((n, lhs)) = crate::tp55_math::expression(code)
+        .or_else(|| word(code)).or_else(|| crate::tp55_indexed::expression(code)) {
         let (rhs, _) = indexed(&code[n..], false)?;
         (n + 3, lhs, rhs)
     } else {
@@ -54,11 +55,19 @@ pub fn condition(code: &[MInsn], _ctx: &Facts) -> Option<(usize, String, i64)> {
         next = i.end();
     }
     let &[op, disp] = jump.raw.as_slice() else { return None };
-    let target = next + i64::from(disp as i8);
-    if target <= next || target > 0xffff || jump.branch_target != Some(target)
-        || (disp == 3 && code.get(n + 1).is_some_and(|i| i.raw.first() == Some(&0xe9)))
-    {
+    let mut target = next + i64::from(disp as i8);
+    if target <= next || target > 0xffff || jump.branch_target != Some(target) {
         return None;
+    }
+    let mut used = n + 1;
+    let mut op = op;
+    if let Some(long) = code.get(used).filter(|i| disp == 3 && i.raw.first() == Some(&0xe9)) {
+        let &[_, lo, hi] = long.raw.as_slice() else { return None };
+        target = long.end() + i64::from(i16::from_le_bytes([lo, hi]));
+        if long.addr != next || long.reloc || long.branch_target != Some(target)
+            || target <= long.end() || target > 0xffff { return None; }
+        op ^= 1;
+        used += 1;
     }
     let relation = match op {
         0x74 => "<>",
@@ -69,7 +78,7 @@ pub fn condition(code: &[MInsn], _ctx: &Facts) -> Option<(usize, String, i64)> {
         0x7f => "<=",
         _ => return None,
     };
-    Some((n + 1, format!("{lhs} {relation} {rhs}"), target))
+    Some((used, format!("{lhs} {relation} {rhs}"), target))
 }
 
 #[cfg(test)]

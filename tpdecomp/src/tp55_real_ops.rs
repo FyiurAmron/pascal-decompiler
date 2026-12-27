@@ -68,31 +68,35 @@ const ACC: [i64; 3] = [0, 3, 2]; // AX, BX, DX
 /// Return the fallthrough predicate and forward skip. The caller validates
 /// incoming edges, enclosing block bounds and the six-byte declaration.
 pub fn condition(code: &[MInsn], ctx: &Facts) -> Option<(usize, String, i64)> {
-    let head = code.get(..8)?;
-    if helper(&head[6], ctx.system?, &ctx.helpers)? != "real_compare" {
+    let (width, left) = if let Some(src) = triple(code, ACC, load) {
+        (3, src.name(6)?)
+    } else {
+        (8, crate::tp55_real_array::element(code, 0x8b)?)
+    };
+    let head = code.get(..width + 5)?;
+    if helper(&head[width + 3], ctx.system?, &ctx.helpers)? != "real_compare" {
         return None;
     }
     let mut next = head[0].addr;
     for (i, ins) in head.iter().enumerate() {
-        if !(0..=0xffff).contains(&next) || ins.addr != next || ins.reloc != (i == 6)
-            || ins.far_call.is_some() != (i == 6) || ins.branch_target.is_some() != (i == 7)
+        if !(0..=0xffff).contains(&next) || ins.addr != next || ins.reloc != (i == width + 3)
+            || ins.far_call.is_some() != (i == width + 3) || ins.branch_target.is_some() != (i == width + 4)
         {
             return None;
         }
         next = ins.end();
     }
-    let left = triple(head, ACC, load)?.name(6)?;
-    let (right, _) = crate::s1b_help::real_const(head, 3, (1, 6, 7))?;
-    let jump = &head[7];
+    let (right, _) = crate::s1b_help::real_const(head, width as i64, (1, 6, 7))?;
+    let jump = head.last()?;
     let &[0x72..=0x77, disp] = jump.raw.as_slice() else { return None };
     let mut relation = crate::s1b_help::real_skip_jcc(jump.id, &jump.raw)?;
     let mut target = next + i64::from(disp as i8);
     if jump.branch_target != Some(target) || target <= next || target > 0xffff {
         return None;
     }
-    let mut count = 8;
+    let mut count = head.len();
     // A long skip branches into the body on success, over the near jump.
-    if let Some(long) = code.get(8).filter(|i| disp == 3 && i.raw.first() == Some(&0xe9)) {
+    if let Some(long) = code.get(count).filter(|i| disp == 3 && i.raw.first() == Some(&0xe9)) {
         let &[_, lo, hi] = long.raw.as_slice() else { return None };
         if long.addr != next || long.reloc || long.far_call.is_some() {
             return None;

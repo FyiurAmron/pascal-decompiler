@@ -3,7 +3,7 @@
 use crate::s6::MInsn;
 use crate::tp55_context::Facts;
 
-fn element(code: &[MInsn], opcode: u8) -> Option<String> {
+pub(crate) fn element(code: &[MInsn], opcode: u8) -> Option<String> {
     let index = crate::tp55_real_store::index(&code.first()?.raw)?;
     let scale = [[0xd1, 0xe7], [0x8b, 0xf7], [0xd1, 0xe7], [0x03, 0xfe]];
     if !code.get(1..5)?.iter().map(|ins| ins.raw.as_slice()).eq(scale) {
@@ -23,6 +23,9 @@ fn element(code: &[MInsn], opcode: u8) -> Option<String> {
 
 pub fn statement(code: &[MInsn], ctx: &Facts) -> Option<(usize, String)> {
     let left = element(code, 0x8b)?;
+    if code[8..].first().is_some_and(|i| i.far_call.is_some()) {
+        return trunc_sum(code, ctx, &left);
+    }
     let op = match crate::tp55_real_ops::helper(code.get(11)?, ctx.system?, &ctx.helpers)? {
         "real_add" => "+",
         "real_sub" => "-",
@@ -56,6 +59,23 @@ pub fn statement(code: &[MInsn], ctx: &Facts) -> Option<(usize, String)> {
     let expr = format!("{left} {op} {right}");
     let rhs = if negate { format!("-({expr})") } else { expr };
     Some((count, format!("{left} := {rhs};")))
+}
+
+// Trunc produces DX:AX. Save the pair, sign-extend the indexed
+// Integer, add both halves and store the low word to the same cell.
+fn trunc_sum(code: &[MInsn], ctx: &Facts, real: &str) -> Option<(usize, String)> {
+    let span = code.get(..20)?;
+    if crate::tp55_real_ops::helper(&span[8], ctx.system?, &ctx.helpers)? != "real_trunc"
+        || span[9].raw != [0x8b, 0xc8] || span[10].raw != [0x8b, 0xda]
+        || span[14].raw != [0x99] || span[15].raw != [3, 0xc1] || span[16].raw != [0x13, 0xd3]
+        || span[17].raw != span[11].raw || span[18].raw != span[12].raw
+        || span[13].raw.get(1..) != span[19].raw.get(1..) || span[19].raw.first() != Some(&0x89)
+        || span.iter().enumerate().any(|(i, ins)| ins.reloc != (i == 8)
+            || ins.branch_target.is_some() || ins.far_call.is_some() != (i == 8))
+        || span.windows(2).any(|p| p[0].end() != p[1].addr)
+    { return None; }
+    let (_, cell) = crate::tp55_indexed::expression(&span[11..])?;
+    Some((20, format!("{cell} := {cell} + Trunc({real});")))
 }
 
 #[cfg(test)]
