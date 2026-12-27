@@ -4,6 +4,9 @@
 use crate::s1b::Engine;
 use crate::s1b_help::{ImulSource, index_operand, jcc_rel, rel_not};
 
+#[path = "byte_change_guard.rs"]
+mod byte_change_guard;
+
 struct Scan<'a> {
     engine: &'a Engine,
     at: usize,
@@ -490,6 +493,56 @@ mod tests {
         frame.insert(4, ("Limit".into(), "word".into()));
         frame.insert(5, ("Row".into(), "byte".into()));
         e
+    }
+
+    #[test]
+    fn enabled_byte_changes_share_the_body_and_update_the_compared_locals() {
+        let mut code = b"\x8b\x7e\x04\x36\x80\x7d\xfb\x00\x75\x03\xe9\x9d\x00\
+            \x8a\x86\x7f\xff\x3a\x06\x00\x02\x75\x0d\
+            \x8a\x86\x7e\xff\x3a\x06\x01\x02\x75\x03\xe9\x86\x00".to_vec();
+        code.extend([0x90; 120]);
+        code.extend(b"\xa0\x00\x02\x88\x86\x7f\xff\xa0\x01\x02\x88\x86\x7e\xff\xc3");
+        let sample = || {
+            let mut e = counter(&code);
+            e.ctx.outer_frames.get_mut(&0).unwrap().insert(5, ("Ready".into(), "boolean".into()));
+            e.ctx.frame_locals.insert(129, ("X".into(), "byte".into()));
+            e.ctx.frame_locals.insert(130, ("Y".into(), "byte".into()));
+            e.ctx.variables.insert(512, ("A".into(), "shortint".into()));
+            e.ctx.variables.insert(513, ("B".into(), "shortint".into()));
+            e
+        };
+        let mut e = sample();
+        assert_eq!(e.attempt_local_if(0), crate::s1b::RowVerdict::Commit(11));
+        assert_eq!(e.found.conds[&0], (170,
+            "  if Ready and ((ShortInt(X) <> A) or (ShortInt(Y) <> B)) then".into(), 36));
+        assert_eq!(e.found.flats[&156].1, ["  X := Byte(A);"]);
+        assert_eq!(e.found.flats[&163].1, ["  Y := Byte(B);"]);
+        assert_eq!(e.consumed.len(), 15);
+        for kind in ["byte", "shortint", "word"] {
+            let mut e = sample();
+            e.ctx.outer_frames.get_mut(&0).unwrap().insert(5, ("Ready".into(), kind.into()));
+            if kind == "word" {
+                assert_eq!(e.frame_relation_guard(0), None);
+                assert!(e.consumed.is_empty());
+                continue;
+            }
+            assert_eq!(e.attempt_local_if(0), crate::s1b::RowVerdict::Commit(11));
+            assert_eq!(e.found.conds[&0].1,
+                "  if (Ready <> 0) and ((ShortInt(X) <> A) or (ShortInt(Y) <> B)) then");
+        }
+        for case in 0..6 {
+            let mut e = sample();
+            match case {
+                0 => e.insns[3].branch_target = Some(36),
+                1 => e.insns[6].branch_target = Some(170),
+                2 => e.insns[134].raw[2] ^= 1,
+                3 => e.insns[131].raw[1] ^= 1,
+                4 => e.ctx.slots.clear(),
+                _ => e.jumpers.entry(13).or_default().push(156),
+            }
+            assert_eq!(e.frame_relation_guard(0), None, "case {case}");
+            assert!(e.consumed.is_empty());
+        }
     }
 
     #[test]
@@ -989,7 +1042,7 @@ impl Engine {
             }
         }
         if self.insns[start].raw == [0x8b, 0x7e, 4] {
-            if let Some(stop) = self.paired_range_updates(pos) {
+            if let Some(stop) = self.byte_change_guard(pos).or_else(|| self.paired_range_updates(pos)) {
                 return Some(stop);
             }
         }
