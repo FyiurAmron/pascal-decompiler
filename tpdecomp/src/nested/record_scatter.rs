@@ -39,6 +39,35 @@ fn displacement(raw: &[u8], op: u8, mode: u8) -> Option<i64> {
 }
 
 impl Engine {
+    // TPC folds the one-based row bound into both BP+DI displacements.
+    // Reuse the child's string record only when all four bytes lie in Rest.
+    pub(crate) fn record_tail_longint(&self, pos: i64) -> Option<(String, (String, String))> {
+        let rows = self.ctx.owner_rows.as_ref()?;
+        let code = self.insns.get(pos as usize..pos as usize + 6)?;
+        let (7, ImulSource::Register(0), stride) = imul_immediate(&code[3])? else { return None };
+        let low = displacement(&code[5].raw, 0xff, 0xb3)?;
+        if !self.ctx.g_plus || code[2].raw != [0x48] || (stride as u64).is_power_of_two()
+            || displacement(&code[4].raw, 0xff, 0xb3)? != low + 2
+        {
+            return None;
+        }
+        let word = |at: usize, op| {
+            let depth = self.frame_disp(pos + at as i64, op, 0)?;
+            let (id, kind) = self.ctx.frame_locals.get(&depth)?;
+            (kind == "word" && (depth <= 128) == (code[at].raw.len() == 3)).then_some(id)
+        };
+        let index = format!("{} + {} - 1", word(0, 0x8b)?, word(1, 0x03)?);
+        for (&(base, pitch, cap), (name, selector)) in &rows.arrays.4 {
+            let field = low + base + pitch - cap - 1;
+            if pitch != stride || field < 0 || field + 4 > pitch - cap - 1 { continue }
+            let (_, view, _) = rows.views.iter().find(|(id, _, _)| id == name)?;
+            if self.ctx.index_views.get(name).is_some_and(|v| v != view) { return None }
+            let expr = format!("LongInt((@{name}{selector}[{index}].Rest[{}])^)", field + 1);
+            return Some((expr, (name.clone(), view.clone())));
+        }
+        None
+    }
+
     fn local_record_byte(&self, pos: i64, mode: u8) -> Option<(&str, String)> {
         let code = self.insns.get(pos as usize..pos as usize + 4)?;
         let depth = self.frame_disp(pos, 0x8a, 0)?;
@@ -135,6 +164,52 @@ mod tests {
     use super::*;
     use crate::nested::unit_arrays::Layout;
     use crate::s1b::{RowVerdict, SpanCtx};
+
+    #[test]
+    fn literal_call_requires_a_complete_record_tail() {
+        let code = b"\xbf\x30\x00\x0e\x57\x8b\x86\x34\xff\x03\x86\x36\xff\x48\
+            \x6b\xf8\x0a\xff\xb3\x36\xff\xff\xb3\x34\xff\x9a\x00\x00\x01\x00";
+        let scan = || {
+            let mut layout = Layout::default();
+            layout.records.insert(0, [(200, 10, 5)].into());
+            let mut ctx = SpanCtx { g_plus: true, body_end: code.len() as i64, ..Default::default() };
+            layout.attach(0, &mut ctx);
+            ctx.owner_rows.as_mut().unwrap().prepare(&vec![
+                ("Pad1".into(), "array[0..199] of Byte".into(), 200),
+                ("L202".into(), "Word".into(), 2), ("L204".into(), "Word".into(), 2),
+            ]);
+            for d in [202, 204] {
+                ctx.frame_locals.insert(d, (format!("L{d}"), "word".into()));
+            }
+            ctx.record_text.insert(48, b"abc".to_vec());
+            ctx.cross_names.insert((1, 0), "U.P".into());
+            ctx.cross_bytes.insert(1 << 16, 8);
+            ctx.cross_slots.insert((1, 0), [(10, "string"), (6, "LongInt")].into_iter()
+                .map(|(offset, ty)| crate::model::ParamSlotMirror {
+                    offset, size: 4, typename: ty.into(), is_result: false, is_link: false,
+                    is_var: false, capacity: None,
+                }).collect());
+            Engine::new(crate::s6::disassemble_rs(code, 0, &[code.len() as i64 - 2].into()), ctx, false)
+        };
+        let mut e = scan();
+        assert_eq!(e.attempt_param_call(0), RowVerdict::Commit(10));
+        assert_eq!(e.found.flats[&0].1, ["  U.P('abc', LongInt((@Records200R10S5[L204 + L202 - 1].Rest[1])^));"]);
+        assert_eq!(e.found.order, [48]);
+        assert_eq!(e.ctx.index_views.len(), 1);
+        for case in 0..6 {
+            let mut e = scan();
+            match case {
+                0 => e.insns[7].raw[2] += 1,
+                1 => { for i in [7, 8] { e.insns[i].raw[2] += 1; } }
+                2 => e.ctx.owner_rows = None,
+                3 => e.ctx.cross_slots[&(1, 0)][0].capacity = Some(2),
+                4 => { e.label_addrs.insert(e.insns[4].addr); }
+                _ => e.insns[5].raw[0] = 0x40,
+            }
+            let _ = e.attempt_param_call(0);
+            assert!(e.found.order.is_empty() && e.ctx.index_views.is_empty() && e.consumed.is_empty());
+        }
+    }
 
     fn example() -> (Engine, LocalDeclarations) {
         // TPC 7.0 {$G+}: the DL load uses the interior table; the

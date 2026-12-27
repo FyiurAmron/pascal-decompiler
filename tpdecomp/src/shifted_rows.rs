@@ -1,7 +1,7 @@
-//! G+ power-of-two DS rows indexed by an unsigned byte parameter.
+//! G+ shifted DS rows and literal calls with a LongInt from a DS or frame row.
 
 use crate::s1b::{Engine, STATEMENT_CAP};
-use crate::s1b_help::{pas_string_literal, value_param, var_text};
+use crate::s1b_help::{value_param, var_text};
 use crate::s6::MInsn;
 
 fn same_index(a: &[MInsn], b: &[MInsn]) -> bool {
@@ -161,9 +161,7 @@ impl Engine {
     }
 
     // Column * 6 is formed as 2*c + 4*c before reloading the row.
-    pub(super) fn shifted_pair_call(&mut self, pos: i64) -> Option<i64> {
-        let c = self.insns.get(pos as usize..)?.get(..22)?;
-        let ("cs", literal, 3) = crate::s1a::string_ptr_arm(c, 0)? else { return None };
+    fn shifted_pair_arg(&self, c: &[MInsn]) -> Option<(String, Vec<(String, String)>)> {
         let &[0x8a, 0x85, a, b] = c[7].raw.as_slice() else { return None };
         let &[0xff, 0xb5, h0, h1] = c[19].raw.as_slice() else { return None };
         let &[0xff, 0xb5, l0, l1] = c[20].raw.as_slice() else { return None };
@@ -172,12 +170,34 @@ impl Engine {
             || c[11].raw != c[9].raw || c[12].raw != [1, 0xf0] || c[13].raw != [0x8b, 0xd0]
             || !same_index(&c[3..], &c[14..]) || c[18].raw != [3, 0xfa]
             || base + 2 != i64::from(u16::from_le_bytes([h0, h1]))
-            || !c[21].reloc || c[21].raw.first() != Some(&0x9a)
+        {
+            return None;
+        }
+        let (index, pitch) = self.shifted_index(&c[3..])?;
+        if pitch < 8 || !(base..base + pitch).contains(&i64::from(u16::from_le_bytes([a, b]))) {
+            return None;
+        }
+        let (column, name, view) = self.shifted_field(&index, pitch, a, b)?;
+        let (pairs, decl) = self.row_pair_view(base, pitch)?;
+        Some((format!("{pairs}[{index}].C[ShortInt({column})].D"), vec![(name, view), (pairs, decl)]))
+    }
+
+    pub(super) fn shifted_pair_call(&mut self, pos: i64) -> Option<i64> {
+        let code = self.insns.get(pos as usize..)?;
+        if code.first()?.raw.first() != Some(&0xbf) { return None }
+        let count = match code.get(3)?.raw.first()? {
+            0x8b => 10,
+            0x8a => 22,
+            _ => return None,
+        };
+        let c = code.get(..count)?;
+        let call = c.last()?;
+        if !call.reloc || call.raw.first() != Some(&0x9a)
             || c.windows(2).any(|p| p[0].end() != p[1].addr || self.label_addrs.contains(&p[1].addr))
         {
             return None;
         }
-        let key = c[21].far_call?;
+        let key = call.far_call?;
         let slots = self.ctx.cross_slots.get(&key)?;
         let [text, number] = slots.as_slice() else { return None };
         if text.typename != "string" || number.typename != "LongInt"
@@ -189,21 +209,18 @@ impl Engine {
             return None;
         }
         let callee = self.ctx.cross_names.get(&key)?;
-        let value = self.ctx.record_text.get(&literal)?;
-        if text.capacity.is_some_and(|cap| cap < value.len() as i64) { return None }
-        let arg = pas_string_literal(value);
-        let (index, pitch) = self.shifted_index(&c[3..])?;
-        if pitch < 8 || !(base..base + pitch).contains(&i64::from(u16::from_le_bytes([a, b]))) {
-            return None;
-        }
-        let (column, name, view) = self.shifted_field(&index, pitch, a, b)?;
-        let (pairs, decl) = self.row_pair_view(base, pitch)?;
-        let line = format!("  {callee}({arg}, {pairs}[{index}].C[ShortInt({column})].D);");
+        let (literal, arg, _) = self.cs_literal_arg(pos, text.capacity)?;
+        let (number, views) = if count == 10 {
+            let (expr, view) = self.record_tail_longint(pos + 3)?;
+            (expr, vec![view])
+        } else {
+            self.shifted_pair_arg(c)?
+        };
+        let line = format!("  {callee}({arg}, {number});");
         let stop = self.straight_group(pos, c.len())?;
         self.commit_line(pos, stop, line)?;
         self.note_literal(literal);
-        self.ctx.index_views.insert(name, view);
-        self.ctx.index_views.insert(pairs, decl);
+        self.ctx.index_views.extend(views);
         Some(stop)
     }
 }
