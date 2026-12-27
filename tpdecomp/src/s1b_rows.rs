@@ -87,6 +87,8 @@ pub(crate) mod forward_pair;
 mod linked_string_tail;
 #[path = "matrix_call.rs"]
 mod matrix_call;
+#[path = "outer_start_for.rs"]
+mod outer_start_for;
 #[path = "scaled_byte_store.rs"]
 mod scaled_byte_store;
 #[path = "shifted_rows.rs"]
@@ -21430,6 +21432,11 @@ impl Engine {
 
     /// Twin of `attempt_for_local`: frame-local for loop.
     pub fn attempt_for_local(&mut self, pos: i64) -> RowVerdict {
+        if self.ctx.allow_for && self.ctx.g_plus {
+            if let Some(body) = self.outer_start_for(pos) {
+                return RowVerdict::Commit(body);
+            }
+        }
         self.frame_for_with_bounds(pos, None)
     }
 
