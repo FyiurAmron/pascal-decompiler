@@ -422,7 +422,7 @@ fn run_args(args: &[OsString]) -> Result<(), String> {
                 }
                 write_source(&source, Some(&output))?;
                 std::fs::write(directory.join("segments.txt"), map).map_err(|error| error.to_string())?;
-                eprintln!("tpdecomp: TP 5.5 partial listing; units and relocations unresolved, no link verification");
+                eprintln!("tpdecomp: TP 5.5 project; inferred declarations, no link verification");
                 progress.source_report(&source, Some(&output));
                 return Ok(());
             }

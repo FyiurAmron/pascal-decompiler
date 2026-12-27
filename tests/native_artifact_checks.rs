@@ -942,7 +942,11 @@ fn project_55_reports_unverified_source_and_near_procedures() {
     assert!(source.contains("Crt.Delay(30);"));
     assert!(source.contains("U0449.P021E(200, 150, 2, 10, '   DYNAMIC ARTWORK PRESENTS');"));
     assert!(source.contains("until not P0DFC;"));
-    assert!(source.contains("U0485.P0A5A;"));
+    assert!(source.contains("Graph.CloseGraph;"));
+    assert!(source.contains("uses Crt, Graph, U0449;"));
+    assert!(!source.to_ascii_lowercase().contains("inline("));
+    assert!(source.contains("R0606.F0000[L0006] := 'Computer';"));
+    assert!(source.contains("while Abs(L0006) < 32 do begin"));
     assert!(source.contains("F0682: file of T0606;"));
     assert!(source.contains("Read(F0682, R0606);"));
     assert!(source.contains("if IOResult = 0 then\n      Write(F0682, R0606);"));
@@ -976,6 +980,20 @@ fn project_55_reports_unverified_source_and_near_procedures() {
     assert!(source.contains("Graph.SetViewPort(0, 0, Graph.GetMaxX, Graph.GetMaxY, True);"));
     let map = fs::read_to_string(dir.join("segments.txt")).unwrap();
     assert_eq!(map.matches("body instructions=").count(), 35);
+    let lifted: usize = map.lines().filter_map(|line| line.split_once(" lifted instructions="))
+        .map(|(_,n)| n.parse::<usize>().unwrap()).sum();
+    assert_eq!(lifted, 5914);
+    let mut matched = 0;
+    let mut implicit = 0;
+    for row in map.lines().filter(|s| s.starts_with("U0449.P")) {
+        let fields = row.split_whitespace().skip(1).map(|field| {
+            field.split_once('=').unwrap().1.parse::<usize>().unwrap()
+        }).collect::<Vec<_>>();
+        assert_eq!(fields[0] + fields[2], fields[1]);
+        matched += fields[0];
+        implicit += fields[2];
+    }
+    assert_eq!((matched, implicit), (251, 27));
     assert_eq!(map.matches("U0449.P").count(), 10);
     assert!(map.contains("System.ioresult"));
     assert!(map.contains("Hs.dat"));

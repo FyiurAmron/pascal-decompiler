@@ -90,6 +90,7 @@ pub mod sysentries;
 pub mod system_recovery;
 pub mod toolchain;
 mod tp55_arg_math;
+mod tp55_bind;
 mod tp55_bool_result;
 mod tp55_byte_array;
 mod tp55_byte_test;

@@ -29,15 +29,19 @@ build/target/release/tpdecomp --detect corpus/BOMBKI/BOMBKI.EXE
 build/target/release/tpdecomp corpus/BOMBKI/BOMBKI.EXE -m -v -o build/BOMBKI.PAS
 ```
 
-For TP 5.5 executables, `-p` writes a partial Pascal listing and
+For TP 5.5 executables, `-p` writes a Pascal project and
 `segments.txt` with segment boundaries, procedure offsets, inferred
 storage widths and string literals. Checked far procedures can produce
 additional `Uxxxx.PAS` unit listings. The main and unit counts are
 separate. Recovered statements include array accesses, nested function
-calls, typed file operations, loops and case arms. The listing can
-contain unresolved names and inline bytes. It is not link-verified. The independent
-[BUBBLE Pascal control](tests/fixtures/tp55/bubble/README.md) shows
-the application source used for compiler comparisons.
+calls, typed file operations, loops and case arms. Incomplete listings
+can contain unresolved names and inline bytes. The CLI skips linking.
+
+For `corpus/BUBBLE.EXE`, run `./de.sh BUBBLE.EXE` from `tests/`.
+The generated `build/BUBBLE.EXE/BUBBLE.PAS` and `U0449.PAS` compile
+together with stock TP 5.5 and Graph. The opt-in compiler tests compare
+the result with the [independent Pascal control](tests/fixtures/tp55/bubble/README.md)
+and check the main segment against the original input.
 
 For a complete TP 7.0 project, use `-p`. Choose a fresh output directory.
 `--no-ledger` skips linking so you can inspect the generated sources

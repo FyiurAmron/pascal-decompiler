@@ -111,22 +111,26 @@ impl Context {
 
     fn literal_call(&self, code: &[MInsn]) -> Option<(usize, String)> {
         let pool = &self.facts.pool;
-        if pool.is_empty() {
-            return None;
-        }
         let last = code.iter().take(64).position(|i| i.reloc || i.branch_target.is_some())?;
-        let (prefix, tail) = code.split_at(last.checked_sub(3)?);
-        let [load, cs, di, call, ..] = tail else { return None };
-        let &[0xbf, lo, hi] = load.raw.as_slice() else { return None };
-        if cs.raw != [0x0e] || di.raw != [0x57] || !call.reloc || call.raw.first() != Some(&0x9a) {
-            return None;
-        }
+        let call = &code[last];
         let target = call.far_call?;
-        let mut args = crate::tp55_arg_math::arguments(prefix)?;
-        if !self.facts.strings.contains(&target) || args.len() + 2 != *self.facts.far.get(&target)? {
+        if !self.facts.strings.contains(&target) || !call.reloc || call.raw.first() != Some(&0x9a) {
             return None;
         }
-        args.push(pool.get(&i64::from(u16::from_le_bytes([lo, hi])))?.clone());
+        let (prefix, tail) = code.split_at(last.checked_sub(3)?);
+        let [load, cs, di, ..] = tail else { return None };
+        let (mut args, value) = if cs.raw == [0x0e] && di.raw == [0x57] {
+            let &[0xbf, lo, hi] = load.raw.as_slice() else { return None };
+            (crate::tp55_arg_math::arguments(prefix)?,
+                pool.get(&i64::from(u16::from_le_bytes([lo, hi])))?.clone())
+        } else {
+            let start = prefix.iter().rposition(|i| i.mnemonic == "push").map_or(0, |i| i + 1);
+            let (n, value, _) = crate::tp55_str_store::indexed(&code[start..last])?;
+            if start + n != last { return None; }
+            (crate::tp55_arg_math::arguments(&code[..start])?, value)
+        };
+        if args.len() + 2 != *self.facts.far.get(&target)? { return None; }
+        args.push(value);
         let name = match self.facts.names.get(&target) {
             Some(&"OutTextXY") => "Graph.OutTextXY".to_string(),
             _ => format!("U{:04X}.P{:04X}", target.0, target.1),
@@ -135,6 +139,25 @@ impl Context {
     }
 
     fn computed_call(&self, code: &[MInsn]) -> Option<(usize, String)> {
+        if let Some((n, random)) = crate::tp55_random::expression(code, &self.facts) {
+            let [add, push, tail @ ..] = code.get(n..)? else { return None };
+            if add.reloc || push.reloc || push.raw != [0x50] { return None; }
+            let offset = match *add.raw.as_slice() {
+                [0x40] => 1,
+                [5, lo, hi] => i16::from_le_bytes([lo,hi]),
+                _ => return None,
+            };
+            let last = tail.iter().position(|i| i.reloc || i.branch_target.is_some())?;
+            let call = &tail[last];
+            let target = call.far_call?;
+            if !call.reloc || self.facts.strings.contains(&target) || offset < 1
+                || code[..n+3+last].windows(2).any(|p| p[0].end() != p[1].addr)
+            { return None; }
+            let mut args = vec![format!("{random} + {offset}")];
+            args.extend(crate::tp55_arg_math::arguments(&tail[..last])?);
+            if self.facts.far.get(&target) != Some(&args.len()) { return None; }
+            return Some((n + last + 3, format!("U{:04X}.P{:04X}({});", target.0, target.1, args.join(", "))));
+        }
         let last = code.iter().take(64).position(|i| i.reloc || i.branch_target.is_some())?;
         if last == 0 { return None; }
         let call = &code[last];
@@ -146,7 +169,23 @@ impl Context {
             _ => return None,
         };
         let args = crate::tp55_arg_math::arguments(&code[..last])?;
-        (args.len() == count).then(|| (last + 1, format!("{name}({});", args.join(", "))))
+        if args.len() != count { return None; }
+        let mut line = format!("{name}(");
+        let mut width = line.len();
+        for (i, arg) in args.iter().enumerate() {
+            if i != 0 {
+                if width + arg.len() > 96 {
+                    line.push_str(",\n  ");
+                    width = 2;
+                } else {
+                    line.push_str(", ");
+                    width += 2;
+                }
+            }
+            line.push_str(arg);
+            width += arg.len();
+        }
+        Some((last + 1, format!("{line});")))
     }
 
     fn condition(&self, code: &[MInsn]) -> Option<(usize, String, i64)> {
@@ -174,7 +213,10 @@ impl Context {
         if let Some((b, inverse, yes)) = self.condition(&code[first..]) {
             if code[first + b - 1].end() == skip && yes > skip {
                 let third = first + b;
-                let (c, left, no) = self.condition(&code[third..])?;
+                let Some((c, left, no)) = self.condition(&code[third..]) else {
+                    let end = code.binary_search_by_key(&yes, MInsn::end).ok()? + 1;
+                    return Some((third, format!("not ({condition}) or ({inverse})"), end));
+                };
                 let (d, right, exit) = self.condition(&code[third + c..])?;
                 let body = third + c + d;
                 if no == exit && code[body - 1].end() == yes {
@@ -254,6 +296,7 @@ impl Context {
             crate::tp55_ptr_store::statement,
             crate::tp55_real_array::statement,
             crate::tp55_char_edit::statement,
+            crate::tp55_char_edit::char_argument,
             crate::tp55_byte_array::statement,
             crate::tp55_text_io::statement,
             crate::tp55_str_concat::statement,
@@ -309,21 +352,37 @@ impl Context {
 // A stack argument setup can leave AX live. In particular MOV CX,imm
 // precedes both shifts of the returned value and signed multiplication.
 fn discarded_ax(code: &[MInsn]) -> bool {
-    for (index, i) in code.iter().take(16).enumerate() {
+    // Track the two halves separately: overwriting AL leaves AH live.
+    // Follow both paths until each overwrites the result or exits.
+    let mut pending = vec![(0, 3u8)];
+    let mut seen = BTreeSet::new();
+    while let Some((index, mut live)) = pending.pop() {
+        if index == code.len() || live == 0 || !seen.insert((index, live)) { continue; }
+        if seen.len() > 128 { return false; }
+        let i = &code[index];
         match i.raw.as_slice() {
-            [0xb8 | 0xa1, ..] | [0x31 | 0x33, 0xc0] | [0x8b, 0x06 | 0x46 | 0x86, ..] => return true,
-            [0xe8 | 0x9a, ..] => return true,
-            [0xb9..=0xbf, ..] | [0x51..=0x57 | 0x0e | 0x16 | 0x1e]
-            | [0xc6 | 0xc7 | 0xff, 0x06 | 0x46 | 0x86 | 0x36 | 0x76 | 0xb6, ..] => continue,
-            [0xeb | 0xe9, ..] => {
+            [0xb8 | 0xa1 | 0xe8 | 0x9a, ..] | [0x31 | 0x33, 0xc0]
+            | [0x8b, 0x06 | 0x46 | 0x85 | 0x86, ..] => continue,
+            [0xa0 | 0xb0, ..] | [0x8a, 0x46 | 0x86 | 6, ..] => live &= 2,
+            [0x30, 0xe4] => live &= 1,
+            [0x3c | 0xa2, ..] | [8, 0xc0] if live & 1 == 0 => {}
+            [0x80 | 0x81 | 0x83, 0x3e | 0x7e | 0xbe, ..] | [0xff, 0xb5, ..]
+            | [0x8d | 0x8b, 0x7e | 0xbe | 0x3e, ..] | [0xd1, 0xe7]
+            | [0xb9..=0xbf, ..] | [0x51..=0x57 | 0x0e | 0x16 | 0x1e]
+            | [0xc6 | 0xc7 | 0xff, 0x06 | 0x46 | 0x86 | 0x36 | 0x76 | 0xb6 | 0x4e | 0x8e, ..] => {}
+            [op @ (0x70..=0x7f | 0xeb | 0xe9), ..] => {
                 let Some(target) = i.branch_target else { return false };
-                return code[index + 1..].iter().find(|j| j.addr == target)
-                    .is_some_and(|j| matches!(j.raw.as_slice(), [0xb8 | 0xa1, ..] | [0x31, 0xc0]));
+                if target != code.last().unwrap().end() {
+                    let Ok(j) = code.binary_search_by_key(&target, |j| j.addr) else { return false };
+                    pending.push((j, live));
+                }
+                if *op >= 0xe9 { continue; }
             }
             _ => return false,
         }
+        pending.push((index + 1, live));
     }
-    code.len() <= 16
+    true
 }
 
 /// Only the exact result slot at the left of an assignment denotes the
@@ -359,6 +418,46 @@ fn string_copy(ctx: &Context, p: &Procedure) -> bool {
         })
 }
 
+fn render_case(ctx: &Context, code: &[MInsn], result: Option<&str>, name: &str, depth: usize)
+    -> Option<(usize, Vec<String>)>
+{
+    let (selector, arms, end) = crate::tp55_case_arms::case_arms(code).or_else(|| {
+        let call = code.first()?;
+        if call.reloc && call.far_call.is_some_and(|t| ctx.facts.names.get(&t) == Some(&"ReadKey")) {
+            let (arms, end) = crate::tp55_case_arms::byte_arms(code)?;
+            return Some(("Ord(Crt.ReadKey)".into(), arms, end));
+        }
+        let (n, selector) = crate::tp55_random::expression(code, &ctx.facts)
+            .or_else(|| crate::tp55_grid::expression(code))
+            .or_else(|| crate::tp55_math::expression(code))?;
+        let (arms, end) = crate::tp55_case_arms::arms(code, n)?;
+        Some((selector, arms, end))
+    })?;
+    let mut lines = vec![format!("case {selector} of")];
+    for (label, first, last) in arms {
+        let statements = complete_arm(ctx, &code[first..last], result, name, depth + 1)?;
+        if label.is_empty() {
+            lines.push("else".into());
+        } else {
+            lines.push(format!("  {label}: begin"));
+        }
+        lines.extend(statements.iter().map(|s| format!("    {s}")));
+        if !label.is_empty() { lines.push("  end;".into()); }
+    }
+    lines.push("end;".into());
+    Some((end, lines))
+}
+
+fn branches(ctx: &Context, code: &[MInsn]) -> Option<(usize, String, usize, usize, usize)> {
+    let (first, expr, other) = ctx.guard(code)?;
+    let jump = code.get(other.checked_sub(1)?)?;
+    if first >= other - 1 || jump.reloc || !matches!(jump.raw.first(), Some(0xeb | 0xe9)) {
+        return None;
+    }
+    let end = code.binary_search_by_key(&jump.branch_target?, MInsn::end).ok()? + 1;
+    (end > other).then_some((first, expr, other - 1, other, end))
+}
+
 fn complete_arm(ctx: &Context, mut code: &[MInsn], result: Option<&str>, name: &str, depth: usize)
     -> Option<Vec<String>>
 {
@@ -378,16 +477,40 @@ fn complete_arm(ctx: &Context, mut code: &[MInsn], result: Option<&str>, name: &
             out.extend(inner.iter().map(|s| format!("  {s}")));
             out.push("end;".into());
             code = &code[end..];
+        } else if let Some((end, lines)) = render_case(ctx, code, result, name, depth) {
+            out.extend(lines);
+            code = &code[end..];
+        } else if let Some((stop, expr, end)) = crate::tp55_repeat::repeat_loop(code) {
+            out.push("repeat".into());
+            let inner = complete_arm(ctx, &code[..stop], result, name, depth + 1)?;
+            out.extend(inner.iter().map(|s| format!("  {s}")));
+            out.push(format!("until {expr};"));
+            code = &code[end..];
+        } else if let Some((first, expr, last, other, end)) = branches(ctx, code) {
+            let yes = complete_arm(ctx, &code[first..last], result, name, depth + 1)?;
+            let no = complete_arm(ctx, &code[other..end], result, name, depth + 1)?;
+            out.push(format!("if {expr} then begin"));
+            out.extend(yes.iter().map(|s| format!("  {s}")));
+            out.push("end else begin".into());
+            out.extend(no.iter().map(|s| format!("  {s}")));
+            out.push("end;".into());
+            code = &code[end..];
+        } else if let Some((first, header, stop, end)) = ctx.guarded_block(code) {
+            out.push(header);
+            let inner = complete_arm(ctx, &code[first..stop], result, name, depth + 1)?;
+            out.extend(inner.iter().map(|s| format!("  {s}")));
+            out.push("end;".into());
+            code = &code[end..];
         } else {
             let (n, statement) = ctx.statement(code)?;
-            out.push(result_statement(statement, result, name));
+            out.extend(result_statement(statement, result, name).lines().map(str::to_owned));
             code = code.get(n..)?;
         }
     }
     Some(out)
 }
 
-fn emit_body(ctx: &Context, p: &Procedure, lines: &mut Vec<String>) -> usize {
+fn emit_body(ctx: &mut Context, p: &Procedure, lines: &mut Vec<String>) -> usize {
     let result = result_type(&p.code);
     let name = format!("P{:04X}", p.start);
     let string = ctx.unit.is_some_and(|seg| ctx.facts.strings.contains(&(seg, p.start)));
@@ -409,10 +532,22 @@ fn emit_body(ctx: &Context, p: &Procedure, lines: &mut Vec<String>) -> usize {
     let copy = string && result.is_none() && string_copy(ctx, p);
     let skip = if copy { 9 } else { 0 };
     let hidden = if copy { 256 } else { 0 };
+    let drain = crate::tp55_keyboard::statement(&p.code, &ctx.facts)
+        .is_some_and(|(n, _)| n == 14 && p.locals >= 256 && p.code[3].raw[2..] == (-p.locals as i16).to_le_bytes());
+    let edits = p.code.iter().enumerate().find_map(|(i, _)| crate::tp55_char_edit::edited(&p.code[i..], &ctx.facts));
+    // A single Char, aligned value string and trailing word followed by
+    // the two 256-byte temporaries of the verified append.
+    let edit_frame = edits.filter(|&(s,k)| k == 1 && s == (k + 1) / 2 * 2 + 256
+        && p.locals == i64::from(s) + 2 + 2 * 256 && result.is_none());
     let vars = match ctx.table.as_ref().filter(|t| t.owner == p.start
         && (p.locals == hidden + 130 || (copy && p.locals == hidden + 386
             && p.code.iter().enumerate().any(|(i, _)| crate::tp55_str_concat::statement(&p.code[i..], &ctx.facts).is_some())))) {
         Some(t) => t.locals.clone(),
+        None if drain => crate::tp55_frame_vars::declarations(&p.code[14..], p.locals - 256, result),
+        None if edit_frame.is_some() => {
+            let (s,k) = edit_frame.unwrap();
+            vec![format!("L{k:04X}: Char;"), format!("L{s:04X}: String;"), format!("L{:04X}: Integer;", s+2)]
+        }
         None => {
             let mut vars = crate::tp55_frame_vars::declarations(&p.code[skip..], p.locals,
                 if copy { Some("String") } else { result });
@@ -424,6 +559,9 @@ fn emit_body(ctx: &Context, p: &Procedure, lines: &mut Vec<String>) -> usize {
             vars
         }
     };
+    ctx.facts.real_locals = vars.iter().filter_map(|s| {
+        i64::from_str_radix(s.strip_prefix('L')?.strip_suffix(": Real;")?, 16).ok()
+    }).collect();
     if !vars.is_empty() {
         lines.push("var".into());
         lines.extend(vars.into_iter().map(|s| format!("  {s}")));
@@ -453,7 +591,9 @@ fn emit_body(ctx: &Context, p: &Procedure, lines: &mut Vec<String>) -> usize {
         let counted = crate::tp55_for_loop::for_loop(code).map(|(slot, low, high, first, last, end)| {
             (slot, low.to_string(), high.to_string(), first, last, end, low > high)
         }).or_else(|| crate::tp55_dyn_for::for_loop(code)
-            .map(|(slot, low, high, first, last, end)| (slot, low, high, first, last, end, false)));
+            .map(|(slot, low, high, first, last, end)| (slot, low, high, first, last, end, false)))
+            .or_else(|| crate::tp55_dyn_for::descending(code)
+                .map(|(slot, low, high, first, last, end)| (slot, low, high, first, last, end, true)));
         if let Some((slot, low, high, first, last, end, down)) = counted {
             let inside = code[0].addr + 1..code[end - 1].end();
             let external = body[..pos].iter().chain(&body[pos + end..])
@@ -497,50 +637,16 @@ fn emit_body(ctx: &Context, p: &Procedure, lines: &mut Vec<String>) -> usize {
             }
         }
         let arm = |rest: &[MInsn]| complete_arm(ctx, rest, result, &name, 0);
-        let switch = crate::tp55_case_arms::case_arms(code).or_else(|| {
-            if code[0].reloc && ctx.facts.names.get(&code[0].far_call.unwrap_or((-1, -1))) == Some(&"ReadKey") {
-                let (arms, end) = crate::tp55_case_arms::byte_arms(code)?;
-                return Some(("Ord(Crt.ReadKey)".into(), arms, end));
-            }
-            let (n, selector) = crate::tp55_random::expression(code, &ctx.facts)?;
-            let (arms, end) = crate::tp55_case_arms::arms(code, n)?;
-            Some((selector, arms, end))
-        });
-        if let Some((selector, arms, end)) = switch.filter(|x| closed(x.2)) {
-            let rendered = arms.iter().map(|(label, first, last)| {
-                Some((label, arm(&code[*first..*last])?))
-            }).collect::<Option<Vec<_>>>();
-            if let Some(rendered) = rendered {
-                lines.extend(crate::main_text::render_data_inline(&pending, &indent));
-                pending.clear();
-                lines.push(format!("{indent}case {selector} of"));
-                for (label, statements) in rendered {
-                    if label.is_empty() {
-                        lines.push(format!("{indent}else"));
-                    } else {
-                        lines.push(format!("{indent}  {label}: begin"));
-                    }
-                    lines.extend(statements.iter().map(|s| format!("{indent}    {s}")));
-                    if !label.is_empty() {
-                        lines.push(format!("{indent}  end;"));
-                    }
-                }
-                lines.push(format!("{indent}end;"));
-                pos += end;
-                lifted += end;
-                continue;
-            }
+        if let Some((end, rendered)) = render_case(ctx, code, result, &name, 0).filter(|x| closed(x.0)) {
+            lines.extend(crate::main_text::render_data_inline(&pending, &indent));
+            pending.clear();
+            lines.extend(rendered.iter().map(|s| format!("{indent}{s}")));
+            pos += end;
+            lifted += end;
+            continue;
         }
         let branches = crate::tp55_if_else::branches(code).or_else(||
-            crate::tp55_if_else::from_condition(code, ctx.condition(code)?)).or_else(|| {
-                let (first, expr, other) = ctx.guard(code)?;
-                let jump = code.get(other.checked_sub(1)?)?;
-                if first >= other - 1 || jump.reloc || !matches!(jump.raw.first(), Some(0xeb | 0xe9)) {
-                    return None;
-                }
-                let end = code.binary_search_by_key(&jump.branch_target?, MInsn::end).ok()? + 1;
-                (end > other).then_some((first, expr, other - 1, other, end))
-            });
+            crate::tp55_if_else::from_condition(code, ctx.condition(code)?)).or_else(|| branches(ctx, code));
         if let Some((first, expr, last, other, end)) = branches {
             if closed(end) {
                 if let (Some(yes), Some(no)) = (arm(&code[first..last]), arm(&code[other..end])) {
@@ -583,6 +689,16 @@ fn emit_body(ctx: &Context, p: &Procedure, lines: &mut Vec<String>) -> usize {
                 }
             }
         }
+        if let Some((n, text)) = crate::tp55_keyboard::statement(code, &ctx.facts)
+            .filter(|(n, _)| *n == 14 && closed(*n))
+        {
+            lines.extend(crate::main_text::render_data_inline(&pending, &indent));
+            pending.clear();
+            lines.push(format!("{indent}{text}"));
+            lifted += n;
+            pos += n;
+            continue;
+        }
         if loops.len() < 32 {
             if let Some((first, header, stop, end)) = ctx.guarded_block(code).filter(|x| closed(x.3)) {
                 lines.extend(crate::main_text::render_data_inline(&pending, &indent));
@@ -619,6 +735,23 @@ fn emit_body(ctx: &Context, p: &Procedure, lines: &mut Vec<String>) -> usize {
     while let Some((_, _, _, close)) = loops.pop() {
         lines.push(format!("{}{close}", "  ".repeat(loops.len() + 1)));
     }
+    if let Some((s, key)) = edits {
+        let var = format!("L{s:04X}");
+        for line in &mut lines[first_line..] {
+            if line.contains('\'') { continue; }
+            *line = line.replace(&format!("Ord({var})"), &format!("Length({var})"))
+                .replace(&format!("{var} := 0;"), &format!("{var} := '';"))
+                .replace(&format!("({var} < "), &format!("(Length({var}) < "));
+            if edit_frame.is_some() {
+                for op in ["=", "<>"] {
+                    let test = format!("L{key:04X} {op} ");
+                    if line.split_once(&test).is_some_and(|(_,r)| r.starts_with(|c: char| c.is_ascii_digit())) {
+                        *line = line.replace(&test, &format!("{test}#"));
+                    }
+                }
+            }
+        }
+    }
     if copy {
         for line in &mut lines[first_line..] {
             // Generated identifiers outside quoted Pascal strings only.
@@ -636,6 +769,15 @@ fn emit_body(ctx: &Context, p: &Procedure, lines: &mut Vec<String>) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn both_halves_of_ax_must_be_dead_on_each_path() {
+        let decode = |raw: &[u8]| crate::s6::disassemble_rs(raw, 0, &Default::default());
+        assert!(!discarded_ax(&decode(b"\x8a\x46\xfe\x50")));
+        assert!(discarded_ax(&decode(b"\x8a\x46\xfe\x30\xe4\x50")));
+        assert!(!discarded_ax(&decode(b"\x75\x02\x31\xc0\x50")));
+        assert!(discarded_ax(&decode(b"\x75\x02\x31\xc0\xb8\x01\x00\x50")));
+    }
 
     #[test]
     fn cx_setup_preserves_a_return_value() {
@@ -695,7 +837,7 @@ fn unit_sources(exe: &Mz, main: &MainCode, procs: &[Procedure], ctx: &mut Contex
             ctx.facts.far.insert(target, words);
             if *name == "OutTextXY" { ctx.facts.strings.insert(target); }
         }
-        let mut lines = vec!["{ Partial TP 5.5 unit listing. Unresolved declarations and relocations. }".into(),
+        let mut lines = vec!["{ TP 5.5 unit. Names and storage inferred from machine code. }".into(),
             format!("unit U{seg:04X};"), "interface".into()];
         let mut bodies = vec!["implementation".into()];
         if routines.iter().flat_map(|p| &p.code).any(|i| i.far_call.is_some_and(|(s, _)| ctx.graph.contains(&s))) {
@@ -733,6 +875,14 @@ pub(crate) fn emit(exe: &Mz, main: &MainCode, procs: &[Procedure], lines: &mut V
     -> BTreeMap<String, String>
 {
     let mut ctx = Context::new(exe, main, procs);
+    let mut unmatched = Vec::new();
+    for i in &main.instructions {
+        if let Some((s,o)) = i.far_call {
+            if ctx.facts.names.get(&(s,o)) == Some(&"CloseGraph") {
+                map.push_str(&format!("U{s:04X}.P{o:04X} Graph.CloseGraph\n"));
+            }
+        }
+    }
     let checked = crate::tp55_frame::stack_check(main).is_some();
     if checked {
         lines.extend(crate::tp55_records::declarations(main, procs, &ctx.facts));
@@ -755,12 +905,18 @@ pub(crate) fn emit(exe: &Mz, main: &MainCode, procs: &[Procedure], lines: &mut V
                     }
                 }
             }
-            lines.push(format!("{{ CS:{cursor:04X} pre-procedure bytes }}"));
-            lines.extend(crate::main_text::render_data_inline(&main.pre_entry[cursor..start], "  "));
+            let set = start-cursor == 32 && p.code.windows(7).enumerate().any(|(i,w)| {
+                w[2].raw == [0xbf,cursor as u8,(cursor >> 8) as u8]
+                    && crate::tp55_char_set::condition(&p.code[i..],&ctx.facts).is_some()
+            });
+            let mut gap = vec![format!("{{ CS:{cursor:04X} pre-procedure bytes }}")];
+            gap.extend(crate::main_text::render_data_inline(&main.pre_entry[cursor..start], "  "));
+            if pool.is_empty() && !set { lines.extend(gap); }
+            else { unmatched.push((lines.len(), gap)); }
         }
         if checked && p.pop <= 128 {
             ctx.facts.pool = pool;
-            let lifted = emit_body(&ctx, p, lines);
+            let lifted = emit_body(&mut ctx, p, lines);
             map.push_str(&format!("P{start:04X} lifted instructions={lifted}\n"));
         } else {
             lines.extend(crate::main_text::render_data_inline(&main.pre_entry[start..end], "  "));
@@ -769,8 +925,21 @@ pub(crate) fn emit(exe: &Mz, main: &MainCode, procs: &[Procedure], lines: &mut V
     }
     lines.extend(crate::main_text::render_data_inline(&main.pre_entry[cursor..], "  "));
     let code: Vec<_> = procs.iter().flat_map(|p| p.code.iter().cloned()).collect();
-    for (offset, ty) in crate::tp55_global_refs::globals(&code) {
+    let globals = crate::tp55_global_refs::globals(&code);
+    for (offset, ty) in &globals {
         map.push_str(&format!("DS:{offset:04X} {ty}\n"));
     }
-    unit_sources(exe, main, procs, &mut ctx, map)
+    let mut files = unit_sources(exe, main, procs, &mut ctx, map);
+    let units = files.keys().filter_map(|s| s.strip_suffix(".PAS").map(str::to_owned)).collect::<Vec<_>>();
+    if let Some((bound,main_end)) = crate::tp55_bind::program(lines,&units,&globals) {
+        *lines = bound;
+        if files.len() == 1 && ctx.table.is_some() {
+            if let Some(unit) = files.values_mut().next() {
+                crate::tp55_bind::unit_gap(unit,main_end);
+            }
+        }
+    } else {
+        for (index,gap) in unmatched.into_iter().rev() { lines.splice(index..index,gap); }
+    }
+    files
 }

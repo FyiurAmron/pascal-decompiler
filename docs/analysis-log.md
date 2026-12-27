@@ -13615,6 +13615,50 @@ at (8, 0) and (25, 0) throughout and are omitted.
   untyped Pointer, and Pad locals drop from 177 to 110. OTCHLAN.EXE,
   DIGIWARR.EXE, BOMBKI.EXE and the 143 programs of `corpus/synthetic` link
   as before. A source with `{$R+}` keeps its types.
+- 2026-12-27 BUBBLE.EXE: `tests/de.sh BUBBLE.EXE` produced 1,768
+  Pascal and zero assembly lines in the main program. The generated
+  program and U0449.PAS contain no inline blocks. A Rust interval
+  check accounted for 5,914 lifted instructions and 11 implicit result
+  loads in 35 near routines. The ten far routines have 251 lifted
+  instructions and 27 implicit parameter-copy instructions.
+
+  Nested case arms, dynamic descending loops, indexed short strings
+  and separate tracking of AL and AH resolved the remaining calls and
+  branches. The declaration pass uses loop bounds, record fields,
+  addressing strides and frame extents to bind storage aliases.
+  The compiler now regenerates the string and set pools.
+
+  Static TPC 5.5 compiled the generated project directly. The stock
+  link matched the independent Pascal control byte for byte. With
+  the recovered libraries and `-DORIGINALDS` the raw link had SHA-256
+  `616d3113d4d6b0d8e096aaec9157fd018fb6602f9b8c73e4acd4191355e5a153`.
+  Restoring two Graph data bytes from the TPU and canonicalizing the
+  473 relocation entries produced all 41,296 bytes of the original
+  `corpus/BUBBLE.EXE` (SHA-256
+  `63ff91d89a3e9bfccbfb911bd7b308dd4872ffbfb1ab84ebd581bddced8801ed`).
+  This comparison was separate from the CLI. No gameplay test was run.
+- 2026-12-27 BUBBLE.EXE: the standalone TP 5.5 unit listing U0449.PAS
+  compiled with static TPC 5.5 and stock Graph. Its ten far routines
+  have 251 matched instructions and 27 implicit parameter-copy
+  instructions. Three value strings each account for nine implicit
+  instructions. TPC also generates storage for saved loop bounds and
+  the concatenation temporary. Including the two saved bound words
+  explicitly in P021E moved the frame by four bytes.
+
+  Indexed Real comparisons, Trunc and keyboard selectors completed
+  P024C and P0DFC. A Rust probe matched the 88 remaining inline blocks
+  in the 35 near routines to 838 instructions (2,112 bytes). Statement
+  patterns matched 5,076 instructions and 11 result loads were implicit.
+  `tests/de.sh BUBBLE.EXE` counted 1,519 Pascal and 469 assembly lines
+  (76.4% Pascal). The hybrid compiler check uses 15 generated near
+  routines and all ten generated
+  sprite routines with external names, Boolean representation and a
+  reserved word bound to the fixture. The remaining main code and
+  global layout come from the control. The stock link matched SHA-256
+  `5cfb00d554ab741c0b80377a69aef1085151a69c0e288c3db638b824bb15f7a0`.
+  A separate build using recovered libraries and four reserved bytes
+  before the first sprite global matched the original corpus after
+  Graph constant restoration and relocation normalization. Static only.
 - 2026-12-27 BUBBLE.EXE: `tests/de.sh BUBBLE.EXE` reported 1,355
   Pascal and 747 assembly lines (64.5% Pascal) in the main listing.
   Graph.PutImage pointer arrays and Graph.OutTextXY arguments raised

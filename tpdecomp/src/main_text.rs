@@ -73,8 +73,16 @@ pub fn project_files_55(raw: &[u8], path: &Path, comments: bool)
     let mut lines = vec!["{ Partial TP 5.5 listing. Unresolved declarations and relocations. }".into(),
         format!("program {name};")];
     let units = crate::tp55_listing::emit(&exe, &main, &procs, &mut lines, &mut map);
+    if lines.iter().any(|s| s.starts_with("uses ")) {
+        lines[0] = "{ TP 5.5 program. Names, types and bounds inferred from machine code. }".into();
+    }
     lines.push("begin".into());
-    lines.extend(entry);
+    let close = map.lines().find_map(|s| s.strip_suffix(" Graph.CloseGraph"));
+    for line in entry {
+        if close.is_some() && line.trim().strip_suffix(';') == close {
+            lines.push("  Graph.CloseGraph;".into());
+        } else { lines.push(line); }
+    }
     lines.push("end.".into());
     Ok((lines.join("\n") + "\n", map, units))
 }
