@@ -383,6 +383,8 @@ pub struct SpanCtx {
     pub captured_local_views: bool,
     /// Packed views keyed by the actual owner reached through static links.
     pub unit_arrays: IndexMap<i64, crate::ancestor_arrays::Arrays>,
+    /// Local row layouts inferred from the current procedure's children.
+    pub owner_rows: Option<Box<crate::nested::unit_arrays::OwnerRows>>,
     pub funct: Option<String>,
     pub frame_ws: Vec<i64>,
     pub chain_temps: Vec<(i64, i64)>,

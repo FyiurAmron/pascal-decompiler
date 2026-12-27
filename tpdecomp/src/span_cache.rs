@@ -68,6 +68,7 @@ pub(crate) struct Inputs {
     captured_local_views: bool,
     outer_buffers: IndexMap<i64, IndexMap<i64, (String, i64)>>,
     unit_arrays: IndexMap<i64, crate::ancestor_arrays::Arrays>,
+    owner_rows: Option<Box<crate::nested::unit_arrays::OwnerRows>>,
     cells: Vec<(i64, String)>,
     near: Vec<(i64, Vec<ParamSlotMirror>)>,
     far: Vec<((i64, i64), Vec<ParamSlotMirror>)>,
@@ -173,6 +174,7 @@ impl Inputs {
             captured_local_views: ctx.captured_local_views,
             outer_buffers: ctx.outer_buffers.clone(),
             unit_arrays: ctx.unit_arrays.clone(),
+            owner_rows: ctx.owner_rows.clone(),
             cells: ctx.variables.iter().filter(|(at, _)| refs.contains(*at))
                 .map(|(&at, (_, kind))| (at, kind.clone())).collect(),
             near, far,

@@ -54,9 +54,8 @@ pub(super) fn declare(arrays: &mut Arrays, locals: &mut LocalDeclarations, depth
         let Some((anchor, size)) = buffers.get(&depth) else { continue };
         if !(6..=765).contains(size) || size % 3 != 0 || *size > depth { continue }
         let name = format!("Rows{depth}");
-        if locals.iter().any(|(id, _, _)| id.eq_ignore_ascii_case(&name)) { continue }
         let ty = format!("array[1..{},0..2] of Byte", size / 3);
-        locals.push((name.clone(), absolute_view(&ty, anchor), 0));
+        if !super::record_scatter::share_view(locals, &name, absolute_view(&ty, anchor)) { continue }
         arrays.1.insert(depth, name);
     }
 }

@@ -433,6 +433,9 @@ pub(crate) fn convert_span(
             }
         }
         context.frame_buffers = crate::ancestor_arrays::byte_buffers(&declarations);
+        if let Some(rows) = context.owner_rows.as_mut() {
+            rows.prepare(&declarations);
+        }
         // A complete fill proves the pad is an addressable byte buffer.
         // Keep the existing declaration so later pads retain their names.
         for code in insns.windows(8) {

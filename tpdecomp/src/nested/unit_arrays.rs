@@ -27,6 +27,9 @@ mod string_rows;
 mod string_result;
 #[path = "record_append.rs"]
 mod record_append;
+#[path = "record_scatter.rs"]
+mod record_scatter;
+pub(crate) use record_scatter::OwnerRows;
 #[path = "record_string.rs"]
 mod record_string;
 pub(crate) use lookup_store::rebase_lookups;
@@ -149,11 +152,19 @@ impl Layout {
     }
 
     pub(crate) fn attach(&self, mut child: i64, ctx: &mut SpanCtx) {
+        if let Some(records) = self.records.get(&child).filter(|set| !set.is_empty()) {
+            ctx.owner_rows = Some(Box::new(OwnerRows {
+                records: records.clone(),
+                triples: self.triples.get(&child).cloned().unwrap_or_default(),
+                ..Default::default()
+            }));
+        }
         for _ in 0..ctx.nested_owners.len() {
             let Some(&owner) = ctx.nested_owners.get(&child) else { break };
             // A declined or assembly-only owner has no verified declarations.
             let Some((arrays, aliases)) = self.views.get(&owner) else { break };
-            if !aliases.is_empty() {
+            // The owner can already have committed all the views itself.
+            if !aliases.is_empty() || !arrays.1.is_empty() || !arrays.4.is_empty() {
                 ctx.unit_arrays.insert(owner, arrays.clone());
             }
             child = owner;

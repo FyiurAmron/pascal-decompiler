@@ -76,12 +76,9 @@ pub(super) fn declare(arrays: &mut Arrays, locals: &mut LocalDeclarations, keys:
             };
             (name, format!("array[1..{rows}] of packed record S: string[{capacity}]; {fields} end"), "")
         };
-        if locals.iter().any(|(id, _, _)| id.eq_ignore_ascii_case(&name)) {
-            continue;
-        }
         let view = absolute_view(&ty, anchor);
         if view.len() + name.len() + 5 > STATEMENT_CAP { continue }
-        locals.push((name.clone(), view, 0));
+        if !super::record_scatter::share_view(locals, &name, view) { continue }
         arrays.4.insert((depth, stride, capacity), (name, selector));
     }
 }
