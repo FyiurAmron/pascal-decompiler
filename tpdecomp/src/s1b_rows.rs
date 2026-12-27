@@ -3583,8 +3583,9 @@ impl Engine {
         Some(tail)
     }
 
-    // A Boolean selects between two calls of the same far procedure
-    // within this segment. Leave argument recovery to the call rows.
+    // A Boolean selects a far procedure or an alternative starting
+    // with the same procedure or a polling loop. Leave argument
+    // recovery to the call rows.
     fn boolean_call_arms(&self, pos: i64) -> Option<()> {
         let head = self.insns.get(pos as usize)?;
         let jump = self.insns.get(pos as usize + 1)?;
@@ -3599,7 +3600,7 @@ impl Engine {
         let split = *self.by_addr.get(&other)?;
         let skip = self.insns.get(split.checked_sub(1)? as usize)?;
         if !matches!(skip.raw.as_slice(), [0xeb, 1..=127])
-            || self.jumpers.get(&other)?.len() != 1 || self.jumpers.contains_key(&skip.addr)
+            || self.jumpers.contains_key(&skip.addr)
         {
             return None;
         }
@@ -3615,7 +3616,17 @@ impl Engine {
             }
             call.branch_target
         };
-        (callee(pos + 2, split - 1)? == callee(split, stop)?).then_some(())
+        let target = callee(pos + 2, split - 1)?;
+        let origins = self.jumpers.get(&other)?;
+        if self.ctx.g_plus && origins.len() == 2 {
+            let [call, test, ..] = self.insns.get(split as usize..stop as usize)? else { return None };
+            let retry = *origins.iter().find(|&&addr| addr != jump.addr)?;
+            let branch = self.insns.get(*self.by_addr.get(&retry)? as usize)?;
+            return (call.reloc && call.far_call.is_some() && test.raw == [8, 0xc0]
+                && retry > test.addr && retry < join && matches!(branch.raw.as_slice(), [0x70..=0x7f, _])
+                && branch.branch_target == Some(other)).then_some(());
+        }
+        (origins.len() == 1 && target == callee(split, stop)?).then_some(())
     }
 
     /// Twin of `attempt_param_cond`.
@@ -11600,11 +11611,19 @@ impl Engine {
             let Some((depth, value, _)) = frame_hit else {
                 return RowVerdict::Next;
             };
+            let private_result;
             let (name, kind) = if let Some((name, kind)) = self.ctx.frame_locals.get(&depth) {
                 (name.as_str(), kind.as_str())
             } else if depth == 1 && value <= 1 && first.raw.len() == 4 {
-                let Some(name) = self.boolean_result_name() else { return RowVerdict::Skip };
-                (name, "boolean")
+                if let Some(name) = self.boolean_result_name() {
+                    (name, "boolean")
+                } else if self.ctx.bundle_rows && self.ctx.g_plus && !self.ctx.main_body {
+                    private_result = self.unit_result_name(pos, "Boolean");
+                    let Some(name) = private_result.as_deref() else { return RowVerdict::Skip };
+                    (name, "boolean")
+                } else {
+                    return RowVerdict::Skip;
+                }
             } else {
                 return RowVerdict::Skip;
             };
