@@ -68,6 +68,7 @@ impl Engine {
         if field < 0 || operand[0] & 0x38 != 0x38 {
             return None;
         }
+        let (name, view) = self.far_base(pos)?.view?;
         // For a large then-arm TPC branches into the body over a near
         // jump to the else-arm. The short branch now has the true sense.
         let (op, jump) = if matches!(next.raw.as_slice(), [0xe9, _, _]) {
@@ -89,10 +90,10 @@ impl Engine {
                 [0x73, _] => "<",
                 _ => return None,
             };
-            self.matrix_field_copy_arm(pos, field)?;
+            let (end, ..) = self.matrix_field_copy_arm(pos, pos + 3, field, &name)?;
+            if self.take(pos, self.insns[end as usize].addr - les.addr)? != end { return None }
             (op, branch)
         };
-        let (name, view) = self.far_base(pos)?.view?;
         let cond = format!("Ord({name}[{field}]) {op} {limit}");
         let got = ("field".into(), 0, 0, false, 1, op.into(), jump.branch_target?, jump.end() - les.addr);
         let stop = self.commit_cond_else(pos, &got, &cond)?;
@@ -100,29 +101,47 @@ impl Engine {
         Some(stop)
     }
 
-    fn matrix_field_copy_arm(&self, pos: i64, field: i64) -> Option<()> {
-        let [les, _, branch, load, rest @ ..] = self.insns.get(pos as usize..)? else { return None };
+    pub(super) fn matrix_field_copy_arm(&self, pos: i64, start: i64, field: i64, fields: &str)
+        -> Option<(i64, String, super::IndexMap<String, String>)>
+    {
+        let [load, rest @ ..] = self.insns.get(start as usize..)? else { return None };
+        // A near else jump leaves one legitimate edge into the live ES:DI load.
+        let (check_from, branch) = match self.insns.get(pos as usize..start as usize)? {
+            [_, _, short] => (pos, short),
+            [_, _, short, near] if matches!(near.raw.as_slice(), [0xe9, _, _])
+                && self.jumpers.get(&load.addr)?.as_slice() == [short.addr] => (start, near),
+            _ => return None,
+        };
         let [0x26, 0x8a, source @ ..] = load.raw.as_slice() else { return None };
         if disp(source)? != field {
             return None;
         }
         let mut reader = Matrix { ctx: &self.ctx, code: rest, views: Default::default() };
-        match source[0] & 0x38 {
-            0x10 => { reader.indexed_byte(0x88, 0x95)?; }
+        let rhs = format!("Ord({fields}[{field}])");
+        let line = match source[0] & 0x38 {
+            0 if self.ctx.g_plus => {
+                // TPC widens to AX for SHR, then saves AL in DL before indexing.
+                if reader.next()?.raw != [0x30, 0xe4] { return None }
+                let &[0xc1, 0xe8, bits @ 2..=7] = reader.next()?.raw.as_slice() else { return None };
+                if reader.next()?.raw != [0x8a, 0xd0] { return None }
+                reader.row_store(Some(format!("{rhs} shr {bits}")))?
+            }
+            0x10 => format!("  {} := {rhs};", reader.indexed_byte(0x88, 0x95)?),
             0x08 => {
                 let (row, width, col, index) = reader.address()?;
                 let [0x88, 0x8d, d @ ..] = reader.next()?.raw.as_slice() else { return None };
-                reader.field(d, row, Some((width, col)), index)?;
+                let dst = reader.field(d, row, Some((width, col)), index)?;
+                format!("  {dst} := {rhs};")
             }
             _ => return None,
-        }
-        let end = pos + 4 + (rest.len() - reader.code.len()) as i64;
-        self.far_span(pos, end)?;
+        };
+        let end = start + 1 + (rest.len() - reader.code.len()) as i64;
+        self.far_span(check_from, end)?;
         let target = branch.branch_target?;
-        if reader.code.first()?.addr >= target || self.take(pos, reader.code[0].addr - les.addr)? != end {
+        if reader.code.first()?.addr >= target {
             return None;
         }
-        Some(())
+        Some((end, line, reader.views))
     }
 }
 

@@ -10,6 +10,8 @@ use indexmap::IndexMap;
 mod with_grid;
 #[path = "matrix_field.rs"]
 mod matrix_field;
+#[path = "indexed_with.rs"]
+mod indexed_with;
 
 /// TPC folds the row lower bound and constant byte field into the
 /// displacement. Only full rows of a visible byte array can back a view.

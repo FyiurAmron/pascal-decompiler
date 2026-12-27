@@ -470,6 +470,8 @@ pub(crate) fn convert_span(
         engine.intr_fields();
         crate::s1b_structure::structure(&mut engine);
     }
+    let saved_record = saved_record.or_else(|| (origin != SpanOrigin::ForgedTpu)
+        .then(|| engine.indexed_with()).flatten());
     let ctx = &engine.ctx;
     // The declaration makes TPC copy a value string. A copy that stays in
     // the body would run twice.

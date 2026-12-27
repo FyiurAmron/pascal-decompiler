@@ -184,7 +184,7 @@ pub(crate) fn saved_bound_span(body: &[MInsn], tail: i64, depth: i64) -> i64 {
 
 // Successive loops can reuse a bound. Only walk out through enclosing
 // loops whose slots are adjacent.
-fn saved_bound_base(shapes: &Found, body: &[MInsn]) -> Option<i64> {
+pub(crate) fn saved_bound_base(shapes: &Found, body: &[MInsn]) -> Option<i64> {
     let (&head, inner) = shapes.fors.iter().max_by_key(|(_, row)| row.6)?;
     let depth = inner.6?;
     let mut base = depth.checked_sub(saved_bound_span(body, inner.1, depth))?;

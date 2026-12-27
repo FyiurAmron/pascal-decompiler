@@ -100,7 +100,12 @@ impl Engine {
             "shortint" => name,
             _ => return None,
         };
-        let mut at = hops + p.end;
+        self.pointer_cell_at(code, hops + p.end, col)
+    }
+
+    pub(crate) fn pointer_cell_at(&self, code: &[MInsn], mut at: usize, col: String)
+        -> Option<(String, usize, (String, String))>
+    {
         let [save, shl, double, add, cx, ..] = code.get(at..)? else { return None };
         if save.raw != [0x8b, 0xf0] || shl.raw != [0xd1, 0xe0] || double.raw != shl.raw
             || add.raw != [1, 0xf0] || cx.raw != [0x8b, 0xc8]
