@@ -1,5 +1,4 @@
-//! A G+ far procedure called within its segment with two constants,
-//! a direct DS Word and a Pointer captured from the immediate parent.
+//! G+ calls using a pointer or a buffer address from the immediate parent.
 use super::{Engine, MInsn};
 use crate::s1b_help::{own_name, push_immediate};
 
@@ -15,13 +14,65 @@ fn captured_push(ins: &MInsn) -> Option<i64> {
 }
 
 impl Engine {
+    // Taking the address of a captured array adds its full displacement
+    // to the static link and pushes SS:DI, without loading the contents.
+    pub(super) fn outer_buffer_call(&mut self, pos: i64) -> Option<i64> {
+        let code = self.insns.get(pos as usize..)?;
+        if code.first()?.raw != [0x8b, 0x7e, 4] || !self.has_link() { return None }
+        let child = self.own_start()?;
+        self.ctx.nested_owners.get(&child)?;
+        let buffers = self.ctx.outer_buffers.get(&child)?;
+        let address = |at: usize| {
+            let [link, add, ss, di] = code.get(at..at + 4)? else { return None };
+            let &[0x81, 0xc7, lo, hi] = add.raw.as_slice() else { return None };
+            if link.raw != [0x8b, 0x7e, 4] || ss.raw != [0x16] || di.raw != [0x57] {
+                return None;
+            }
+            buffers.get(&-i64::from(i16::from_le_bytes([lo, hi])))
+        };
+        let (src, size) = address(0)?;
+        if code.get(4)?.raw == [0x0e] {
+            let call = code.get(5)?;
+            let target = call.branch_target?;
+            let [slot] = self.ctx.params.get(&target)?.as_slice() else { return None };
+            if !matches!(call.raw.as_slice(), [0xe8, _, _]) || !self.span_set.contains(&target)
+                || self.ctx.results.contains_key(&target) || self.ctx.constructors.contains(&target)
+                || self.ret_of.get(&target) != Some(&4) || slot.is_var || slot.is_link || slot.is_result
+                || (slot.offset, slot.size, slot.typename.as_str()) != (6, 4, "Pointer")
+            {
+                return None;
+            }
+            let stop = self.straight_group(pos, 6)?;
+            let callee = own_name(&self.ctx, target);
+            return self.commit_line(pos, stop, format!("  {callee}(@{src});"));
+        }
+
+        // Separately declared anonymous arrays have distinct Pascal types.
+        // Cast both to one local type to select the forward copy helper.
+        let (dst, extent) = address(4)?;
+        let call = code.get(9)?;
+        if size != extent || src == dst || *size < 128 || push_immediate(&code[8])? != *size
+            || !self.helper_named(pos + 9, "block_assign")
+        {
+            return None;
+        }
+        let ty = format!("TBuffer{size}");
+        let decl = format!("type:array[0..{}] of Byte", size - 1);
+        if self.ctx.index_views.get(&ty).is_some_and(|prior| prior != &decl) { return None }
+        let stop = self.straight_group(pos, 10)?;
+        self.take_rtl(pos, call.end() - code[0].addr)?;
+        self.commit_line(pos, stop, format!("  {ty}({dst}) := {ty}({src});"))?;
+        self.ctx.index_views.insert(ty, decl);
+        Some(stop)
+    }
+
     pub(super) fn outer_pointer_call(&mut self, pos: i64) -> Option<i64> {
         let [a, b, word, link, seg, off, cs, call] = self.insns.get(pos as usize..)?.get(..8)? else {
             return None;
         };
         let [0xff, 0x36, lo, hi] = *word.raw.as_slice() else { return None };
         let base = i64::from(u16::from_le_bytes([lo, hi]));
-        if base < 2 || base + 2 > self.ctx.linked_prefix_end?
+        if base < 2 || self.ctx.linked_prefix_end.is_some_and(|end| base + 2 > end)
             || link.raw != [0x8b, 0x7e, 4] || !self.has_link()
             || cs.raw != [0x0e] || !matches!(call.raw.as_slice(), [0xe8, _, _])
         {
@@ -48,6 +99,17 @@ impl Engine {
         }
         let stop = self.straight_group(pos, 8)?;
         let (cell, name, decl) = self.ds_index_view(base, 2, 1, "0", "Word", true)?;
+        // Before initialized data is restored, only use a complete Word
+        // in a visible filler. rebase_lookups can move a flat array to
+        // DS:2 by changing its lower bound without changing subscript 0.
+        if self.ctx.linked_prefix_end.is_none() {
+            let rows = crate::s1b_matrix::ByteRows::gap(&self.ctx, base, 2)?;
+            if base % 2 != 0 || rows.field != 0 || rows.low < -128
+                || !decl.ends_with(&format!(" absolute F{:04X}", rows.base))
+            {
+                return None;
+            }
+        }
         let callee = own_name(&self.ctx, target);
         self.commit_line(pos, stop, format!("  {callee}({x}, {y}, {cell}, {ptr});"))?;
         self.ctx.index_views.insert(name, decl);
@@ -76,6 +138,79 @@ mod tests {
             slot(10, 2, "Word"), slot(6, 4, "Pointer")]);
         ctx.outer_frames.entry(256).or_default().insert(8, ("Buf".into(), "pointer".into()));
         Engine::new(disassemble_rs(code, 256, &Default::default()), ctx, false)
+    }
+
+    fn buffers(code: &[u8]) -> Engine {
+        let mut ctx = example().ctx;
+        ctx.body_end = 256 + code.len() as i64;
+        ctx.nested_owners.insert(256, 512);
+        ctx.outer_buffers.insert(256, [
+            (512, ("Src".into(), 256)), (256, ("Dest".into(), 256)),
+        ].into());
+        ctx.params.get_mut(&0).unwrap().drain(..3);
+        ctx.ret_of_memo = None;
+        ctx.system_seg = Some(7);
+        let worker = b"\x8b\xdc\x8c\xda\x36\xc5\x77\x0a\x36\xc4\x7f\x06\
+            \x36\x8b\x4f\x04\xfc\xf3\xa4\x8e\xda\xca\x0a\x00";
+        let h = crate::helpers::helper_shape(worker, 0).unwrap();
+        ctx.helpers.insert(1, crate::model::HelperMirror {
+            name: h.name, pops: h.pops, framed: h.framed, note: h.note,
+        });
+        Engine::new(disassemble_rs(code, 256, &Default::default()), ctx, false)
+    }
+
+    #[test]
+    fn captured_address_requires_a_pointer_value_parameter() {
+        let code = b"\x8b\x7e\x04\x81\xc7\x00\xff\x16\x57\x0e\xe8\xf3\xfe";
+        let mut e = buffers(code);
+        assert_eq!(e.outer_buffer_call(0), Some(6));
+        assert_eq!(e.found.flats[&256].1, ["  P0000(@Dest);"]);
+        let mut e = buffers(code);
+        e.ctx.params.get_mut(&0).unwrap()[0].is_var = true;
+        assert_eq!(e.outer_buffer_call(0), None);
+    }
+
+    #[test]
+    fn captured_assignment_requires_two_complete_arrays_and_forward_copy() {
+        let code = b"\x8b\x7e\x04\x81\xc7\x00\xfe\x16\x57\
+            \x8b\x7e\x04\x81\xc7\x00\xff\x16\x57\x68\x00\x01\x9a\x01\x00\x07\x00";
+        let mut e = buffers(code);
+        assert_eq!(e.outer_buffer_call(0), Some(10));
+        assert_eq!(e.found.flats[&256].1, ["  TBuffer256(Dest) := TBuffer256(Src);"]);
+        assert_eq!(e.ctx.index_views["TBuffer256"], "type:array[0..255] of Byte");
+        for case in 0..5 {
+            let mut e = buffers(code);
+            match case {
+                0 => e.ctx.helpers.get_mut(&1).unwrap().name = "move".into(),
+                1 => e.insns[8].raw[1] = 1,
+                2 => e.ctx.outer_buffers.get_mut(&256).unwrap().get_mut(&512).unwrap().1 = 257,
+                3 => e.ctx.slots.clear(),
+                _ => e.ctx.system_seg = Some(8),
+            }
+            assert_eq!(e.outer_buffer_call(0), None);
+            assert!(e.ctx.index_views.is_empty() && e.consumed.is_empty());
+        }
+    }
+
+    #[test]
+    fn captured_pointer_call_rebases_a_provisional_word_view() {
+        let gap = |at, size| {
+            let mut e = example();
+            e.ctx.linked_prefix_end = None;
+            e.ctx.program_gaps.insert(at, size);
+            e
+        };
+        let mut e = gap(16, 48);
+        assert_eq!(e.attempt_bundle_rows(0, false), crate::s1b::RowVerdict::Commit(8));
+        assert_eq!(e.found.flats[&256].1, ["  P0000(7, 200, W0020[0], Buf);"]);
+        let mut line = format!("  W0020: {};", e.ctx.index_views["W0020"]);
+        assert_eq!(line, "  W0020: array[-8..15] of Word absolute F0010;");
+        crate::nested::unit_arrays::rebase_lookups(&mut line, 16, 48, 64).unwrap();
+        assert_eq!(line, "  W0020: array[-15..15] of Word absolute LinkedDataPrefix;");
+        for mut e in [gap(16, 17), gap(17, 48), gap(34, 48)] {
+            assert_eq!(e.outer_pointer_call(0), None);
+            assert!(e.ctx.index_views.is_empty() && e.consumed.is_empty());
+        }
     }
 
     #[test]

@@ -240,6 +240,7 @@ static SHAPES_MASKED: &[(&str, &str, &str, i64, bool, &str)] = &[
 
 // (entry bytes hex, name, pops, framed, note)
 static SHAPES_LONG: &[(&str, &str, i64, bool, &str)] = &[
+    ("8bdc8cda36c5770a36c47f06368b4f04fcf3a48edaca0a00", "block_assign", 10, false, "Structured assignment: forward rep movsb without Move's overlap check"),
     ("33d28bdc1e36c47f0836c57704fc33c0abb8b0d7abb88000ab33c0ababab8d4574ab8cc0ab", "file_assign", 8, false, "Assign(f, name): file-record setup (probes CC2A/B/C)"),
     ("33d28bdc1e36c47f0836c57704fc33c0abb8b0d7ab33c0b9", "file_assign_untyped", 8, false, "Assign(f, name) untyped/typed-file core: zeroes the 128-byte record, stores the closed magic, copies the name (probe U1/U2: same bytes in 7.0 and 7.01 links)"),
     ("8bdc8cda36c5770a36c47f06368b4f04fc3bf7730703f103f94e4ffdf3a4fc8edaca0a00", "move", 10, false, "Move(src, dst, count): overlap-checked rep movsb (probe M1..M4: same bytes in 7.0 and 7.01 links); the 16-byte prefix also opens an unchecked move worker and a lodsb worker, so the window runs through the retf"),

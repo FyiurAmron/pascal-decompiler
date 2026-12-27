@@ -69,6 +69,7 @@ impl Engine {
         if !tests {
             if self.ctx.g_plus {
                 if let Some(stop) = self.frame_stock_call(pos) { return RowVerdict::Commit(stop); }
+                if let Some(stop) = self.outer_buffer_call(pos) { return RowVerdict::Commit(stop); }
                 if let Some(stop) = self.buffer_step(pos) { return RowVerdict::Commit(stop); }
                 if let Some(stop) = self.indexed_word_assignment(pos) { return RowVerdict::Commit(stop); }
                 if let Some(stop) = self.gap_word_store(pos) { return RowVerdict::Commit(stop); }
@@ -79,10 +80,10 @@ impl Engine {
                 if let Some(stop) = self.lookup_byte_call(pos).or_else(|| self.masked_wait(pos)) {
                     return RowVerdict::Commit(stop);
                 }
+                if let Some(stop) = self.outer_pointer_call(pos) {
+                    return RowVerdict::Commit(stop);
+                }
                 if self.ctx.linked_prefix_end.is_some() {
-                    if let Some(stop) = self.outer_pointer_call(pos) {
-                        return RowVerdict::Commit(stop);
-                    }
                     if let Some(stop) = self.prefix_byte_statement(pos) {
                         return RowVerdict::Commit(stop);
                     }
