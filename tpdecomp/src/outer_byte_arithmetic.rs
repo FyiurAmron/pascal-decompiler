@@ -22,6 +22,9 @@ impl Engine {
         if !(self.ctx.compose || self.ctx.bundle_rows) || !self.ctx.g_plus || !self.has_link() {
             return None;
         }
+        if code.first()?.raw.first() == Some(&0x83) && code.get(1)?.raw == [0x7f, 3] {
+            return self.guarded_outer_quotient(pos);
+        }
         if code.first()?.raw == [0x8b, 0x7e, 4]
             && (code.get(1)?.raw.starts_with(&[0x36, 0x80])
                 || code[1].raw.starts_with(&[0x36, 0xc4]) && code.get(2)?.raw.starts_with(&[0x26, 0x80]))
@@ -51,6 +54,8 @@ impl Engine {
         let code = self.insns.get(pos as usize..)?;
         let (count, line) = if code.first()?.raw.first() == Some(&0xa1) {
             self.outer_quotients(code)?
+        } else if code.get(1)?.raw == [0x99] {
+            (6, self.outer_quotient(code.get(..6)?)?.1)
         } else if code.first()?.raw != [0x8b, 0x7e, 4] {
             self.outer_mod_step(pos, code)?
         } else if let Some((src, dst)) = captured_step(code.get(..5)?) {
@@ -91,6 +96,48 @@ impl Engine {
         }
         let stop = self.straight_group(pos, count)?;
         self.commit_line(pos, stop, line)
+    }
+
+    // IDIV yields a signed quotient even when the parent stores it as Word.
+    fn outer_quotient(&self, code: &[MInsn]) -> Option<(String, String)> {
+        let [load, cwd, cx, div, link, store] = code else { return None };
+        let d = super::frame_scale::frame_operand(load, 0x8b)?;
+        if d > -2 || cwd.raw != [0x99] || div.raw != [0xf7, 0xf9] || link.raw != [0x8b, 0x7e, 4] {
+            return None;
+        }
+        let n = super::frame_scale::divisor(cx)?;
+        let src = self.scalar_slot(d, "integer")?;
+        let (dst, ty) = self.outer_local(ss(store, 0x89, 0x45)?)?;
+        let line = format!("  {dst} := {src} div {n};");
+        matches!(ty.as_str(), "integer" | "word").then_some((src, line))
+    }
+
+    // The positive arm begins with the division and may end in Exit.
+    fn guarded_outer_quotient(&mut self, pos: i64) -> Option<i64> {
+        let code = self.insns.get(pos as usize..)?.get(..9)?;
+        let [cmp, skip, jump, load, ..] = code else { return None };
+        let (src, line) = self.outer_quotient(&code[3..])?;
+        let target = jump.branch_target?;
+        let end = code.last()?.end();
+        if cmp.raw.get(1) != Some(&(load.raw[1] + 0x38))
+            || cmp.raw[2..].strip_suffix(&[0])? != &load.raw[2..]
+            || skip.branch_target != Some(load.addr) || jump.raw.first() != Some(&0xe9)
+            || target - load.addr <= 127 || self.jumpers.get(&load.addr)?.as_slice() != [skip.addr]
+            || line.len() > crate::s1b::STATEMENT_CAP
+            || code.iter().any(|i| i.reloc || self.ctx.unlifted_sites.contains(&i.addr))
+            || code.windows(2).any(|p| p[0].end() != p[1].addr
+                || p[1].addr != load.addr && (self.label_addrs.contains(&p[1].addr)
+                    || self.jumpers.contains_key(&p[1].addr)))
+            || self.take(pos, end - cmp.addr)? != pos + 9
+        {
+            return None;
+        }
+        let body = load.addr;
+        let got = ("frame".into(), 0, 0, true, 2, "jle".into(), target, body - cmp.addr);
+        self.commit_cond_scoped(Some(got), pos, Some(&format!("{src} > 0")), true, false)?;
+        self.found.flats.insert(body, (end, vec![line]));
+        self.consumed.extend(pos + 3..pos + 9);
+        Some(pos + 9)
     }
 
     // The first signed comparison reuses DI from the subtraction.
@@ -769,6 +816,45 @@ mod tests {
             assert_eq!(e.outer_byte_arithmetic(0), None);
             assert!(e.consumed.is_empty());
         }
+    }
+
+    // Static TPC 7.0 {$G+}: the long arm starts with a signed quotient.
+    // Keep its Exit but replace the intervening statements with padding.
+    #[test]
+    fn positive_local_guard_and_captured_quotient() {
+        let make = || {
+            let mut bytes = vec![
+                0x83,0x7e,0xfc,0, 0x7f,3, 0xe9,128,0,
+                0x8b,0x46,0xfc, 0x99, 0xb9,128,0, 0xf7,0xf9,
+                0x8b,0x7e,4, 0x36,0x89,0x85,0x28,0xf7,
+            ];
+            bytes.resize(9 + 126, 0x90);
+            bytes.extend([0xeb,1,0x90]);
+            let mut ctx = example().ctx;
+            ctx.frame_locals.insert(4, ("I".into(), "integer".into()));
+            ctx.body_end = 10 + bytes.len() as i64;
+            Engine::new(crate::s6::disassemble_rs(&bytes, 10, &Default::default()), ctx, false)
+        };
+        let mut e = make();
+        assert_eq!(e.outer_byte_arithmetic(0), Some(9));
+        assert_eq!(e.found.conds[&10], (147, "  if I > 0 then".into(), 19));
+        assert_eq!(e.found.flats[&19].1, ["  N := I div 128;"]);
+        let mut e = make();
+        assert_eq!(e.outer_byte_arithmetic(3), Some(9));
+        for (index, byte, value) in [(0, 2, 0xfe), (4, 0, 0x98), (5, 1, 0),
+            (6, 1, 0xf1), (7, 2, 6), (8, 3, 0x27)]
+        {
+            let mut e = make();
+            e.insns[index].raw[byte] = value;
+            assert_eq!(e.outer_byte_arithmetic(0), None);
+            assert!(e.consumed.is_empty());
+        }
+        let mut e = make();
+        e.jumpers.get_mut(&19).unwrap().push(147);
+        assert_eq!(e.outer_byte_arithmetic(0), None);
+        let mut e = make();
+        e.ctx.frame_locals.get_mut(&4).unwrap().1 = "word".into();
+        assert_eq!(e.outer_byte_arithmetic(0), None);
     }
 
     #[test]

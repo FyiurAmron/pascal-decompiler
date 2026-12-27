@@ -4,14 +4,14 @@ use crate::s1b::{Engine, STATEMENT_CAP};
 use crate::s1b_help::{imul_immediate, index_operand, shift_immediate, value_param, word_ref_text, ImulSource};
 use crate::s6::MInsn;
 
-fn divisor(insn: &MInsn) -> Option<i16> {
+pub(super) fn divisor(insn: &MInsn) -> Option<i16> {
     let &[0xb9, lo, hi] = insn.raw.as_slice() else { return None };
     let value = i16::from_le_bytes([lo, hi]);
     (value > 1).then_some(value)
 }
 
 // A direct BP operand with AL/AX and the shortest signed displacement.
-fn frame_operand(ins: &MInsn, opcode: u8) -> Option<i64> {
+pub(super) fn frame_operand(ins: &MInsn, opcode: u8) -> Option<i64> {
     let (&op, operand) = ins.raw.split_first()?;
     let (0, ImulSource::Frame(d)) = index_operand(None, operand)? else { return None };
     (op == opcode).then_some(d)
