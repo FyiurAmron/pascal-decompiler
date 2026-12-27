@@ -240,6 +240,14 @@ static SHAPES_MASKED: &[(&str, &str, &str, i64, bool, &str)] = &[
 
 // (entry bytes hex, name, pops, framed, note)
 static SHAPES_LONG: &[(&str, &str, i64, bool, &str)] = &[
+    // TPC 7.0: X in [0..N]. The destination pointer remains on the
+    // caller's stack across initialization and insertion of the range.
+    ("fc8bdc36c47f06368b4704abb90f0033c0f3abca0200", "set_init", 2, false,
+        "Store the first set word and zero the next fifteen"),
+    ("8bdc36c47f08368a4706368a57042ad0721ffec28ad832ffb103d3eb8ac880e107b001d2e0260801d0c083d300feca75f4ca0400",
+        "set_range", 4, false, "Insert an inclusive byte range in a set"),
+    ("8ae8b103d2ed2aee72113aea730d8ad532f624078ac88ac4d2c0cb999233d2cb", "set_mask", 0, false,
+        "Map an ordinal in AL to a byte offset and bit mask"),
     ("8bdc8cda36c5770a36c47f06368b4f04fcf3a48edaca0a00", "block_assign", 10, false, "Structured assignment: forward rep movsb without Move's overlap check"),
     ("33d28bdc1e36c47f0836c57704fc33c0abb8b0d7abb88000ab33c0ababab8d4574ab8cc0ab", "file_assign", 8, false, "Assign(f, name): file-record setup (probes CC2A/B/C)"),
     ("33d28bdc1e36c47f0836c57704fc33c0abb8b0d7ab33c0b9", "file_assign_untyped", 8, false, "Assign(f, name) untyped/typed-file core: zeroes the 128-byte record, stores the closed magic, copies the name (probe U1/U2: same bytes in 7.0 and 7.01 links)"),
