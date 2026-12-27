@@ -2,26 +2,70 @@
 use crate::s1b::Engine;
 use crate::s1b_help::{self as help, ImulSource};
 use crate::s1a;
+use crate::index_expr::{self, Expr, LiveDi, Source, Widen};
+
+// Limit the parse to the product: a following DEC belongs to the bias.
+fn byte_times_six(code: &[crate::s6::MInsn], live: LiveDi) -> Option<Source> {
+    let parsed = index_expr::parse(code.get(..6)?, live)?;
+    let Expr::Scale(inner, 3) = parsed.expr else { return None };
+    let Expr::Scale(base, 2) = *inner else { return None };
+    let Expr::Leaf(source, Widen::Unsigned) = *base else { return None };
+    (parsed.end == 6 && parsed.reg == 0 && parsed.uses_si && parsed.live == live
+        && code[2].raw == [0xd1, 0xe0]).then_some(source)
+}
 
 impl Engine {
+    fn coordinate_byte_param(&self, code: &[crate::s6::MInsn], offset: i64) -> Option<String> {
+        let (name, slot) = help::value_param(&self.ctx, offset)?;
+        (slot.size == 2 && slot.typename == "Byte" && (offset <= 127) == (code[0].raw.len() == 3)
+            && code.get(1)?.raw == [0x30, 0xe4]).then_some(name)
+    }
+
+    // The right operand goes into DX first. The left operand loads the
+    // parent frame and leaves DI live for the following string argument.
+    pub(crate) fn captured_coordinate(&self, pos: usize) -> Option<(String, usize)> {
+        let code = self.insns.get(pos..pos + 12)?;
+        let ("param", offset, 1) = s1a::index_counter_load(&code[0])? else { return None };
+        let delta = self.coordinate_byte_param(code, offset)?;
+        if code[2].raw != [0x8b, 0xd0]
+            || code[3].raw != [0x8b, 0x7e, 4] || code[10].raw != [3, 0xc2] || code[11].raw != [0x50]
+        {
+            return None;
+        }
+        let Source::Outer(1, disp) = byte_times_six(&code[4..], LiveDi::Outer(1))? else { return None };
+        let (name, kind) = self.ancestor_scalar(1, disp, 1)?;
+        (kind == "byte").then(|| (format!("{name} * 6 + {delta}"), pos + 12))
+    }
+
+    // The signed comparison can leave the parent's frame in DI on
+    // fall-through. Otherwise the caller must supply the link load.
+    pub(crate) fn biased_parent_byte(&self, pos: usize) -> Option<(String, usize)> {
+        let [load, clear, add, push] = self.insns.get(pos..pos + 4)? else { return None };
+        let disp = crate::s1b_rows::matrix_call::ss(load, 0x8a, 0x45)?;
+        let &[0x05, lo, hi] = add.raw.as_slice() else { return None };
+        let bias = i16::from_le_bytes([lo, hi]);
+        let (name, kind) = self.outer_local(disp)?;
+        if !self.has_link() || kind != "byte" || clear.raw != [0x30, 0xe4]
+            || bias < 3 || push.raw != [0x50]
+        {
+            return None;
+        }
+        Some((format!("{name} + {bias}"), pos + 4))
+    }
+
     pub(crate) fn pushed_coordinate(&self, pos: usize) -> Option<(String, usize)> {
         let code = self.insns.get(pos..)?;
         let load = code.first()?;
         if let Some(("local", depth, 1)) = s1a::index_counter_load(load) {
             if let Some((_, name)) = self.frame_string(depth) {
-                use crate::index_expr::{self, Expr, LiveDi, Source, Widen};
-                let parsed = index_expr::parse(code, LiveDi::None)?;
-                let Expr::Scale(inner, 3) = parsed.expr else { return None };
-                let Expr::Scale(base, 2) = *inner else { return None };
-                if *base != Expr::Leaf(Source::Frame(-depth), Widen::Unsigned)
-                    || parsed.reg != 0 || !parsed.uses_si { return None; }
-                let [save, constant, sub, push, ..] = code.get(parsed.end..)? else { return None };
+                if byte_times_six(code, LiveDi::None)? != Source::Frame(-depth) { return None; }
+                let [save, constant, sub, push, ..] = code.get(6..)? else { return None };
                 let &[0xb8, lo, hi] = constant.raw.as_slice() else { return None };
                 let right = i16::from_le_bytes([lo, hi]);
                 if save.raw != [0x8b, 0xd0] || right <= 0 || sub.raw != [0x2b, 0xc2] || push.raw != [0x50] {
                     return None;
                 }
-                return Some((format!("{right} - Length({name}) * 6"), pos + parsed.end + 4));
+                return Some((format!("{right} - Length({name}) * 6"), pos + 10));
             }
         }
         let (mut text, mut at) = if let Some((0, ImulSource::Frame(disp), factor)) = help::imul_immediate(load) {
@@ -33,9 +77,15 @@ impl Engine {
             }
             (format!("{name} * {factor}"), 1)
         } else if let Some(("param", offset, 1)) = s1a::index_counter_load(load) {
-            let (name, slot) = help::value_param(&self.ctx, offset)?;
-            if slot.size != 2 || slot.typename != "Byte" || (offset <= 127) != (load.raw.len() == 3)
-                || code.get(1)?.raw != [0x30, 0xe4] { return None; }
+            let name = self.coordinate_byte_param(code, offset)?;
+            if code.get(2)?.raw == [0xd1, 0xe0] {
+                if byte_times_six(code, LiveDi::None)? != Source::Frame(offset)
+                    || code.get(6)?.raw != [0x48] || code.get(7)?.raw != [0x50]
+                {
+                    return None;
+                }
+                return Some((format!("{name} * 6 - 1"), pos + 8));
+            }
             (name, 2)
         } else {
             let ("local", depth, width) = s1a::index_counter_load(load)? else { return None };

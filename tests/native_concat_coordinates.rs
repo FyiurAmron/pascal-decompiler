@@ -83,6 +83,25 @@ fn computed_coordinate_and_shared_link() {
 }
 
 #[test]
+fn parent_byte_bias_before_a_two_hop_call() {
+    let coords = [
+        0x8b, 0x7e, 4, 0x36, 0x8a, 0x85, 0, 0xff, 0x30, 0xe4, 5, 6, 0, 0x50,
+        0x8a, 0x46, 255, 0x30, 0xe4, 0x50,
+    ];
+    let link = [0x6a, 4, 0x6a, 5, 0x8b, 0x7e, 4, 0x36, 0x8b, 0x7d, 4, 0x57];
+    let mut e = sample(&coords, &link, 768);
+    e.ctx.outer_frames.entry(512).or_default().insert(256, ("Wrong".into(), "byte".into()));
+    assert_eq!(e.linked_concat_call(0), None);
+    e.ctx.outer_frames.entry(256).or_default().insert(256, ("Col".into(), "byte".into()));
+    e.insns[3].raw[1] = 2; // TPC would use two INCs.
+    assert_eq!(e.linked_concat_call(0), None);
+    assert!(e.found.order.is_empty() && e.consumed.is_empty());
+    e.insns[3].raw[1] = 6;
+    assert_eq!(e.linked_concat_call(0), Some(e.insns.len() as i64));
+    assert_eq!(e.found.flats[&256].1, ["  P0000(Col + 6, L1, L6 + ' ', 4, 5);"]);
+}
+
+#[test]
 fn failed_concat_keeps_workspace_and_pool_unchanged() {
     for fault in 0..8 {
         let mut e = sample(SCALED, SIBLING, 512);

@@ -239,14 +239,11 @@ impl Engine {
         let [load, widen, save, link, lhs, extend, add, dec, cmp, skip, jump] = code else {
             return None;
         };
-        let target = jump.branch_target?;
         if widen.raw != [0x30, 0xe4] || save.raw != [0x8b, 0xd0]
             || link.raw != [0x8b, 0x7e, 4] || extend.raw != widen.raw
             || add.raw != [0x03, 0xc2] || dec.raw != [0x48]
-            || skip.raw != [0x7e, 3] || skip.branch_target != Some(jump.end())
-            || !matches!(jump.raw.as_slice(), [0xe9, _, _])
-            || target - jump.end() <= 127 || !self.by_addr.contains_key(&target)
-            || code.iter().any(|i| i.reloc)
+            || !matches!(skip.raw.as_slice(), [0x7e, 1..=127])
+            || code.iter().any(|i| i.reloc || self.ctx.unlifted_sites.contains(&i.addr))
             || code.windows(2).any(|p| p[0].end() != p[1].addr
                 || self.label_addrs.contains(&p[1].addr) || self.jumpers.contains_key(&p[1].addr))
             || self.take(pos, jump.end() - load.addr)? != pos + 11
@@ -256,8 +253,30 @@ impl Engine {
         let right = self.local_al_byte(pos, 0x8a)?;
         let (left, ty) = self.outer_local(ss(lhs, 0x8a, 0x45)?)?;
         let bound = self.signed_outer_bound(ss(cmp, 0x3b, 0x45)?)?;
-        let text = format!("  if {left} + {right} - 1 > {bound} then goto L{target:04X};");
-        if ty != "byte" || text.len() > crate::s1b::STATEMENT_CAP {
+        let header = format!("  if {left} + {right} - 1 > {bound} then");
+        if ty != "byte" || header.len() > crate::s1b::STATEMENT_CAP {
+            return None;
+        }
+        if jump.raw.first() == Some(&0x36) {
+            // The first argument uses the same DI as the comparison.
+            // Claim the guard only if the entire call lifts with it.
+            let target = skip.branch_target?;
+            let (start, body) = (load.addr, skip.end());
+            if !self.by_addr.contains_key(&target) || self.cond_crossed(start, target) {
+                return None;
+            }
+            let stop = self.linked_string_body(pos + 10, Some(target))?;
+            self.found.conds.insert(start, (target, header, body));
+            self.consumed.extend(pos..pos + 10);
+            return Some(stop);
+        }
+        let target = jump.branch_target?;
+        let text = format!("{header} goto L{target:04X};");
+        if skip.raw != [0x7e, 3] || skip.branch_target != Some(jump.end())
+            || !matches!(jump.raw.as_slice(), [0xe9, _, _])
+            || target - jump.end() <= 127 || !self.by_addr.contains_key(&target)
+            || text.len() > crate::s1b::STATEMENT_CAP
+        {
             return None;
         }
         self.found.gotos.insert(load.addr, (target, text, jump.end()));

@@ -24,6 +24,11 @@ impl Engine {
     fn compose_linked_concat(&mut self, pos: i64) -> Option<i64> {
         let mut at = pos;
         let mut m = Machine::default();
+        if self.insns[pos as usize].raw == [0x8b, 0x7e, 4] {
+            let (text, next) = self.biased_parent_byte(pos as usize + 1)?;
+            m.stack.push(Slot::Word(Scalar { text, kind: "integer".into() }));
+            at = next as i64;
+        }
         loop {
             self.concat_constants(&mut m, &mut at)?;
             let Some((text, next)) = self.pushed_coordinate(at as usize) else { break };

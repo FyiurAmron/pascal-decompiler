@@ -10,6 +10,7 @@ enum Actual {
     Scalar(String, String),
     Length(String),
     ByteRef(String),
+    StringRef(String, i64),
 }
 
 // The same local string is addressed for the call and read for Length.
@@ -100,12 +101,21 @@ impl Engine {
     }
 
     pub(super) fn linked_string_tail(&mut self, pos: i64) -> Option<i64> {
+        self.linked_string_body(pos, None)
+    }
+
+    pub(super) fn linked_string_body(&mut self, pos: i64, guard_end: Option<i64>) -> Option<i64> {
         if !self.ctx.g_plus || self.ctx.nested_owners.is_empty() {
             return None;
         }
         let code = self.insns.get(usize::try_from(pos).ok()?..)?;
         let mut actuals = Vec::new();
         let mut at = 0;
+        if guard_end.is_some() {
+            let (text, next) = self.biased_parent_byte(pos as usize)?;
+            actuals.push(Actual::Scalar(text, "word".into()));
+            at = next - pos as usize;
+        }
         loop {
             if let Some(value) = push_immediate(code.get(at)?) {
                 actuals.push(Actual::Literal(value));
@@ -117,8 +127,20 @@ impl Engine {
                 break;
             }
         }
+        let (source, id) = if let Some((expr, next)) = self.captured_coordinate(pos as usize + at) {
+            at = next - pos as usize;
+            // DI still holds the parent BP. TPC adds the full signed
+            // displacement even when it would fit in a byte.
+            let [add, ss, di] = code.get(at..at + 3)? else { return None };
+            let &[0x81, 0xc7, lo, hi] = add.raw.as_slice() else { return None };
+            if ss.raw != [0x16] || di.raw != [0x57] { return None; }
+            actuals.push(Actual::Scalar(expr, "word".into()));
+            ("outer", i64::from(i16::from_le_bytes([lo, hi])))
+        } else {
+            let (source, id, 3) = crate::s1a::string_ptr_arm(code, at as i64)? else { return None };
+            (source, id)
+        };
         let string_pos = pos + at as i64;
-        let (source, id, 3) = crate::s1a::string_ptr_arm(code, at as i64)? else { return None };
         // A copied value parameter can itself be the final argument.
         // Its SS address names the caller's private copy, not the incoming
         // far pointer. Require a scalar prefix to anchor the whole call.
@@ -126,6 +148,7 @@ impl Engine {
             && code.get(at + 3)?.raw == [0x55]
             && !actuals.is_empty() && actuals.iter().all(|arg| matches!(arg, Actual::Literal(_)));
         let local = match source {
+            "outer" => Some(self.outer_string_slot(id)?),
             "cs" if self.ctx.run_order.is_empty() || self.ctx.run_order.contains(&id) => None,
             "ss" if (id <= 128) == (code[at].raw.len() == 3) => {
                 let (scope, name) = self.frame_string(id)?;
@@ -140,7 +163,22 @@ impl Engine {
         actuals.push(Actual::Text);
         let before_tail = actuals.len();
         at += 3;
-        if let Some((name, _)) = &local {
+        // A literal followed by a local var string and the owner's BP.
+        // A copied value parameter is not a writable local for this row.
+        if source == "cs" && before_tail == 1 && code.get(at + 3).is_some_and(|i| i.raw == [0x55]) {
+            if let Some(("ss", depth, 3)) = crate::s1a::string_ptr_arm(code, at as i64) {
+                let (scope, name) = self.frame_string(depth)?;
+                let cap = self.ctx.frame_caps.get(&depth).copied().unwrap_or(255);
+                if scope != "local" || (depth <= 128) != (code[at].raw.len() == 3)
+                    || !(1..=255).contains(&cap)
+                {
+                    return None;
+                }
+                actuals.push(Actual::StringRef(name, cap));
+                at += 3;
+            }
+        }
+        if let Some((name, _)) = local.as_ref().filter(|_| source == "ss") {
             if let Some(expr) = length_tail(&code[at..], id, name) {
                 actuals.push(Actual::Length(expr));
                 at += 10;
@@ -165,6 +203,9 @@ impl Engine {
         }
         let mut values = Vec::new();
         let (target, end) = self.string_tail_link(pos as usize + at, &mut values, true)?;
+        if guard_end.is_some_and(|limit| end > limit) {
+            return None;
+        }
         actuals.extend(values.into_iter().map(|(name, kind)| Actual::Scalar(name, kind)));
         if actuals.len() == before_tail && !forwarded {
             return None;
@@ -187,12 +228,18 @@ impl Engine {
             return None;
         }
         let mut args = Vec::new();
+        let mut relax = false;
         let mut offset = 6;
         for (actual, slot) in actuals.into_iter().zip(slots).rev() {
-            if slot.offset != offset || slot.is_var != matches!(&actual, Actual::ByteRef(_)) {
+            if slot.offset != offset || slot.is_var != matches!(&actual, Actual::ByteRef(_) | Actual::StringRef(..)) {
                 return None;
             }
             args.push(match actual {
+                Actual::StringRef(name, cap) if slot.size == 4 && slot.typename == "string"
+                    && slot.capacity.unwrap_or(255) == 255 => {
+                    relax = cap != 255;
+                    name
+                }
                 Actual::ByteRef(name) if slot.size == 4 && slot.typename == "Byte" => format!("Byte({name}^)"),
                 Actual::Text if slot.size == 4 && slot.typename == "string" => {
                     let cap = slot.capacity.unwrap_or(255);
@@ -240,6 +287,9 @@ impl Engine {
         };
         if lines.iter().any(|line| line.len() > STATEMENT_CAP) || (source == "cs" && !self.note_literal(id)) {
             return None;
+        }
+        if relax {
+            self.ctx.vrelax.push(true);
         }
         self.consumed.extend(pos..stop);
         self.found.flats.insert(self.insns[pos as usize].addr, (end, lines));
@@ -293,6 +343,26 @@ mod tests {
     }
 
     #[test]
+    fn literal_and_local_var_string_relax_only_on_commit() {
+        let mut e = with_link(&[
+            0xbf, 16, 0, 0x0e, 0x57, 0x8d, 0xbe, 0xfe, 0xfe, 0x16, 0x57,
+        ], &["string", "var string"], true);
+        e.ctx.frame_locals.insert(258, ("Dest".into(), "string".into()));
+        e.ctx.frame_caps.insert(258, 8);
+        e.ctx.params[&0][1].is_var = false;
+        assert_eq!(e.linked_string_tail(0), None);
+        e.ctx.params[&0][1].is_var = true;
+        e.ctx.params[&0][0].capacity = Some(3);
+        assert_eq!(e.linked_string_tail(0), None);
+        assert!(e.ctx.vrelax.is_empty() && e.found.order.is_empty() && e.consumed.is_empty());
+        e.ctx.params[&0][0].capacity = None;
+        assert_eq!(e.linked_string_tail(0), Some(8));
+        assert_eq!(e.found.flats[&32].1, ["  P0000('Test', Dest);"]);
+        assert_eq!(e.found.order, [16]);
+        assert_eq!(e.ctx.vrelax, [true]);
+    }
+
+    #[test]
     fn wrapped_literal_and_captured_pointer_share_the_parent_link() {
         let mut e = example(&[
             0x6a, 2, 0xbf, 16, 0, 0x0e, 0x57, 0x8b, 0x7e, 4,
@@ -329,6 +399,47 @@ mod tests {
         e.ctx.params[&0][1].is_var = false;
         assert_eq!(e.linked_string_tail(0), Some(6));
         assert_eq!(e.found.flats[&32].1, ["  P0000(42, A1);"]);
+    }
+
+    #[test]
+    fn scaled_byte_coordinates_preserve_the_string_frame() {
+        let kinds = ["Word", "Word", "string", "Byte", "Byte"];
+        let byte = ParamSlotMirror {
+            offset: 6, size: 2, typename: "Byte".into(), capacity: None,
+            is_link: false, is_var: false, is_result: false,
+        };
+        let mut e = example(&[
+            0x6a, 7, 0x8a, 0x46, 6, 0x30, 0xe4, 0xd1, 0xe0, 0x8b, 0xf0, 0xd1, 0xe0,
+            1, 0xf0, 0x48, 0x50, 0x8d, 0x7e, 0xf6, 0x16, 0x57, 0x6a, 2, 0x6a, 255,
+            0x8b, 0x7e, 4,
+        ], &kinds);
+        e.ctx.slots.insert(0, byte.clone());
+        e.ctx.slots[0].is_var = true;
+        assert_eq!(e.linked_string_tail(0), None);
+        e.ctx.slots[0].is_var = false;
+        assert_eq!(e.linked_string_tail(0), Some(17));
+        assert_eq!(e.found.flats[&32].1, ["  P0000(7, A0 * 6 - 1, S, 2, 255);"]);
+
+        let mut e = example(&[
+            0x6a, 7, 0x8a, 0x46, 6, 0x30, 0xe4, 0x8b, 0xd0, 0x8b, 0x7e, 4,
+            0x36, 0x8a, 0x45, 6, 0x30, 0xe4, 0xd1, 0xe0, 0x8b, 0xf0, 0xd1, 0xe0,
+            1, 0xf0, 3, 0xc2, 0x50, 0x81, 0xc7, 0xf8, 255, 0x16, 0x57, 0x6a, 2, 0x6a, 255,
+            0x8b, 0x7e, 4, 0x36, 0x8b, 0x7d, 4,
+        ], &kinds);
+        e.ctx.slots.insert(0, byte.clone());
+        e.ctx.nested_owners.insert(32, 64);
+        e.ctx.params.insert(64, vec![byte, e.ctx.slots[1].clone()]);
+        e.ctx.outer_frames.entry(32).or_default().insert(8, ("Line".into(), "string[7]".into()));
+        assert_eq!(e.linked_string_tail(0), None); // shadowed parameter
+        e.ctx.ancestor_param_names.insert((64, 0), "Row".into());
+        e.ctx.params[&0][2].capacity = Some(6);
+        assert_eq!(e.linked_string_tail(0), None);
+        e.ctx.params[&0][2].capacity = Some(7);
+        e.insns[11].raw[1] = 0xc6; // ADD AX,SI would lose the saved delta in DX.
+        assert_eq!(e.linked_string_tail(0), None);
+        e.insns[11].raw[1] = 0xc2;
+        assert_eq!(e.linked_string_tail(0), Some(22));
+        assert_eq!(e.found.flats[&32].1, ["  P0000(7, Row * 6 + A0, Line, 2, 255);"]);
     }
 
     #[test]
@@ -445,6 +556,40 @@ mod tests {
         e.ctx.params[&0][2].is_link = true;
         assert_eq!(e.linked_string_tail(0), Some(6));
         assert_eq!(e.found.flats[&32].1, ["  P0000('Test', -1);"]);
+    }
+
+    #[test]
+    fn signed_sum_guard_keeps_di_for_the_first_argument() {
+        let args = [
+            0x8a, 0x46, 255, 0x30, 0xe4, 0x8b, 0xd0, 0x8b, 0x7e, 4,
+            0x36, 0x8a, 0x45, 254, 0x30, 0xe4, 3, 0xc2, 0x48, 0x36, 0x3b, 0x45, 252, 0x7e, 36,
+            0x36, 0x8a, 0x45, 251, 0x30, 0xe4, 5, 4, 0, 0x50, 0x8a, 0x46, 255, 0x30, 0xe4, 0x50,
+            0xbf, 16, 0, 0x0e, 0x57, 0x6a, 254, 0x6a, 254, 0x8b, 0x7e, 4, 0x36, 0x8b, 0x7d, 4,
+        ];
+        let sample = example(&args, &["Word", "Word", "string", "Byte", "Byte"]);
+        let mut bytes: Vec<_> = sample.insns.iter().flat_map(|i| i.raw.iter().copied()).collect();
+        bytes.push(0x90);
+        let mut ctx = sample.ctx;
+        ctx.body_end += 1;
+        ctx.compose = true;
+        ctx.nested_owners.extend([(32, 64), (64, 128)]);
+        ctx.frame_locals.insert(1, ("I".into(), "byte".into()));
+        ctx.outer_frames.entry(32).or_default().extend([
+            (2, ("Base".into(), "byte".into())), (4, ("N".into(), "word".into())),
+            (5, ("Col".into(), "byte".into())),
+        ]);
+        let mut e = Engine::new(crate::s6::disassemble_rs(&bytes, 32, &Default::default()), ctx, false);
+        assert_eq!(e.linked_string_tail(10), None);
+        e.label_addrs.insert(57);
+        assert_eq!(e.outer_byte_arithmetic(0), None);
+        e.label_addrs.remove(&57);
+        e.insns[9].raw[0] = 0x76;
+        assert_eq!(e.outer_byte_arithmetic(0), None);
+        assert!(e.found.order.is_empty() && e.consumed.is_empty());
+        e.insns[9].raw[0] = 0x7e;
+        assert_eq!(e.outer_byte_arithmetic(0), Some(e.insns.len() as i64 - 1));
+        assert_eq!(e.found.conds[&32], (93, "  if Base + I - 1 > Integer(N) then".into(), 57));
+        assert_eq!(e.found.flats[&57].1, ["  P0000(Col + 4, Integer(I), 'Test', 254, 254);"]);
     }
 
     #[test]
