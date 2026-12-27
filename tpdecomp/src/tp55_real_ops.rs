@@ -54,7 +54,7 @@ fn triple(code: &[MInsn], regs: [i64; 3], operand: fn(&MInsn, i64) -> Option<Cel
     Some(base)
 }
 
-fn helper(ins: &MInsn, system: i64, helpers: &BTreeMap<i64, &'static str>) -> Option<&'static str> {
+pub(crate) fn helper(ins: &MInsn, system: i64, helpers: &BTreeMap<i64, &'static str>) -> Option<&'static str> {
     let &[0x9a, a, b, c, d] = ins.raw.as_slice() else { return None };
     let offset = i64::from(u16::from_le_bytes([a, b]));
     if !ins.reloc || i64::from(u16::from_le_bytes([c, d])) != system || ins.far_call != Some((system, offset)) {
@@ -64,6 +64,48 @@ fn helper(ins: &MInsn, system: i64, helpers: &BTreeMap<i64, &'static str>) -> Op
 }
 
 const ACC: [i64; 3] = [0, 3, 2]; // AX, BX, DX
+
+/// Return the fallthrough predicate and forward skip. The caller validates
+/// incoming edges, enclosing block bounds and the six-byte declaration.
+pub fn condition(code: &[MInsn], ctx: &Facts) -> Option<(usize, String, i64)> {
+    let head = code.get(..8)?;
+    if helper(&head[6], ctx.system?, &ctx.helpers)? != "real_compare" {
+        return None;
+    }
+    let mut next = head[0].addr;
+    for (i, ins) in head.iter().enumerate() {
+        if !(0..=0xffff).contains(&next) || ins.addr != next || ins.reloc != (i == 6)
+            || ins.far_call.is_some() != (i == 6) || ins.branch_target.is_some() != (i == 7)
+        {
+            return None;
+        }
+        next = ins.end();
+    }
+    let left = triple(head, ACC, load)?.name(6)?;
+    let (right, _) = crate::s1b_help::real_const(head, 3, (1, 6, 7))?;
+    let jump = &head[7];
+    let &[0x72..=0x77, disp] = jump.raw.as_slice() else { return None };
+    let mut relation = crate::s1b_help::real_skip_jcc(jump.id, &jump.raw)?;
+    let mut target = next + i64::from(disp as i8);
+    if jump.branch_target != Some(target) || target <= next || target > 0xffff {
+        return None;
+    }
+    let mut count = 8;
+    // A long skip branches into the body on success, over the near jump.
+    if let Some(long) = code.get(8).filter(|i| disp == 3 && i.raw.first() == Some(&0xe9)) {
+        let &[_, lo, hi] = long.raw.as_slice() else { return None };
+        if long.addr != next || long.reloc || long.far_call.is_some() {
+            return None;
+        }
+        target = long.end() + i64::from(i16::from_le_bytes([lo, hi]));
+        if long.branch_target != Some(target) || target <= long.end() || target > 0xffff {
+            return None;
+        }
+        relation = crate::s1b_help::rel_not(relation)?;
+        count += 1;
+    }
+    Some((count, format!("{left} {relation} {right}"), target))
+}
 
 fn decode(code: &[MInsn], system: i64, helpers: &BTreeMap<i64, &'static str>) -> Option<(usize, String)> {
     let src = triple(code, ACC, load)?;
@@ -151,6 +193,29 @@ mod tests {
         let mut bytes = vec![0x8b, 0x46, 0xfa, 0x8b, 0x5e, 0xfc, 0x8b, 0x56, 0xfe];
         bytes.extend_from_slice(tail);
         disassemble_rs(&bytes, 0, &[call + 3].into())
+    }
+
+    #[test]
+    fn real_comparison_short_and_long_skips() {
+        let mut ctx = Facts::default();
+        ctx.system = Some(1);
+        ctx.helpers.insert(2, "real_compare");
+        let mut code = sample(&[
+            0xb9, 0x80, 0, 0x31, 0xf6, 0x31, 0xff, 0x9a, 2, 0, 1, 0,
+            0x73, 3, 0xe9, 0x90, 0,
+        ], 16);
+        assert_eq!(condition(&code, &ctx), Some((9, "L0006 >= 0.5".into(), 170)));
+        let short = sample(&[
+            0xb9, 0x80, 0, 0x31, 0xf6, 0x31, 0xff, 0x9a, 2, 0, 1, 0, 0x73, 6,
+        ], 16);
+        assert_eq!(condition(&short, &ctx), Some((8, "L0006 < 0.5".into(), 29)));
+        code[8].reloc = true;
+        assert_eq!(condition(&code, &ctx), None);
+        code[8].reloc = false;
+        code[7].branch_target = Some(0);
+        assert_eq!(condition(&code, &ctx), None);
+        ctx.helpers.insert(2, "real_sub");
+        assert_eq!(condition(&short, &ctx), None);
     }
 
     #[test]

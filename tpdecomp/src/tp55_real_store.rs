@@ -3,7 +3,7 @@
 use crate::s6::MInsn;
 use crate::tp55_context::Facts;
 
-fn index(load: &[u8]) -> Option<String> {
+pub(crate) fn index(load: &[u8]) -> Option<String> {
     let disp = match *load {
         [0x8b, 0x3e, lo, hi] => {
             let offset = u16::from_le_bytes([lo, hi]);
@@ -20,9 +20,36 @@ fn index(load: &[u8]) -> Option<String> {
     }
 }
 
+// Three adjacent local Integer assignments alone do not establish a Real.
+// Look for a nearby load of the same words into the Real argument registers.
+fn local(code: &[MInsn], d: u8) -> Option<(String, [u8; 6])> {
+    let disp = i16::from(d as i8);
+    if disp > -6 {
+        return None;
+    }
+    let mut raw = [0; 6];
+    for (i, ins) in code[..3].iter().enumerate() {
+        let &[0xc7, 0x46, off, a, b] = ins.raw.as_slice() else {
+            return None;
+        };
+        if off != d + 2 * i as u8 {
+            return None;
+        }
+        raw[2 * i..2 * i + 2].copy_from_slice(&[a, b]);
+    }
+    let loads = [[0x8b, 0x46, d], [0x8b, 0x5e, d + 2], [0x8b, 0x56, d + 4]];
+    let found = code[3..].windows(3).take(16).any(|w| {
+        w.iter().all(|ins| !ins.reloc && ins.branch_target.is_none())
+            && w.windows(2).all(|p| p[0].end() == p[1].addr)
+            && w.iter().map(|ins| ins.raw.as_slice()).eq(loads)
+    });
+    found.then(|| (format!("L{:04X}", -disp), raw))
+}
+
 fn immediate(code: &[MInsn]) -> Option<(usize, String)> {
     let first = code.first()?.raw.as_slice();
     let (start, mode, subscript) = match first {
+        [0xc7, 0x46, _, _, _] => (0, 0x46, None),
         [0xc7, 0x06, ..] => (0, 0x06, None),
         _ => {
             let subscript = index(first)?;
@@ -40,13 +67,27 @@ fn immediate(code: &[MInsn]) -> Option<(usize, String)> {
     {
         return None;
     }
+    let (dst, raw) = if mode == 0x46 {
+        local(code, first[2])?
+    } else {
+        global(&span[start..], mode, subscript)?
+    };
+    // A Pascal zero literal would lose any nonzero mantissa or sign bytes.
+    if raw[0] == 0 && raw != [0; 6] {
+        return None;
+    }
+    let value = crate::s1b_help::real_literal(&raw);
+    Some((span.len(), format!("{dst} := {value};")))
+}
+
+fn global(span: &[MInsn], mode: u8, subscript: Option<String>) -> Option<(String, [u8; 6])> {
     let mut raw = [0; 6];
-    let &[0xc7, _, lo, hi, _, _] = span[start].raw.as_slice() else {
+    let &[0xc7, _, lo, hi, _, _] = span[0].raw.as_slice() else {
         return None;
     };
     let base = u16::from_le_bytes([lo, hi]);
     base.checked_add(5)?;
-    for (i, ins) in span[start..].iter().enumerate() {
+    for (i, ins) in span.iter().enumerate() {
         let &[0xc7, operand, lo, hi, a, b] = ins.raw.as_slice() else {
             return None;
         };
@@ -56,17 +97,12 @@ fn immediate(code: &[MInsn]) -> Option<(usize, String)> {
         }
         raw[2 * i..2 * i + 2].copy_from_slice(&[a, b]);
     }
-    // A Pascal zero literal would lose any nonzero mantissa or sign bytes.
-    if raw[0] == 0 && raw != [0; 6] {
-        return None;
-    }
     // A biased displacement can coincide with a different scalar's address.
     let dst = match subscript {
         Some(i) => format!("RA{base:04X}[{i}]"),
         None => format!("R{base:04X}"),
     };
-    let value = crate::s1b_help::real_literal(&raw);
-    Some((span.len(), format!("{dst} := {value};")))
+    Some((dst, raw))
 }
 
 /// The caller checks incoming edges and reconciles inferred storage types.
@@ -89,6 +125,21 @@ mod tests {
 
     fn decode(bytes: &[u8]) -> Vec<MInsn> {
         disassemble_rs(bytes, 0, &Default::default())
+    }
+
+    #[test]
+    fn local_needs_matching_real_load() {
+        let mut code = decode(&[
+            0xc7, 0x46, 0xf8, 0x81, 0, 0xc7, 0x46, 0xfa, 0, 0, 0xc7, 0x46, 0xfc, 0, 0,
+            0x90, 0x8b, 0x46, 0xf8, 0x8b, 0x5e, 0xfa, 0x8b, 0x56, 0xfc,
+        ]);
+        assert_eq!(immediate(&code), Some((3, "L0008 := 1.0;".into())));
+        assert!(immediate(&code[..6]).is_none());
+        code[6].raw[2] = 0xfe;
+        assert!(immediate(&code).is_none());
+        code[6].raw[2] = 0xfc;
+        code[2].reloc = true;
+        assert!(immediate(&code).is_none());
     }
 
     #[test]

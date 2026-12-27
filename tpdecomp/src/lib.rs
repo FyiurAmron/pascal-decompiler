@@ -129,6 +129,7 @@ mod tp55_procs;
 mod tp55_ptr_store;
 mod tp55_put_image;
 mod tp55_random;
+mod tp55_real_array;
 mod tp55_real_ops;
 mod tp55_real_store;
 mod tp55_records;

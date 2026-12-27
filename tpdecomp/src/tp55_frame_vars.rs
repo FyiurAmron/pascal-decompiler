@@ -2,12 +2,14 @@
 
 use crate::s1a::bp_operands;
 use crate::s6::MInsn;
+use std::collections::BTreeSet;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Access {
     Unknown,
     Byte,
     Integer,
+    Real,
     Conflict,
 }
 
@@ -53,28 +55,73 @@ fn observe(slots: &mut [Access], insn: &MInsn) -> Option<usize> {
     Some(0)
 }
 
-// TP 5.5 transfers a Real through AX:BX:DX. Never split the same six
-// bytes into three independent Integer declarations.
-fn block_real(slots: &mut [Access], code: &[MInsn]) {
-    for window in code.windows(3) {
-        let mut depth = 0;
-        let transfer = window.iter().zip([(0, 0), (3, 2), (2, 4)]).all(|(insn, (reg, delta))| {
-            let [op @ (0x8b | 0x89), mode, ..] = insn.raw.as_slice() else {
-                return false;
-            };
-            if *op != window[0].raw[0] || (mode >> 3) & 7 != reg {
-                return false;
+// A constant triple is compatible with a Real, but only AX:BX:DX
+// transfers provide evidence for declaring one.
+fn triple(code: &[MInsn], targets: &BTreeSet<i64>) -> Option<(usize, bool)> {
+    let op = *code.first()?.raw.first()?;
+    let regs = match op {
+        0x89 | 0x8b => [0, 3, 2],
+        0xc7 => [0; 3],
+        _ => return None,
+    };
+    let mut base = 0;
+    for (i, reg) in regs.into_iter().enumerate() {
+        let insn = code.get(i)?;
+        if insn.reloc || insn.raw.first() != Some(&op)
+            || (i > 0 && (code[i - 1].end() != insn.addr || targets.contains(&insn.addr)))
+        {
+            return None;
+        }
+        let disp = match &insn.raw[1..] {
+            [m, d, ..] if *m == 0x46 | reg << 3 => i64::from(*d as i8),
+            [m, a, b, ..] if *m == 0x86 | reg << 3 => i64::from(i16::from_le_bytes([*a, *b])),
+            _ => return None,
+        };
+        if i == 0 {
+            base = disp;
+        } else if disp != base + 2 * i as i64 {
+            return None;
+        }
+    }
+    Some((usize::try_from(-base).ok()?, op != 0xc7))
+}
+
+fn mark_reals(slots: &mut [Access], code: &[MInsn], reserved: usize) {
+    let targets = code.iter().filter_map(|i| i.branch_target).collect();
+    let mut candidates = BTreeSet::new();
+    let mut owners = vec![None; slots.len()];
+    let mut pos = 0;
+    while pos < code.len() {
+        if let Some((depth, transfer)) = triple(&code[pos..], &targets)
+            .filter(|(d, _)| *d >= 6 && *d <= slots.len() && d % 2 == 0)
+        {
+            if transfer {
+                candidates.insert(depth);
             }
-            let Some(&(offset, 2)) = bp_operands(insn.id, &insn.op_str).first() else {
-                return false;
-            };
-            if reg == 0 {
-                depth = -offset;
+            for owner in &mut owners[depth - 6..depth] {
+                if *owner.get_or_insert(depth) != depth {
+                    *owner = Some(0);
+                }
             }
-            offset == -depth + delta
-        });
-        if transfer && (6..=slots.len() as i64).contains(&depth) {
-            slots[depth as usize - 6..depth as usize].fill(Access::Conflict);
+            pos += 3;
+        } else {
+            let insn = &code[pos];
+            for (off, _) in bp_operands(insn.id, &insn.op_str) {
+                if off < 0 && -off <= slots.len() as i64 {
+                    owners[(-off - 1) as usize] = Some(0);
+                }
+            }
+            pos += 1;
+        }
+    }
+    for depth in candidates {
+        let span = depth - 6..depth;
+        let clean = span.start >= reserved
+            && owners[span.clone()].iter().all(|o| *o == Some(depth))
+            && slots[span.clone()].iter().all(|s| *s == Access::Integer);
+        slots[span].fill(Access::Conflict);
+        if clean {
+            slots[depth - 1] = Access::Real;
         }
     }
 }
@@ -115,12 +162,13 @@ pub fn declarations(code: &[MInsn], locals: i64, result: Option<&str>) -> Vec<St
             break;
         }
     }
-    block_real(&mut slots, code);
+    mark_reals(&mut slots, code, reserved);
     let mut lines = Vec::new();
     let mut cursor = implicit;
     for depth in reserved + 1..=size {
         let (width, ty) = match slots[depth - 1] {
             Access::Byte => (1, "Byte"),
+            Access::Real => (6, "Real"),
             Access::Integer if depth % 2 == 0 && depth - 2 >= reserved
                 && slots[depth - 2] == Access::Integer => (2, "Integer"),
             _ => continue,
@@ -144,7 +192,17 @@ mod tests {
     #[test]
     fn real_transfer_is_not_three_scalars() {
         let code = decode(&[0x8b, 0x46, 0xfa, 0x8b, 0x5e, 0xfc, 0x8b, 0x56, 0xfe]);
-        assert_eq!(declarations(&code, 6, None), ["Reserved0006: array[1..6] of Byte;"]);
+        assert_eq!(declarations(&code, 6, None), ["L0006: Real;"]);
+        let stores = decode(&[0x89, 0x46, 0xfa, 0x89, 0x5e, 0xfc, 0x89, 0x56, 0xfe]);
+        assert_eq!(declarations(&stores, 6, None), ["L0006: Real;"]);
+        for extra in [&[0x8b, 0x46, 0xfc][..], &[0x88, 0x46, 0xff], &[0x8d, 0x7e, 0xfa]] {
+            let mut mixed = code.clone();
+            mixed.extend(decode(extra));
+            assert_eq!(declarations(&mixed, 6, None), ["Reserved0006: array[1..6] of Byte;"]);
+        }
+        let mut branch = code.clone();
+        branch[0].branch_target = Some(branch[1].addr);
+        assert!(!declarations(&branch, 6, None).iter().any(|s| s.contains("Real")));
     }
 
     #[test]
