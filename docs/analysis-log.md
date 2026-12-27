@@ -13304,7 +13304,7 @@ at (8, 0) and (25, 0) throughout and are omitted.
   Four short branches in TPD0176 now name their targets across Pascal
   conditionals. These are still assembly. Keeping procedure labels inside
   contiguous assembler runs also changes the number of delimiters.
-  At 020f1179 static TPC 7.0 reproduced SHA-256
+  At cfc21664 static TPC 7.0 reproduced SHA-256
   `b30b936253dcc7d43d8f7ed370c433e5ac169871edd078d2b1dd5100af332b0d`.
   The seven linked application sources have 821 assembly lines in 69
   blocks, down from 1,671 in 251. Excluding labels and delimiters leaves
@@ -13350,7 +13350,7 @@ at (8, 0) and (25, 0) throughout and are omitted.
   9F99-9FB8 uses XOR AX,AX before storing a Word, whereas the four
   isolated TPD0176 resets use C7 46 disp8 00 00. This comparison alone
   does not establish how the original source expressed the resets.
-- 2026-12-27 DIGIWARR.EXE: the `-B -GD` line map for the 8922eccd
+- 2026-12-27 DIGIWARR.EXE: the `-B -GD` line map for the b01a589a
   reconstruction identifies 635 BASM operations. Decoding the original
   bytes at those addresses gives one matching instruction per operation,
   1,160 bytes in all. The other 186 lines are 48 labels and 138 block
@@ -13488,8 +13488,8 @@ at (8, 0) and (25, 0) throughout and are omitted.
   using stock System without SYSTEM.TPU, SYSLINK.PAS or SYSLINK.OBJ.
   The verifier retains the recovered project unless the stock control
   matches the entire executable. The seven linked application sources
-  dropped from 2,652 assembly lines in 371 blocks at 9be789c9 to 1,671
-  in 251 at 7a750af7. TPD0176 had 513 lines, TPD0BB0 41, TPD0C6B 821,
+  dropped from 2,652 assembly lines in 371 blocks at 6874ed60 to 1,671
+  in 251 at d7a0fef7. TPD0176 had 513 lines, TPD0BB0 41, TPD0C6B 821,
   TPD174C 291 and TPD1A2A 5. The ordinary plan had 28 gotos and ten
   raw System calls in TPD174C. The linked project had zero raw System
   calls. Pascal table reads kept the initialized prefix live after the
@@ -13502,7 +13502,7 @@ at (8, 0) and (25, 0) throughout and are omitted.
 - 2026-12-27 DIGIWARR.EXE: static TPC 7.0 reproduced SHA-256
   `b30b936253dcc7d43d8f7ed370c433e5ac169871edd078d2b1dd5100af332b0d`.
   The seven linked application sources fell from 3,649 assembly lines in
-  432 blocks at 51503dc8 to 2,652 in 371. TPD0176 had 848 lines, TPD0BB0
+  432 blocks at b5df62a3 to 2,652 in 371. TPD0176 had 848 lines, TPD0BB0
   41, TPD0C6B 1,182, TPD174C 576 and TPD1A2A 5. The ordinary source plan
   had 50 gotos and 18 raw System calls. Linking reduced the latter to
   six in TPD0C6B and two in TPD174C. P0CB7 keeps the record pointer
@@ -13515,7 +13515,7 @@ at (8, 0) and (25, 0) throughout and are omitted.
 - 2026-12-27 DIGIWARR.EXE: static TPC 7.0 matched SHA-256
   `b30b936253dcc7d43d8f7ed370c433e5ac169871edd078d2b1dd5100af332b0d`.
   The seven linked application sources went from 5,217 assembly lines
-  in 497 blocks at a932d956 to 3,649 in 432. TPD0176 had 1,162 lines,
+  in 497 blocks at b5df62a3 to 3,649 in 432. TPD0176 had 1,162 lines,
   TPD0BB0 41, TPD0C6B 1,662, TPD174C 779 and TPD1A2A 5. The ordinary
   source plan had 61 gotos and 50 raw System calls (11, 22 and 17 in
   TPD0176, TPD0C6B and TPD174C); the linked counts were 11, 22 and 7.
@@ -13531,7 +13531,7 @@ at (8, 0) and (25, 0) throughout and are omitted.
 - 2026-12-27 DIGIWARR.EXE: static TPC 7.0 matched the original SHA-256
   `b30b936253dcc7d43d8f7ed370c433e5ac169871edd078d2b1dd5100af332b0d`.
   The seven linked application sources went from 6,555 assembly lines
-  in 602 blocks at 6d755f72 to 5,217 in 497. TPD0176 had 1,600 lines,
+  in 602 blocks at f246f296 to 5,217 in 497. TPD0176 had 1,600 lines,
   TPD0BB0 41, TPD0C6B 2,628, TPD174C 943 and TPD1A2A 5. The ordinary
   source plan had 68 gotos and 81 raw System calls (14, 50 and 17 in
   TPD0176, TPD0C6B and TPD174C); the linked counts were 14, 50 and 7.
@@ -13563,6 +13563,10 @@ at (8, 0) and (25, 0) throughout and are omitted.
   and the full executable. Against a81f41d0 the linked TPD0C6B source
   fell from 4,678 to 4,571 assembly lines. The source plan dropped five
   gotos. The BOMBKI main smoke took 0.482 s.
+- 2026-12-27 Squashed history: entries of this date for DIGIWARR.EXE
+  and BUBBLE.EXE name the squashed commit that contains each measured change.
+  Their figures were measured on the original commits, so a checkout of
+  the squashed one can give other counts.
 - 2026-12-27 Synthetic links: 36 more probe EXEs rebuild exactly. The
   remaining 42 include nine without a build. Probe assembly fell from
   5,735 instructions to 5,582. TPC drops an unused var section: measuring
@@ -13611,7 +13615,29 @@ at (8, 0) and (25, 0) throughout and are omitted.
   untyped Pointer, and Pad locals drop from 177 to 110. OTCHLAN.EXE,
   DIGIWARR.EXE, BOMBKI.EXE and the 143 programs of `corpus/synthetic` link
   as before. A source with `{$R+}` keeps its types.
-- 2026-12-27 BUBBLE.EXE: `tests/de.sh BUBBLE.EXE` at 65d05eb9
+- 2026-12-27 BUBBLE.EXE: `tests/de.sh BUBBLE.EXE` reported 1,355
+  Pascal and 747 assembly lines (64.5% Pascal) in the main listing.
+  Graph.PutImage pointer arrays and Graph.OutTextXY arguments raised
+  U0449 to 182 of 278 matched instructions. The standalone BOMBKI
+  main smoke took 0.442 s wall.
+- 2026-12-27 BUBBLE.EXE: the TP 5.5 renderer at cf134586 matched
+  4,501 of 5,925 near body instructions. A separate Rust probe placed
+  161 emitted inline blocks on instruction boundaries (1,413 raw
+  instructions, 3,635 bytes); 11 result loads are implicit. The
+  1,499 bytes outside these bodies remain separate. The U0449 listing
+  matched 109 of 278 body instructions in ten checked far routines.
+  These counts measure pattern matches. The project still contains
+  unresolved symbols, raw branches and provisional storage types.
+
+  P1BFB and P2CB3 account for 768 and 561 matched instructions.
+  Substituting these generated routines into the Pascal control after
+  external name binding and Boolean assignment conversion reproduced
+  the stock control executable. Repeating the substitution with the
+  recovered libraries and four reserved sprite bytes reproduced the
+  previous raw link. Graph table restoration and relocation normalization
+  yielded an exact match to the original corpus EXE. The rest of the
+  application in these comparisons came from the manual control.
+- 2026-12-27 BUBBLE.EXE: `tests/de.sh BUBBLE.EXE` at 34441ff6
   reported 624 Pascal and 1,361 assembly lines (31.4% Pascal).
   `segments.txt` records 1,825 instructions matched by statement
   patterns out of 5,925 body instructions in 35 checked near routines.

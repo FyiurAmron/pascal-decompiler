@@ -31,9 +31,11 @@ build/target/release/tpdecomp corpus/BOMBKI/BOMBKI.EXE -m -v -o build/BOMBKI.PAS
 
 For TP 5.5 executables, `-p` writes a partial Pascal listing and
 `segments.txt` with segment boundaries, procedure offsets, inferred
-storage widths and string literals. Checked frames can expose counted
-loops, direct assignments and calls. The listing can contain unresolved
-names and inline bytes. It is not link-verified. The independent
+storage widths and string literals. Checked far procedures can produce
+additional `Uxxxx.PAS` unit listings. The main and unit counts are
+separate. Recovered statements include array accesses, nested function
+calls, typed file operations, loops and case arms. The listing can
+contain unresolved names and inline bytes. It is not link-verified. The independent
 [BUBBLE Pascal control](tests/fixtures/tp55/bubble/README.md) shows
 the application source used for compiler comparisons.
 

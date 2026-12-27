@@ -5,9 +5,11 @@ No explanations, finished items or narration shall be placed here.
 
 ### BUBBLE.EXE
 
-- Extend automatic TP 5.5 recovery to indexed operands, typed files,
-  string arguments, function expressions and unit interfaces. Compare
-  generated programs with the separate Pascal compiler control.
+- Recover indexed Real arithmetic and comparisons in P024C, P1465 and
+  P0E86, pointer arrays in U0449 and string editing in P33A8.
+- Reconcile inferred array bounds, globals, local storage and unit
+  signatures across TP 5.5 procedures. Compile the generated project
+  and compare it with the separate Pascal compiler control.
 - Recognize the linked System and Graph variants and verify rebuilt
   programs against linear relocation sites and the original load image.
 
