@@ -11970,6 +11970,9 @@ impl Engine {
     }
 
     pub fn attempt_if_delete(&mut self, pos: i64) -> RowVerdict {
+        if let Some(stop) = self.local_row_operation(pos) {
+            return RowVerdict::Commit(stop);
+        }
         let first = crate::span::at(&self.insns, pos);
         if first.id != X86_INS_LES
             || first.reloc

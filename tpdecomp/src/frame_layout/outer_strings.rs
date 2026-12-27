@@ -67,6 +67,15 @@ fn address(code: &[MInsn], at: usize, hops: usize) -> Option<(usize, usize, i64,
 }
 
 impl Evidence {
+    // A Text read supplies the capacity, and an independent output or
+    // second read confirms the row pitch. Use the same complete-pad
+    // checks as for strings referenced by a nested procedure.
+    pub(crate) fn local_io(&mut self, folded: i64, stride: i64, read: bool) {
+        let uses = self.0.entry((folded, stride)).or_default();
+        uses.count += 1;
+        uses.assigned |= read;
+    }
+
     pub(crate) fn observe(&mut self, code: &[MInsn], hops: usize, ctx: &SpanCtx) {
         if hops == 0 || !ctx.g_plus {
             return;

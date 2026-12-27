@@ -237,7 +237,8 @@ pub fn trim_local_declarations(
     }
     if let Some(end) = saved_bound_base(shapes, body) {
         if end < temps { return Err("for-books"); }
-        let (mut trimmed, names) = partition_locals(body, end, temps, evidence).ok_or("for-books")?;
+        let (mut trimmed, mut names) = partition_locals(body, end, temps, evidence).ok_or("for-books")?;
+        crate::s1b_rows::frame_readln::declare_rows(body, ctx, &mut trimmed, &mut names);
         let lost = ctx.frame_locals.iter().any(|(&depth, (name, _))| {
             if depth <= end { !keeps_name(&names, depth, name) } else { referenced(name) }
         });
@@ -280,7 +281,8 @@ pub fn trim_local_declarations(
             && ctx.frame_locals.get(depth).is_some_and(|(_, kind)| kind == "pointer"));
         // Keep transfer extents when trimming: separately addressed
         // elements still belong to their buffer.
-        if let Some((trimmed, names)) = partition_locals(body, end, temps, &evidence) {
+        if let Some((mut trimmed, mut names)) = partition_locals(body, end, temps, &evidence) {
+            crate::s1b_rows::frame_readln::declare_rows(body, ctx, &mut trimmed, &mut names);
             if !ctx.frame_locals.iter().any(|(&depth, (name, _))| {
                 !keeps_name(&names, depth, name) && referenced(name)
             }) {

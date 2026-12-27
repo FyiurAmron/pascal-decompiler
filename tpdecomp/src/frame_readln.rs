@@ -6,6 +6,10 @@ use crate::s6::MInsn;
 use crate::x86_ids::X86_INS_LCALL;
 use crate::index_expr::{parse, Expr, LiveDi, Source, Widen};
 
+#[path = "local_rows.rs"]
+mod local_rows;
+pub(crate) use local_rows::declare_rows;
+
 pub(crate) struct RowRead {
     file: i64,
     index: i64,
@@ -123,7 +127,11 @@ impl Engine {
 
     pub(super) fn frame_readln(&mut self, pos: i64) -> Option<i64> {
         let code = self.insns.get(pos as usize..)?;
-        let (file, string, count, alias) = if let Some(row) = row_read(code, &self.ctx) {
+        let mut operation = "ReadLn";
+        let (file, string, count, alias) = if let Some((file, row, read)) = local_rows::io(code, &self.ctx) {
+            if !read { operation = "WriteLn"; }
+            (file, row.element(&self.ctx)?, 10, None)
+        } else if let Some(row) = row_read(code, &self.ctx) {
             let (index, kind) = self.ctx.frame_locals.get(&row.index)?;
             if kind != "byte" || !self.has_link() { return None }
             let key = self.unit_string_row_key(row.hops, row.key)?;
@@ -143,7 +151,7 @@ impl Engine {
         let start = code[0].addr;
         let end = code[count - 1].end();
         let stop = self.take_rtl(pos, end - start)?;
-        let line = format!("  ReadLn({file}, {string});");
+        let line = format!("  {operation}({file}, {string});");
         if line.len() > STATEMENT_CAP || stop != pos + count as i64 {
             return None;
         }
