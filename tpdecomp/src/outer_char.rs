@@ -83,6 +83,23 @@ fn row_indices(code: &[MInsn]) -> Option<()> {
 }
 
 impl Engine {
+    pub(super) fn child_upcase(&mut self, pos: i64) -> Option<i64> {
+        let code = self.insns.get(pos as usize..pos as usize + 5)?;
+        if code[0].raw != [0x55] || code[2].raw != [0x50] || !self.is_helper(&code[3], "upcase")
+            || !code[3].reloc || code[1..].iter().any(|i| self.label_addrs.contains(&i.addr))
+        { return None }
+        let (target, _) = self.scalar_link_target(pos as usize)?;
+        let [link] = self.ctx.params.get(&target)?.as_slice() else { return None };
+        if !link.is_link || link.offset != 4 || link.size != 2 || self.ctx.results.get(&target)? != "Byte"
+            || self.ret_of.get(&target) != Some(&2) || self.ctx.declined_calls.contains_key(&target)
+        { return None }
+        let depth = self.frame_disp(pos + 4, 0x88, 0)?;
+        let dest = self.scalar_local_text(-depth, &["byte"])?;
+        let name = crate::s1b_help::own_name(&self.ctx, target);
+        let stop = self.straight_group(pos, 5)?;
+        self.commit_line(pos, stop, format!("  {dest} := Ord(UpCase(Char({name})));"))
+    }
+
     // A one-based array folds the bias into [BP+DI+disp]. Keep the byte
     // buffer intact for file I/O and add the alias only on commit.
     pub(crate) fn frame_char_cell(&self, code: &[MInsn]) -> Option<(String, String, String)> {
