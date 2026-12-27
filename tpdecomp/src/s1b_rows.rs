@@ -22464,6 +22464,16 @@ impl Engine {
                     });
                 if let Some((name, _)) = param {
                     name
+                } else if disp > 0 && self.ctx.g_plus && width == 2
+                    && (mode == 1 || disp > i8::MAX as i64)
+                    && frame_scale::update_flags_dead(&self.insns[pos as usize + 1..], false)
+                {
+                    // Unit rows can resolve a scalar parameter without the
+                    // expression stack. Leave flag-dependent steps in BASM.
+                    let Some(name) = self.scalar_slot(disp, "word")
+                        .or_else(|| self.scalar_slot(disp, "integer"))
+                    else { return RowVerdict::Skip };
+                    name
                 } else {
                     if disp >= 0 {
                         return RowVerdict::Skip;

@@ -1,4 +1,4 @@
-//! G+ scalar arithmetic ending in a direct frame store.
+//! G+ scalar arithmetic ending in a direct frame or DS store.
 
 use crate::s1b::{Engine, STATEMENT_CAP};
 use crate::s1b_help::{imul_immediate, index_operand, shift_immediate, value_param, word_ref_text, ImulSource};
@@ -20,7 +20,7 @@ fn frame_operand(ins: &MInsn, opcode: u8) -> Option<i64> {
 // A following Jcc, ADC, PUSHF etc. can still observe an arithmetic update
 // across register loads or argument setup. Stop at a new flag producer
 // or the procedure boundary; do not follow unknown control flow.
-fn update_flags_dead(rest: &[MInsn], writes_carry: bool) -> bool {
+pub(super) fn update_flags_dead(rest: &[MInsn], writes_carry: bool) -> bool {
     for ins in rest {
         match ins.mnemonic.as_str() {
             "mov" | "lea" | "les" | "lds" | "push" | "pop" | "xchg" | "cbw" | "cwd"
@@ -130,6 +130,33 @@ impl Engine {
         if cwd.raw != [0x99] || idiv.raw != [0xf7, 0xf9] || swap.raw != [0x92] { return None }
         let dst = self.scalar_slot(frame_operand(store, 0x88)?, "byte")?;
         Some((prefix + 5, format!("  {dst} := ({sum}) mod {};", divisor(cx)?)))
+    }
+
+    fn signed_word_difference(&self, code: &[MInsn]) -> Option<String> {
+        let [load, sub, store, rest @ ..] = code else { return None };
+        let left = self.scalar_slot(frame_operand(load, 0x8b)?, "word")?;
+        let right = self.scalar_slot(frame_operand(sub, 0x2b)?, "word")?;
+        let dst = self.scalar_slot(frame_operand(store, 0x89)?, "integer")?;
+        if !update_flags_dead(rest, true) { return None }
+        Some(format!("  {dst} := Integer({left}) - Integer({right});"))
+    }
+
+    // TPC saves the signed magnitude in DX before loading the minuend.
+    fn biased_absolute_update(&self, code: &[MInsn]) -> Option<String> {
+        let [load, add, cwd, xor, sign, save, imm, sub, store, rest @ ..] = code else { return None };
+        let &[5, lo, hi] = add.raw.as_slice() else { return None };
+        let bias = i16::from_le_bytes([lo, hi]);
+        let &[0xb8, lo, hi] = imm.raw.as_slice() else { return None };
+        let base = i16::from_le_bytes([lo, hi]);
+        let d = frame_operand(load, 0x8b)?;
+        if bias < 3 || base <= 0 || cwd.raw != [0x99] || xor.raw != [0x31, 0xd0]
+            || sign.raw != [0x29, 0xd0] || save.raw != [0x8b, 0xd0] || sub.raw != [0x2b, 0xc2]
+            || d != frame_operand(store, 0x89)? || !update_flags_dead(rest, true)
+        {
+            return None;
+        }
+        let name = self.scalar_slot(d, "integer")?;
+        Some(format!("  {name} := {base} - Abs({name} + {bias});"))
     }
 
     fn integer_param_delta(&self, code: &[MInsn]) -> Option<String> {
@@ -276,6 +303,9 @@ impl Engine {
             0x8a if w.get(1)?.raw == [0x30, 0xe4] => (16, self.scaled_halves(w.get(..16)?)?),
             0x8a if w.get(2)?.raw == [0x99] => (11, self.mixed_param_sum(w.get(..11)?)?),
             0x8a => self.signed_byte_sum(w)?,
+            0x8b if w.get(1)?.raw.first() == Some(&0x2b) => (3, self.signed_word_difference(w)?),
+            0x8b if w.get(1)?.raw.first() == Some(&5) && w.get(2)?.raw == [0x99] =>
+                (9, self.biased_absolute_update(w)?),
             0x8b if matches!(w.get(1)?.raw.first(), Some(5 | 0x2d)) => (3, self.integer_param_delta(w)?),
             0x8b if w.get(1)?.raw == [0x40] => (4, self.add_two(w)?),
             0x69 | 0x6b | 0x8b => self.scaled_word(w)?,
@@ -306,9 +336,17 @@ impl Engine {
             Some(format!("{name} * {factor}"))
         };
         let raw = |n: usize| Some(w.get(n)?.raw.as_slice());
+        let gap = |n| {
+            let &[0xa3, lo, hi] = raw(n)? else { return None };
+            self.array_gap_word(u16::from_le_bytes([lo, hi]).into())
+        };
         let (add, lhs) = if let &[0x8b, 0x46, d] = raw(0)? {
             let source = word(d)?;
             match raw(1)? {
+                [0xa3, ..] if (4..128).contains(&d) => {
+                    let src = self.scalar_slot(d.into(), "word")?;
+                    return Some((2, format!("  {} := {src};", gap(1)?)));
+                }
                 [0xc1, ..] => {
                     let shift = shift_immediate(&w[1])?;
                     if shift.rm != 0xc0 || !matches!(shift.op, "shl" | "shr")
@@ -323,6 +361,9 @@ impl Engine {
                     if raw(5)? == [0x89, 0x46, d] {
                         return Some((6, format!("  {source} := {rem};")));
                     }
+                    if raw(5)?.first() == Some(&0xa3) {
+                        return Some((6, format!("  {} := {rem};", gap(5)?)));
+                    }
                     (5, rem)
                 }
                 _ => return None,
@@ -335,6 +376,12 @@ impl Engine {
             (1, product(&w[0])?)
         };
         let &[3, 0x46, rhs] = raw(add)? else { return None };
+        if add == 2 && raw(add + 1)?.first() == Some(&0xa3) {
+            self.scalar_slot(frame_operand(&w[0], 0x8b)?, "word")?;
+            let rhs = self.scalar_slot(i64::from(rhs as i8), "word")?;
+            if !update_flags_dead(&w[add + 2..], true) { return None }
+            return Some((4, format!("  {} := {lhs} + {rhs};", gap(3)?)));
+        }
         let &[0x89, 0x46, dst] = raw(add + 1)? else { return None };
         Some((add + 2, format!("  {} := {lhs} + {};", word(dst)?, word(rhs)?)))
     }
@@ -482,6 +529,66 @@ mod tests {
     }
 
     #[test]
+    fn unit_word_parameter_step_leaves_the_loop_test_intact() {
+        let mut e = scan(&[
+            0xff, 0x46, 10, 0x8a, 0x46, 0xff, 0x3a, 0x46, 0xfe, 0x75, 0xf5,
+        ]);
+        assert_eq!(e.attempt_incdec(0), RowVerdict::Commit(1));
+        assert_eq!(e.found.flats[&0].1, ["  Inc(A0);"]);
+        assert!(!e.consumed.contains(&1));
+
+        let mut e = scan(&[0xff, 0x4e, 8]);
+        e.ctx.slots[1].typename = "Integer".into();
+        assert_eq!(e.attempt_incdec(0), RowVerdict::Commit(1));
+        assert_eq!(e.found.flats[&0].1, ["  Dec(A1);"]);
+    }
+
+    #[test]
+    fn unit_word_step_requires_value_slot_and_dead_flags() {
+        for code in [&[0xff, 0x46, 6][..], &[0xff, 0x86, 10, 0], &[0xff, 0x46, 10, 0x75, 1]] {
+            assert_eq!(scan(code).attempt_incdec(0), RowVerdict::Skip);
+        }
+        let mut e = scan(&[0xff, 0x46, 10]);
+        e.ctx.slots[0].is_var = true;
+        assert_eq!(e.attempt_incdec(0), RowVerdict::Skip);
+    }
+
+    #[test]
+    fn frame_words_store_into_visible_byte_array_gaps() {
+        let code = [
+            0x8b, 0x46, 8, 0xc1, 0xe8, 4, 3, 0x46, 10, 0xa3, 2, 1,
+            0x8b, 0x46, 8, 0x31, 0xd2, 0xb9, 16, 0, 0xf7, 0xf1, 0x92, 0xa3, 0, 2,
+            0x8b, 0x46, 6, 0xa3, 4, 1,
+        ];
+        let mut e = scan(&code);
+        e.ctx.slots[2].typename = "Word".into();
+        e.ctx.program_gaps.insert(0x100, 6);
+        e.ctx.word_array_gaps.insert(0x200);
+        for (pos, stop, line) in [
+            (0, 4, "  Word((@F0100[2])^) := A1 shr 4 + A0;"),
+            (4, 10, "  Word((@F0200)^) := A1 mod 16;"),
+            (10, 12, "  Word((@F0100[4])^) := A2;"),
+        ] {
+            let addr = e.insns[pos as usize].addr;
+            assert_eq!(e.attempt_word_arith(pos), RowVerdict::Commit(stop));
+            assert_eq!(e.found.flats[&addr].1, [line]);
+        }
+    }
+
+    #[test]
+    fn gap_stores_require_visible_complete_words_and_value_slots() {
+        let mut e = scan(b"\x8b\x46\x08\xa3\x04\x01");
+        e.ctx.program_gaps.insert(0x100, 5);
+        assert!(e.frame_scale(0).is_none());
+        e.ctx.program_gaps.insert(0x100, 6);
+        e.ctx.linked_prefix_end = Some(0x102);
+        assert!(e.frame_scale(0).is_none());
+        e.ctx.linked_prefix_end = None;
+        e.ctx.slots[1].is_var = true;
+        assert!(e.frame_scale(0).is_none());
+    }
+
+    #[test]
     fn biased_unsigned_quotient_narrows_only_at_the_store() {
         let prefix = b"\xa1\x60\x00\x2d\x05\x00\x31\xd2\xb9\x0a\x00\xf7\xf1";
         for (depth, store) in [(3, &b"\x88\x46\xfd"[..]), (266, &b"\x88\x86\xf6\xfe"[..])] {
@@ -562,6 +669,22 @@ mod tests {
 
     // Static TPC 7.0 {$G+}: Integer value parameters use AX for these
     // updates; the Word remainder and both byte products also use AX.
+    #[test]
+    fn signed_difference_and_absolute_update_keep_integer_width() {
+        let code = b"\x8b\x46\xfa\x2b\x46\xfe\x89\x46\xfc\
+            \x8b\x46\xfc\x05\x28\x00\x99\x31\xd0\x29\xd0\x8b\xd0\xb8\x32\x00\x2b\xc2\x89\x46\xfc";
+        let mut e = scan(code);
+        assert!(e.frame_scale(0).is_none());
+        assert!(e.frame_scale(3).is_none());
+        e.ctx.frame_locals.get_mut(&4).unwrap().1 = "integer".into();
+        assert_eq!(e.frame_scale(0), Some((3, "  L4 := Integer(L6) - Integer(L2);".into())));
+        assert_eq!(e.frame_scale(3), Some((12, "  L4 := 50 - Abs(L4 + 40);".into())));
+        e.jumpers.insert(3, vec![0]);
+        assert!(e.frame_scale(0).is_none());
+        e.insns[8].raw = vec![0x8b, 0xc2];
+        assert!(e.frame_scale(3).is_none());
+    }
+
     #[test]
     fn signed_parameter_updates_keep_their_store_and_flags() {
         for (opcode, sign) in [(5, "+"), (0x2d, "-")] {

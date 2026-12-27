@@ -1014,7 +1014,13 @@ fn reconstruct_bundle_attempt(
                         block = declarations.units.get(paragraph);
                         for (owner, record) in &declarations.units {
                             if owner == paragraph || layout.units.get(owner).is_some_and(|(name, _)| visible.contains(name)) {
-                                context.program_gaps.extend(record.array_gaps.iter().copied());
+                                for &(at, size) in &record.array_gaps {
+                                    if size == 2 {
+                                        context.word_array_gaps.insert(at);
+                                    } else {
+                                        context.program_gaps.insert(at, size);
+                                    }
+                                }
                                 context.real_gaps.extend(record.real_gaps.iter().copied());
                             }
                         }

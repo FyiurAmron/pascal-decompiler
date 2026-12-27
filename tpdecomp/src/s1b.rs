@@ -282,6 +282,8 @@ pub struct SpanCtx {
     pub variables: IndexMap<i64, (String, String)>,
     /// Named program gaps, or visible unit array gaps and the unit's own Integer gaps.
     pub program_gaps: IndexMap<i64, i64>,
+    /// Two-byte array tails of odd-address fillers. Keep separate from Integer gaps.
+    pub word_array_gaps: std::collections::HashSet<i64>,
     pub real_gaps: std::collections::HashSet<i64>,
     /// Exclusive end of a verified DS:0002 prefix in a trial source unit.
     pub linked_prefix_end: Option<i64>,

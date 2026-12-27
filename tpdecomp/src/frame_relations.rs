@@ -158,6 +158,20 @@ impl Scan<'_> {
     fn relation(&mut self) -> Option<(String, i64)> {
         let start = self.at;
         if matches!(self.engine.insns.get(self.at)?.raw.as_slice(), [0x8b, 0x46 | 0x86, ..]) {
+            if self.engine.insns.get(start + 1)?.raw.first() == Some(&0x3b) {
+                let (left, lhs) = self.cell(0x8b)?;
+                let (right, rhs) = self.cell(0x3b)?;
+                let jump = self.engine.insns.get(self.at)?;
+                if self.link || lhs != "word" || rhs != "word"
+                    || !matches!(jump.raw.as_slice(), [0x7c..=0x7f, 1..=127])
+                {
+                    return None;
+                }
+                self.engine.straight_group(start as i64, 3)?;
+                let op = rel_not(jcc_rel(&jump.mnemonic)?)?;
+                self.at += 1;
+                return Some((format!("Integer({left}) {op} Integer({right})"), jump.branch_target?));
+            }
             return self.absolute_difference();
         }
         let first = self.cell(0x8a)?;
@@ -358,6 +372,19 @@ mod tests {
         assert!(!e.consumed.contains(&16));
         code[7] = 0xc8; // CX cannot supply the DX comparison.
         assert_eq!(engine(&code).frame_relation_guard(0), None);
+    }
+
+    #[test]
+    fn signed_ordering_casts_both_word_locals() {
+        let code = b"\x8b\x46\xfa\x3b\x46\xfc\x7d\x03\xff\x46\xfa";
+        let mut e = engine(code);
+        e.ctx.frame_locals.insert(6, ("L".into(), "word".into()));
+        e.ctx.frame_locals.insert(4, ("R".into(), "word".into()));
+        e.insns[2].raw[0] = 0x73;
+        assert_eq!(e.frame_relation_guard(0), None);
+        e.insns[2].raw[0] = 0x7d;
+        assert_eq!(e.frame_relation_guard(0), Some(3));
+        assert_eq!(e.found.conds[&0], (11, "  if Integer(L) < Integer(R) then".into(), 8));
     }
 
     #[test]

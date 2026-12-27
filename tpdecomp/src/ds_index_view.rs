@@ -68,6 +68,33 @@ pub(crate) fn byte_view(base: i64, stride: i64, start: i64, size: i64, anchor: &
 }
 
 impl Engine {
+    // Unit layout records the actual array declarations, including small
+    // arrays whose size alone would suggest a scalar filler.
+    pub(crate) fn array_gap_word(&self, at: i64) -> Option<String> {
+        if self.ctx.main_body || !(0..=65534).contains(&at)
+            || [at, at + 1].iter().any(|a| self.ctx.variables.contains_key(a))
+        {
+            return None;
+        }
+        let (start, name) = if self.ctx.word_array_gaps.contains(&at) {
+            (at, format!("F{at:04X}"))
+        } else {
+            let storage = Storage::find(&self.ctx, at, true)?;
+            if !storage.gap || storage.size <= 2 || at + 2 > storage.start + storage.size {
+                return None;
+            }
+            (storage.start, storage.name)
+        };
+        if self.ctx.linked_prefix_end.is_some_and(|end| start < end)
+            || self.ctx.frame_locals.values().chain(self.ctx.outer_frames.values().flat_map(|f| f.values()))
+                .any(|(n, _)| n.eq_ignore_ascii_case(&name))
+        {
+            return None;
+        }
+        let cell = if at == start { name } else { format!("{name}[{}]", at - start) };
+        Some(format!("Word((@{cell})^)"))
+    }
+
     // A word can occupy two bytes of a filler, or the low byte of
     // a scalar followed by one padding byte. Do not name a filler
     // replaced by a linked prefix, or cross a live declaration.
