@@ -44,7 +44,7 @@ fn linked_loops_keep_branch_targets_across_new_pascal_statements() {
     let files = &digiwarr_source_plan().sources;
     for (unit, edges) in [
         ("TPD0176.PAS", &["je L9280"][..]),
-        ("TPD0C6B.PAS", &["goto L3711;", "jmp L3711", "jae L3743", "jmp L8A3C"][..]),
+        ("TPD0C6B.PAS", &["jmp L8A3C"][..]),
     ] {
         let text = &files[unit];
         for &edge in edges {
@@ -54,11 +54,12 @@ fn linked_loops_keep_branch_targets_across_new_pascal_statements() {
             assert!(text.contains(&format!(" {target}:\n")), "{unit}: {target}");
         }
     }
-    // The back edges at 180D and 63AB are now structured loops.
+    // The back edges at 180D, 3711 and 63AB are now structured loops.
     for (unit, local, limit, pad, count) in [
         ("TPD0176.PAS", "L16", 8, ' ', 1),
         ("TPD0176.PAS", "L16", 14, ' ', 2),
         ("TPD0C6B.PAS", "L10", 8, 'd', 1),
+        ("TPD0C6B.PAS", "A0", 30, ' ', 1),
     ] {
         let body = format!("while Length({local}) < {limit} do {local} := {local} + '{pad}';");
         let text = files[unit].lines().map(str::trim).collect::<Vec<_>>().join("\n");
@@ -81,7 +82,7 @@ fn filename_workspace_is_reused_by_nested_byte_bounds() {
 
 #[test]
 fn digiwarr_goto_ratchet() {
-    gotos::assert_gotos(digiwarr_source_plan(), &[("TPD0176.PAS", 22), ("TPD0C6B.PAS", 95), ("TPD174C.PAS", 19)]);
+    gotos::assert_gotos(digiwarr_source_plan(), &[("TPD0176.PAS", 11), ("TPD0C6B.PAS", 38), ("TPD174C.PAS", 19)]);
 }
 
 #[test]
@@ -185,7 +186,8 @@ fn digiwarr_byte_copies_render() {
             "for {counter} := 0 to 767 do Pad1[{counter}] := 0;"
         )));
     }
-    assert!(files["TPD0BB0.PAS"].contains("P044B(@Pad1);"));
+    assert!(files["TPD0BB0.PAS"].contains("P044B(TP044BBytes(Pad1));"));
+    assert!(files["TPD0176.PAS"].contains("P0464(TP0464Bytes(L904));"));
     let main = &files["DIGIWARR.PAS"];
     assert!(main.lines().any(|line| line == "  B85FA := B04A6;"));
     assert!(!main.contains("mov byte ptr [85FAh], al"));
@@ -276,15 +278,15 @@ fn kept_system_refs_ratchet() {
     let files = &digiwarr_source_plan().sources;
     let mut total = 0;
     for (file, limit) in [
-        ("DIGIWARR.PAS", 0), ("TPD0176.PAS", 19), ("TPD0BB0.PAS", 0),
-        ("TPD0C6B.PAS", 129), ("TPD174C.PAS", 30), ("TPD19FF.PAS", 0),
+        ("DIGIWARR.PAS", 0), ("TPD0176.PAS", 14), ("TPD0BB0.PAS", 0),
+        ("TPD0C6B.PAS", 50), ("TPD174C.PAS", 17), ("TPD19FF.PAS", 0),
         ("TPD1A2A.PAS", 0),
     ] {
         let calls = files[file].matches("call TPDR1A34").count();
         assert!(calls <= limit, "{file}: {calls} > {limit}");
         total += calls;
     }
-    assert!(total <= 178);
+    assert!(total <= 81);
 }
 
 #[test]
@@ -379,7 +381,8 @@ fn harvested_params_win_over_unanimous() {
         "procedure P0214(A0: Byte);", "procedure P0313(A0: Byte);",
         "procedure P0000_U0C6B(A0: Byte);",
         "function P03A0(A0: Word; A1: Word; A2: Integer; A3: Integer): Boolean;",
-        "procedure P0422(A0: Integer);", "procedure P044B(A0: Pointer);",
+        "function P0422(A0: Integer): Byte;", "procedure P044B(Pad1: TP044BBytes);",
+        "if A0 < 0 then P0422 := 255;", "if B04D8 or A3 then begin",
         "procedure P0104;", "procedure P04CB;",
     ] {
         assert!(text.contains(needle), "{needle}");
@@ -538,7 +541,8 @@ fn digiwarr_init_spans_become_init_sections() {
     assert!(unit.trim_end().ends_with("begin\nend."));
     let unit = &bundle.sources["TPD0BB0.PAS"];
     assert!(!unit.contains("procedure P0B8F"));
-    assert!(unit.contains("call near ptr P00DB"));
+    assert!(unit.contains("  P00DB;"));
+    assert!(unit.contains("Word((@F03DC)^) := 2886;"));
 }
 
 #[test]

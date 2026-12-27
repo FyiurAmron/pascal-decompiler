@@ -13289,6 +13289,21 @@ at (8, 0) and (25, 0) throughout and are omitted.
   default route retained its 84-difference ledger. The BOMBKI standalone
   splice trial still hit TPC error 124. The BOMBKI Python main smoke
   matched its baseline in 2.717 s wall.
+- 2026-12-27 DIGIWARR.EXE: static TPC 7.0 reproduced the executable
+  (SHA-256 `b30b936253dcc7d43d8f7ed370c433e5ac169871edd078d2b1dd5100af332b0d`).
+  Relative to a81f41d0, the seven linked application sources went from
+  8,544 assembly lines in 703 blocks to 6,555 in 602. TPD0176 had 1,797
+  lines, TPD0BB0 67, TPD0C6B 3,643, TPD174C 1,043 and TPD1A2A 5.
+  The ordinary source plan had 107 gotos and 115 raw System calls
+  (14, 84 and 17 in TPD0176, TPD0C6B and TPD174C). The linked counts
+  were 14, 84 and 7. The recovered statements include P5BCD's scaled
+  product test and Boolean result, the P2981 indexed BlockRead loop
+  and the final private call in TPD0BB0. The value-copy prologues of
+  P044B and P0464 now supply named array parameters with casts at the
+  callers. Manual TPC trials also matched TPDR0BB0 and P04E8; their
+  generated bodies still contained the copies in this run.
+  OTCHLAN.EXE matched byte for byte with zero assembly lines in the five
+  application sources. BOMBKI main smoke: 0.421 s.
 - 2026-12-27 DIGIWARR.EXE, TPD0C6B.P5CCE: the IOResult branch lands
   at the first bound load. Accepting that edge from a recovered guard
   lets TPC reuse the filename workspace for the two saved byte bounds.
