@@ -1,0 +1,80 @@
+//! TP 5.5 word arguments, including arithmetic evaluated in AX.
+
+use crate::s6::MInsn;
+
+/// Decode the complete argument sequence in push order, excluding the call.
+/// Each push ends one argument; expressions using stack temporaries are
+/// outside this recognizer.
+pub fn arguments(code: &[MInsn]) -> Option<Vec<String>> {
+    if code.iter().any(|i| i.reloc || i.branch_target.is_some() || i.far_call.is_some())
+        || code.windows(2).any(|pair| pair[0].end() != pair[1].addr)
+    {
+        return None;
+    }
+
+    let mut args = Vec::new();
+    for arg in code.split_inclusive(|i| i.mnemonic == "push") {
+        if let Some(scalar) = crate::tp55_calls::arguments(arg) {
+            args.extend(scalar);
+            continue;
+        }
+        let (push, expr) = arg.split_last()?;
+        if push.raw != [0x50] || expr.is_empty() {
+            return None;
+        }
+        let (used, value) = crate::tp55_math::expression(expr)?;
+        if used != expr.len() {
+            return None;
+        }
+        args.push(value);
+    }
+    Some(args)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::s6::disassemble_rs;
+
+    fn decode(bytes: &[u8]) -> Vec<MInsn> {
+        disassemble_rs(bytes, 0, &Default::default())
+    }
+
+    #[test]
+    fn mixes_memory_computed_and_constant_arguments_in_order() {
+        let code = decode(b"\xff\x76\x04\x8b\x46\xfe\x05\x06\x00\x50\
+                            \x8b\x46\xfe\xb9\x28\x00\xf7\xe9\x05\x8c\x00\x50\
+                            \x8b\x46\xfe\xd1\xe0\x50\xb8\x17\x00\x50");
+        assert_eq!(arguments(&code).unwrap(),
+            ["A0004", "L0002 + 6", "L0002 * 40 + 140", "L0002 * 2", "23"]);
+        assert_eq!(arguments(&[]), Some(Vec::new()));
+    }
+
+    #[test]
+    fn requires_exact_expression_and_push_boundaries() {
+        for bytes in [
+            &b"\x8b\x46\xfe\x05\x06\x00"[..],
+            b"\x8b\x46\xfe\x05\x06\x00\x53",
+            b"\x8b\x46\xfe\x05\x06\x00\x90\x50",
+            b"\x31\xc0\x50\x50",
+            b"\xff\x76\x04\xeb\x00\x31\xc0\x50",
+            b"\x31\xc0\x50\xe8\x00\x00",
+        ] {
+            assert_eq!(arguments(&decode(bytes)), None, "{bytes:02x?}");
+        }
+    }
+
+    #[test]
+    fn rejects_relocations_and_gaps_between_arguments() {
+        let mut code = decode(b"\xff\x76\x04\x8b\x46\xfe\x05\x06\x00\x50");
+        for index in 0..code.len() {
+            code[index].reloc = true;
+            assert!(arguments(&code).is_none());
+            code[index].reloc = false;
+        }
+        for insn in &mut code[1..] {
+            insn.addr += 1;
+        }
+        assert!(arguments(&code).is_none());
+    }
+}
