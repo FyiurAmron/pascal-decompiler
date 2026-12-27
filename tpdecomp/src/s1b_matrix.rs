@@ -6,6 +6,9 @@ use crate::s1b_help::{imul_immediate, ImulSource};
 use crate::s6::MInsn;
 use indexmap::IndexMap;
 
+#[path = "with_grid.rs"]
+mod with_grid;
+
 /// TPC folds the row lower bound and constant byte field into the
 /// displacement. Only full rows of a visible byte array can back a view.
 pub(crate) struct ByteRows {

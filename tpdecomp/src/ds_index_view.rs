@@ -140,6 +140,7 @@ impl Engine {
     ) -> Option<(String, String, String)> {
         let (tag, width) = match ty {
             "Real" => ("R", 6),
+            "SplitReal" if stride > 6 && columns > 1 => ("Row", 6),
             "ShortInt" => ("S", 1),
             "Byte" => ("B", 1),
             "Word" => ("W", 2),
@@ -198,7 +199,13 @@ impl Engine {
             let inner = if columns == 1 { String::new() } else { format!(",0..{}", columns - 1) };
             view.push_str(&format!("array[{low}..{high}{inner}] of "));
             access.push_str(&format!("[{index}]"));
-            if stride == width {
+            if ty == "SplitReal" {
+                // A WITH body can push the three words separately and
+                // then copy the same six bytes as a Real.
+                view.push_str(&format!("packed record case Boolean of\n      \
+                    False: (V: Real; T: array[0..{}] of Byte);\n      \
+                    True: (W: array[0..2] of Word) end", stride - 7));
+            } else if stride == width {
                 view.push_str(ty);
             } else {
                 view.push_str(&format!("packed record V: {ty}; T: array[1..{}] of Byte end", stride - width));

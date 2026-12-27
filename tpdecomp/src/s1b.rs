@@ -47,6 +47,8 @@ pub struct Found {
     pub array_refs: HashSet<(i64, String)>,
     /// Two adjacent frame words used exclusively as a node pointer.
     pub node_local: Option<i64>,
+    /// The entire four-byte frame is the compiler's WITH pointer.
+    pub with_frame: bool,
     /// addr -> (stop, statement lines).
     pub flats: IndexMap<i64, (i64, Vec<String>)>,
     /// Extra statement-part cost for grouped file writes.

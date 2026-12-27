@@ -225,6 +225,16 @@ pub fn trim_local_declarations(
             new == old || (!old.contains('[') && !new.contains('['))
         })
     };
+    if shapes.with_frame {
+        if temps != 0 || !loops.is_empty() || ctx.sub_sp != 4
+            || declarations.iter().map(|d| d.2).sum::<i64>() != 4
+            || declarations.iter().any(|d| referenced(&d.0))
+        {
+            return Err("with frame");
+        }
+        declarations.clear();
+        return Ok(());
+    }
     if let Some(end) = saved_bound_base(shapes, body) {
         if end < temps { return Err("for-books"); }
         let (mut trimmed, names) = partition_locals(body, end, temps, evidence).ok_or("for-books")?;

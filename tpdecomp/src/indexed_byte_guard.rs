@@ -23,6 +23,7 @@ impl Engine {
             .or_else(|| self.outer_matrix_loop(pos))
             .or_else(|| self.outer_matrix_update(pos))
             .or_else(|| self.outer_matrix_bounds(pos))
+            .or_else(|| self.with_grid(pos))
         {
             return Some(stop);
         }
