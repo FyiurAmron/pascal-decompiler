@@ -8,6 +8,7 @@
 //! the result of the left one.
 
 mod lookup_call;
+pub(crate) mod literal_call;
 mod split_index_call;
 mod outer_pointer_call;
 mod signed_field_call;
@@ -85,6 +86,7 @@ impl Engine {
                 if let Some(stop) = self.lookup_byte_call(pos).or_else(|| self.masked_wait(pos)) {
                     return RowVerdict::Commit(stop);
                 }
+                if let Some(stop) = self.byte_literal_call(pos) { return RowVerdict::Commit(stop); }
                 if let Some(stop) = self.outer_pointer_call(pos) {
                     return RowVerdict::Commit(stop);
                 }

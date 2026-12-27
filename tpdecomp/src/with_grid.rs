@@ -55,19 +55,29 @@ impl Matrix<'_> {
         let slots = self.ctx.params.get(&target)?;
         if !matches!(call.raw.as_slice(), [0xe8, _, _]) || !e.span_set.contains(&target)
             || self.ctx.results.contains_key(&target) || self.ctx.constructors.contains(&target)
-            || slots.len() != args.len() || e.ret_of.get(&target) != Some(&(slots.len() as i64 * 2))
+            || e.ret_of.get(&target) != Some(&(args.len() as i64 * 2))
         {
             return None;
         }
         let mut lines = vec![format!("      {}(", own_name(self.ctx, target))];
-        for (i, ((text, word), slot)) in args.into_iter().zip(slots).enumerate() {
-            if slot.size != 2 || slot.is_var || slot.is_link || slot.is_result
-                || slot.offset != 2 + 2 * (slots.len() - i) as i64 { return None }
-            let arg = match (word, slot.typename.as_str()) {
-                (true, "Word") | (false, "Byte") => text,
-                (false, "Boolean") => format!("Boolean({text})"),
+        let mut args = args.into_iter();
+        for (i, slot) in slots.iter().enumerate() {
+            if slot.is_var || slot.is_link || slot.is_result { return None }
+            let (text, word) = args.next()?;
+            let arg = match (word, slot.size, slot.typename.as_str()) {
+                (true, 2, "Word") | (false, 2, "Byte") => text,
+                (false, 2, "Boolean") => format!("Boolean({text})"),
+                // TPC pushes the Real field directly, high word first.
+                (true, 6, "Real") if text == "W[2]" => {
+                    for expected in ["W[1]", "W[0]"] {
+                        let (part, true) = args.next()? else { return None };
+                        if part != expected { return None }
+                    }
+                    "V".into()
+                }
                 _ => return None,
             };
+            if slot.offset != 4 + 2 * args.len() as i64 { return None }
             let suffix = if i + 1 == slots.len() { ");" } else { "," };
             let line = lines.last_mut()?;
             if line.len() + arg.len() + 1 + suffix.len() > STATEMENT_CAP - 6 {
@@ -78,7 +88,7 @@ impl Matrix<'_> {
                 line.push_str(suffix);
             }
         }
-        Some(lines)
+        args.next().is_none().then_some(lines)
     }
 
     fn copy_real(&mut self, e: &Engine) -> Option<String> {
@@ -220,6 +230,24 @@ mod tests {
             &e.insns, &e.ctx, &e.found, lines, 0, &mut locals, true, &Default::default(),
         ).unwrap();
         assert!(locals.is_empty());
+    }
+
+    #[test]
+    fn typed_real_requires_high_word_first() {
+        for reversed in [false, true] {
+            let mut e = example(&[]);
+            let slots = e.ctx.params.get_mut(&0).unwrap();
+            *slots = crate::param_recovery::join_real_slots(std::mem::take(slots), &[4].into());
+            if reversed {
+                let high = e.insns.iter().position(|ins| ins.raw == [0x26, 0xff, 0x75, 4]).unwrap();
+                e.insns[high].raw[3] = 2;
+                e.insns[high + 1].raw[3] = 4;
+                assert_eq!(e.with_grid(0), None);
+            } else {
+                assert_eq!(e.with_grid(0), Some(e.insns.len() as i64));
+                assert!(e.found.flats[&256].1.join(" ").contains("T[0], V);"));
+            }
+        }
     }
 
     #[test]
