@@ -5,12 +5,17 @@ use crate::{m1, s1b_help::{immediate_argument, push_immediate}};
 
 impl Engine {
     pub fn linked_concat_call(&mut self, pos: i64) -> Option<i64> {
-        let first = self.insns.get(pos as usize)?;
+        let opcode = *self.insns.get(pos as usize)?.raw.first()?;
         if !self.ctx.g_plus || !self.ctx.allow_temps {
             return None;
         }
+        if matches!(opcode, 0x8d | 0x8b) && self.has_link() {
+            if let Some(stop) = self.outer_concat_call(pos) {
+                return Some(stop);
+            }
+        }
         let mark = self.found.order.len();
-        let result = match first.raw.first()? {
+        let result = match opcode {
             0x8d if !self.ctx.compose && !self.ctx.main_body => self.unit_concat_store(pos).or_else(|| self.local_char_append(pos)),
             0xbf if !self.ctx.cross_slots.is_empty() => self.cross_concat(pos),
             0x68 | 0x6a | 0x69 | 0x6b | 0x8a | 0x8b
