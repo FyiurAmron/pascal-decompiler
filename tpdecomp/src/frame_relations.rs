@@ -386,6 +386,41 @@ mod tests {
     }
 
     #[test]
+    fn byte_threshold_updates_keep_the_else_guard_and_shared_join() {
+        let sample = |bytes: &[u8]| {
+            let mut e = engine(bytes);
+            e.ctx.frame_locals.insert(259, ("N".into(), "byte".into()));
+            e.ctx.frame_locals.insert(260, ("M".into(), "byte".into()));
+            e
+        };
+        let steps = b"\x80\xbe\xfd\xfe\x01\x76\x06\xfe\x8e\xfd\xfe\xeb\x0b\
+                      \x80\xbe\xfc\xfe\x01\x76\x04\xfe\x8e\xfc\xfe";
+        let mut e = sample(steps);
+        assert_eq!(e.attempt_local_if(0), crate::s1b::RowVerdict::Commit(2));
+        assert_eq!(e.found.elses[&0], (13, 24, 11));
+        assert_eq!(e.found.conds[&0].1, "  if N > 1 then");
+        assert!(!e.consumed.contains(&2));
+        let mut e = sample(steps);
+        e.jumpers.entry(13).or_default().push(99);
+        assert!(e.byte_update_else(0, 259, 13).is_none());
+        let mut inc = *steps;
+        inc[5] = 0x73;
+        let e = sample(&inc);
+        assert!(e.byte_update_else(0, 259, 13).is_none());
+        inc[8] = 0x86;
+        let mut e = sample(&inc);
+        assert_eq!(e.attempt_local_if(0), crate::s1b::RowVerdict::Commit(2));
+        assert_eq!(e.found.conds[&0].1, "  if N < 1 then");
+        let mut e = sample(b"\x80\xbe\xfd\xfe\x0c\x76\x0f\x8a\x86\xfd\xfe\x30\xe4\
+            \x2d\x0c\x00\x88\x86\xfd\xfe\xeb\x13\x80\xbe\xfd\xfe\x01\x76\x07\
+            \xc6\x86\xfd\xfe\x01\xeb\x05\xc6\x86\xfc\xfe\x01");
+        assert_eq!(e.attempt_local_if(0), crate::s1b::RowVerdict::Commit(2));
+        assert_eq!(e.attempt_local_if(7), crate::s1b::RowVerdict::Commit(9));
+        assert_eq!(e.found.elses[&0], (22, 41, 20));
+        assert_eq!(e.found.elses[&22], (36, 41, 34));
+    }
+
+    #[test]
     fn byte_remap_keeps_the_second_test_inside_else() {
         let mut e = engine(b"\x80\xbe\xfd\xfe\x08\x75\x07\xc6\x86\xfd\xfe\x0a\xeb\x0c\
             \x80\xbe\xfd\xfe\x0a\x75\x05\xc6\x86\xfd\xfe\x08");
@@ -488,6 +523,88 @@ mod tests {
     }
 
     #[test]
+    fn signed_bounds_select_byte_assignments_with_a_shared_join() {
+        let mut e = engine(b"\x8b\x86\x60\xff\x2d\x20\x00\x8b\xd0\x8a\x86\x5c\xff\x30\xe4\
+            \x3b\xc2\x7d\x0f\x8a\x86\x5c\xff\x30\xe4\x05\x10\x00\x88\x86\x5c\xff\xeb\x36\
+            \x8b\x86\x60\xff\x2d\x10\x00\x8b\xd0\x8a\x86\x5c\xff\x30\xe4\x3b\xc2\x7d\x0d\
+            \x8b\x86\x60\xff\x2d\x10\x00\x88\x86\x5c\xff\xeb\x16\
+            \x83\xbe\x60\xff\x11\x7d\x0a\x8a\x86\x60\xff\x88\x86\x5b\xff\xeb\x05\
+            \xc6\x86\x5b\xff\x11\x90");
+        e.ctx.frame_locals.insert(160, ("Limit".into(), "word".into()));
+        e.ctx.frame_locals.insert(164, ("Row".into(), "byte".into()));
+        e.ctx.frame_locals.insert(165, ("Col".into(), "byte".into()));
+        assert_eq!(e.frame_relation_guard(0), Some(11));
+        assert_eq!(e.frame_relation_guard(12), Some(22));
+        assert_eq!(e.deep_frame_guard(23), Some(27));
+        assert_eq!(e.found.elses[&0], (34, 88, 32));
+        assert_eq!(e.found.elses[&34], (66, 88, 64));
+        assert_eq!(e.found.elses[&66], (83, 88, 81));
+        assert_eq!(e.found.conds[&34].1, "  if Row < Integer(Limit) - 16 then");
+        assert_eq!(e.found.flats[&19].1, ["  Row := Row + 16;"]);
+        assert_eq!(e.found.flats[&53].1, ["  Row := Limit - 16;"]);
+        assert_eq!(e.found.flats[&73].1, ["  Col := Byte(Limit);"]);
+    }
+
+    #[test]
+    fn signed_selection_requires_private_typed_low_byte_copy() {
+        let sample = || {
+            let mut e = engine(b"\x83\xbe\x60\xff\x11\x7c\x12\x8b\x86\x60\xff\x2d\x10\x00\
+                \x88\x86\x5c\xff\xc6\x86\x5b\xff\x11\xeb\x08\x8a\x86\x60\xff\x88\x86\x5b\xff\x90");
+            e.ctx.frame_locals.insert(160, ("Limit".into(), "word".into()));
+            e.ctx.frame_locals.insert(164, ("Row".into(), "byte".into()));
+            e.ctx.frame_locals.insert(165, ("Col".into(), "byte".into()));
+            e
+        };
+        let mut e = sample();
+        assert_eq!(e.deep_frame_guard(0), Some(5));
+        assert_eq!(e.found.conds[&0].1, "  if Integer(Limit) >= 17 then");
+        assert_eq!(e.found.elses[&0], (25, 33, 23));
+        assert_eq!(e.found.flats[&25].1, ["  Col := Byte(Limit);"]);
+        for mutation in 0..3 {
+            let mut e = sample();
+            match mutation {
+                0 => { e.jumpers.insert(29, vec![33]); }
+                1 => e.insns[7].reloc = true,
+                _ => { e.ctx.frame_locals.shift_remove(&165); }
+            }
+            assert_eq!(e.deep_frame_guard(0), None);
+            assert!(e.consumed.is_empty());
+        }
+    }
+
+    #[test]
+    fn byte_limit_guards_integer_copy_to_var_parameter() {
+        let sample = || {
+            let mut e = engine(b"\x8a\x46\x04\x30\xe4\x3b\x46\xfa\x7c\x09\
+                \x8a\x46\xfa\xc4\x7e\x06\x26\x88\x05");
+            e.ctx.frame_locals.insert(6, ("Value".into(), "integer".into()));
+            for (offset, size, is_var) in [(6, 4, true), (4, 2, false)] {
+                e.ctx.slots.push(ParamSlotMirror {
+                    offset, size, is_var, typename: "Byte".into(),
+                    capacity: None, is_link: false, is_result: false,
+                });
+            }
+            e
+        };
+        let mut e = sample();
+        assert_eq!(e.frame_relation_guard(0), Some(7));
+        assert_eq!(e.found.conds[&0], (19, "  if A1 >= Value then".into(), 10));
+        assert_eq!(e.found.flats[&10].1, ["  A0 := Value;"]);
+        for case in 0..5 {
+            let mut e = sample();
+            match case {
+                0 => e.ctx.slots[0].is_var = false,
+                1 => e.ctx.slots[1].typename = "ShortInt".into(),
+                2 => e.insns[4].raw[2] = 0xfb,
+                3 => e.insns[3].branch_target = Some(16),
+                _ => { e.jumpers.insert(10, vec![19]); }
+            }
+            assert_eq!(e.frame_relation_guard(0), None);
+            assert!(e.consumed.is_empty());
+        }
+    }
+
+    #[test]
     fn local_signed_bound_leaves_the_step_to_the_body() {
         let mut e = engine(b"\x8b\x46\xfc\x2d\x10\x00\x8b\xd0\x8a\x46\xfb\x30\xe4\
             \x3b\xc2\x7d\x03\xfe\x46\xfb");
@@ -514,6 +631,104 @@ mod tests {
 }
 
 impl Engine {
+    // TPC reads just AL for Byte(W), but subtracts in AX before
+    // truncating W - K to a byte destination.
+    fn narrow_frame_word(&self, pos: i64) -> Option<(i64, String)> {
+        let mut scan = Scan { engine: self, at: pos as usize, link: false };
+        let load = self.insns.get(scan.at)?.raw.as_slice();
+        let &[op @ (0x8a | 0x8b), 0x46 | 0x86, ..] = load else { return None };
+        let (src, kind) = scan.cell(op)?;
+        let expr = if op == 0x8a {
+            format!("Byte({src})")
+        } else {
+            let &[0x2d, lo, hi] = self.insns.get(scan.at)?.raw.as_slice() else { return None };
+            let delta = i16::from_le_bytes([lo, hi]);
+            if delta < 3 { return None; }
+            scan.at += 1;
+            format!("{src} - {delta}")
+        };
+        let (dst, ty) = scan.cell(0x88)?;
+        if scan.link || kind != "word" || ty != "byte" { return None; }
+        Some((scan.at as i64, format!("  {dst} := {expr};")))
+    }
+
+    // A short jump after the assignment skips the alternative, which
+    // may itself be a selection ending at the same join.
+    fn frame_byte_selection(&mut self, pos: i64, body: i64, text: &str) -> Option<i64> {
+        let jump = self.insns.get(body as usize - 1)?;
+        let target = jump.branch_target?;
+        let first = &self.insns[pos as usize];
+        let got = ("frame".into(), 0, 0, false, 1, jump.mnemonic.clone(), target,
+                   jump.end() - first.addr);
+        let (next, line) = self.narrow_frame_word(body).or_else(|| self.byte_adjust(body))?;
+        // A second constant store can precede the low-byte alternative.
+        // Leave that independent store to the ordinary assignment row.
+        let alternative = if jump.raw.first() == Some(&0x7c) {
+            let (d, _, width) = crate::s1a::frame_byte_const(self.insns.get(next as usize)?)?;
+            if (width == 4) != (d <= 128) || self.ctx.frame_locals.get(&d)?.1 != "byte" {
+                return None;
+            }
+            let other = *self.by_addr.get(&target)?;
+            let (end, copy) = self.narrow_frame_word(other)?;
+            self.straight_group(other, (end - other) as usize)?;
+            if self.insns[end as usize - 1].end() != self.insns.get(next as usize + 1)?.branch_target?
+                || copy.len() > crate::s1b::STATEMENT_CAP
+            {
+                return None;
+            }
+            Some((other, end, copy))
+        } else { None };
+        let stop = next + i64::from(alternative.is_some());
+        let tail = self.insns.get(stop as usize)?;
+        if !matches!(tail.raw.as_slice(), [0xeb, 1..=127]) || tail.end() != target
+            || self.jumpers.get(&target)?.as_slice() != [jump.addr]
+            || line.len() > crate::s1b::STATEMENT_CAP
+        {
+            return None;
+        }
+        self.straight_group(pos, (stop + 1 - pos) as usize)?;
+        self.commit_cond_else(pos, &got, text)?;
+        self.commit_flat(body, next, line);
+        if let Some((other, end, copy)) = alternative {
+            self.commit_flat(other, end, copy);
+        }
+        Some(next)
+    }
+
+    // TPC compares a widened Byte with an Integer, then reloads just
+    // the low byte of that same local for the var Byte assignment.
+    fn bounded_var_copy(&mut self, pos: i64) -> Option<i64> {
+        let start = pos as usize;
+        let [load, extend, cmp, skip, reload, les, store] = self.insns.get(start..start + 7)? else {
+            return None;
+        };
+        let &[0x8a, 0x46, limit @ 1..=127] = load.raw.as_slice() else { return None };
+        let &[0xc4, 0x7e, dest @ 1..=127] = les.raw.as_slice() else { return None };
+        if extend.raw != [0x30, 0xe4] || !matches!(skip.raw.as_slice(), [0x7c, _])
+            || skip.branch_target? != store.end() || store.raw != [0x26, 0x88, 0x05]
+            || reload.raw.first() != Some(&0x8a) || reload.raw.get(1..) != cmp.raw.get(1..)
+        {
+            return None;
+        }
+        let (bound, slot) = crate::s1b_help::value_param(&self.ctx, limit.into())?;
+        if slot.size != 2 || slot.typename != "Byte" { return None; }
+        let index = self.ctx.slots.iter().position(|s| {
+            s.offset == i64::from(dest) && s.is_var && !s.is_result && !s.is_link
+                && s.size == 4 && s.typename == "Byte"
+        })?;
+        let dst = crate::s1b_help::param_slot_name(index as i64);
+        let mut scan = Scan { engine: self, at: start + 2, link: false };
+        let (src, kind) = scan.cell(0x3b)?;
+        let line = format!("  {dst} := {src};");
+        if kind != "integer" || line.len() > crate::s1b::STATEMENT_CAP { return None; }
+        let stop = self.straight_group(pos, 7)?;
+        let got = ("frame".into(), 0, 0, false, 1, skip.mnemonic.clone(),
+            store.end(), skip.end() - load.addr);
+        let body = self.commit_cond(Some(got), pos, Some(&format!("{bound} >= {src}")))?;
+        self.commit_flat(body, stop, line);
+        Some(stop)
+    }
+
     // TPC reuses the link loaded for the bound to store the original
     // byte. The sign extension belongs only to the comparison.
     fn bounded_outer_copy(&mut self, pos: i64) -> Option<i64> {
@@ -603,9 +818,48 @@ impl Engine {
         let stop = self.straight_group(pos, count + usize::from(linked))?;
         let length = jump.end() - self.insns[start].addr;
         let got = ("frame".into(), 0, 0, false, 1, jump.mnemonic.clone(), jump.branch_target?, length);
+        if !linked {
+            if let Some(next) = self.frame_byte_selection(pos, stop, &format!("{name} {test}")) {
+                return Some(next);
+            }
+        }
         let body = self.commit_cond(Some(got), pos, Some(&format!("{name} {test}")))?;
         if let Some(line) = step { self.commit_flat(body, stop, line); }
         Some(stop)
+    }
+
+    // A threshold selects a counter update or a fallback. Only own the
+    // test and the short skip: the fallback may itself test another bound.
+    pub(super) fn byte_update_else(&self, pos: i64, depth: i64, target: i64) -> Option<()> {
+        let other = *self.by_addr.get(&target)?;
+        if other <= pos + 3 { return None; }
+        let code = self.insns.get(pos as usize..other as usize)?;
+        let (skip, body) = code[2..].split_last()?;
+        if !matches!(skip.raw.as_slice(), [0xeb, 1..=127]) || skip.end() != target
+            || self.jumpers.get(&target)?.as_slice() != [code[1].addr]
+            || self.straight_group(pos, code.len())? != other
+        {
+            return None;
+        }
+        let cell = |i: &crate::s6::MInsn, op, reg| {
+            let (&opcode, operand) = i.raw.split_first()?;
+            let (field, ImulSource::Frame(d)) = index_operand(None, operand)? else { return None };
+            (opcode == op && field == reg && d == -depth).then_some(())
+        };
+        match body {
+            [step] if step.raw.first() == Some(&0xfe) =>
+                cell(step, 0xfe, u8::from(code[1].raw[0] == 0x76)),
+            [store] => {
+                let (d, _, width) = crate::s1a::frame_byte_const(store)?;
+                (d == depth && (width == 4) == (depth <= 128)).then_some(())
+            }
+            [load, _, _, store] => {
+                cell(load, 0x8a, 0)?;
+                cell(store, 0x88, 0)?;
+                (self.byte_adjust(pos + 2)?.0 == other - 1).then_some(())
+            }
+            _ => None,
+        }
     }
 
     // Two adjacent equality tests with distinct byte replacements. The
@@ -670,6 +924,14 @@ impl Engine {
         if !self.ctx.g_plus || depth <= 128 {
             return None;
         }
+        if op == 0x83 && matches!(tail.get(1)?.raw.as_slice(), [0x7c | 0x7d, 1..=127]) {
+            let (name, kind) = self.ctx.frame_locals.get(&depth)?;
+            if kind == "word" {
+                let rel = if tail[1].raw[0] == 0x7c { ">=" } else { "<" };
+                let text = format!("Integer({name}) {rel} {}", imm as i8);
+                return self.frame_byte_selection(pos, pos + 2, &text);
+            }
+        }
         let (count, text, past) = if op == 0x80 {
             if imm != 0 || !matches!(tail.get(1)?.raw.as_slice(), [0x75, 1..=127]) {
                 return None;
@@ -718,7 +980,7 @@ impl Engine {
             return None;
         }
         let start = pos as usize;
-        if let Some(stop) = self.bounded_outer_copy(pos) {
+        if let Some(stop) = self.bounded_outer_copy(pos).or_else(|| self.bounded_var_copy(pos)) {
             return Some(stop);
         }
         if self.insns[start].raw.first() == Some(&0x8b) {

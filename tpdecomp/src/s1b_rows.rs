@@ -17,6 +17,8 @@ mod guarded_word_add;
 mod captured_counter;
 #[path = "frame_relations.rs"]
 mod frame_relations;
+#[path = "frame_byte_chain.rs"]
+mod frame_byte_chain;
 #[path = "word_wrap.rs"]
 mod word_wrap;
 #[path = "row_guard.rs"]
@@ -2838,6 +2840,9 @@ impl Engine {
 
     /// Twin of `attempt_local_if`: frame-local compare-skip.
     pub fn attempt_local_if(&mut self, pos: i64) -> RowVerdict {
+        if let Some(stop) = self.frame_byte_chain(pos) {
+            return RowVerdict::Commit(stop);
+        }
         if let Some(stop) = self.local_word_wrap(pos).or_else(|| self.local_word_reset_guard(pos)) {
             return RowVerdict::Commit(stop);
         }
@@ -2913,7 +2918,7 @@ impl Engine {
                 return RowVerdict::Commit(stop);
             }
         }
-        let byte_threshold = entry.1 == "byte" && owned.4 == 0 && owned.5 == "jb"
+        let byte_threshold = entry.1 == "byte" && owned.4 == 0
             && (depth <= 128) == (self.insns[pos as usize].raw.len() == 4);
         if byte_test && owned.5 == "je" && (depth <= 128) == (self.insns[pos as usize].raw.len() == 4) {
             if let Some(stop) = self.case_byte_else(pos, &entry.0, owned.2) {
@@ -2953,6 +2958,13 @@ impl Engine {
                 return RowVerdict::Commit(stop);
             }
         }
+        if self.ctx.g_plus && byte_threshold && matches!(owned.5.as_str(), "jbe" | "jae")
+            && self.byte_update_else(pos, depth, owned.6).is_some()
+        {
+            if let Some(stop) = cond.as_deref().and_then(|text| self.commit_cond_else(pos, &owned, text)) {
+                return RowVerdict::Commit(stop);
+            }
+        }
         if self.ctx.g_plus && byte_test && owned.5 == "jne" && (depth <= 128) == (owned.7 == 6)
             && self.byte_remap_arms(pos, depth, owned.6).is_some()
         {
@@ -2979,7 +2991,7 @@ impl Engine {
         }
         // A short unsigned threshold selects two argument lists for
         // the same far call. The trailing EB belongs to the else split.
-        if byte_threshold && self.same_far_call_arms(owned.6) {
+        if byte_threshold && owned.5 == "jb" && self.same_far_call_arms(owned.6) {
             if let Some(stop) = cond.as_deref().and_then(|text| self.commit_cond_else(pos, &owned, text)) {
                 return RowVerdict::Commit(stop);
             }
