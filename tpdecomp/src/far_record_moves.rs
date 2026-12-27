@@ -116,7 +116,7 @@ impl Engine {
 
     // A with statement evaluates the pointer once. Separate PChar
     // assignments would reload ES:DI after each potentially aliasing store.
-    fn local_byte_initializers(&mut self, setup: &Base) -> Option<i64> {
+    fn local_block_moves(&mut self, setup: &Base) -> Option<i64> {
         // WITH reserves a far pointer in the scratch frame. A two-byte
         // gap below the locals would grow ENTER by another two bytes.
         // A previous string expression already reserves 256 bytes. Its
@@ -138,11 +138,28 @@ impl Engine {
         }
         let mut lines = vec![format!("  with {name}^ do begin")];
         let mut stop = setup.end;
-        for ins in &self.insns[stop as usize..] {
-            let [0x26, 0xc6, operand @ .., value] = ins.raw.as_slice() else { break };
-            let Some(dst) = field("Cells", operand, false) else { break };
-            lines.push(format!("    {dst} := {value};"));
-            stop += 1;
+        while let Some(ins) = self.insns.get(stop as usize) {
+            match ins.raw.as_slice() {
+                [0x26, 0xc6, operand @ .., value] => {
+                    let Some(dst) = field("Cells", operand, false) else { break };
+                    lines.push(format!("    {dst} := {value};"));
+                    stop += 1;
+                }
+                [0x26, op @ (0x8a | 0x8b), src @ ..] => {
+                    let Some(store) = self.insns.get(stop as usize + 1) else { break };
+                    let [0x26, write, dst @ ..] = store.raw.as_slice() else { break };
+                    let word = match (*op, *write) {
+                        (0x8a, 0x88) => false,
+                        (0x8b, 0x89) => true,
+                        _ => break,
+                    };
+                    let Some(src) = field("Cells", src, word) else { break };
+                    let Some(dst) = field("Cells", dst, word) else { break };
+                    lines.push(format!("    {dst} := {src};"));
+                    stop += 2;
+                }
+                _ => break,
+            }
         }
         if stop - setup.end < 2 {
             return None;
@@ -202,6 +219,44 @@ impl Engine {
                 };
                 let store = if word { 0x89 } else { 0x88 };
                 let (dst, src) = match next.raw.as_slice() {
+                    // Ord widens the field before arithmetic, even when only
+                    // AL is stored. A direct copy skips the widening entirely.
+                    [0xa2, _, _] | [0x30, 0xe4]
+                        if setup.view.is_some() && at == setup.end && !word && !from_local =>
+                    {
+                        let (count, adjust) = if next.raw[0] == 0xa2 {
+                            (2, "")
+                        } else {
+                            let step = self.insns.get((at + 2) as usize)?;
+                            match step.raw.as_slice() {
+                                [0x40] => (4, " + 1"),
+                                [0x48] => (4, " - 1"),
+                                _ => return None,
+                            }
+                        };
+                        let write = self.insns.get((at + count - 1) as usize)?;
+                        let &[0xa2, lo, hi] = write.raw.as_slice() else { return None };
+                        let offset = i64::from(u16::from_le_bytes([lo, hi]));
+                        let entry = self.ctx.variables.get(&offset)?;
+                        if !matches!(entry.1.as_str(), "byte" | "shortint") {
+                            return None;
+                        }
+                        let dst = crate::s1b_help::var_text(&self.ctx, offset, entry);
+                        return Some((count, format!("  {dst} := Ord({src}){adjust};")));
+                    }
+                    // The static link replaces DI only after reading the field.
+                    [0x8b, 0x7e, 4] if setup.view.is_some() && !from_local && self.has_link() => {
+                        let write = self.insns.get((at + 2) as usize)?;
+                        let [0x36, op, operand @ ..] = write.raw.as_slice() else { return None };
+                        let (dst, kind) = self.outer_local(disp(operand)?)?;
+                        if *op != store || operand[0] & 0x38 != 0
+                            || kind != if word { "word" } else { "byte" }
+                        {
+                            return None;
+                        }
+                        let src = if word { src } else { format!("Ord({src})") };
+                        return Some((3, format!("  {dst} := {src};")));
+                    }
                     [0x26, op, disp @ ..] if *op == store && (setup.view.is_none() || from_local) => {
                         let dst = field(base, disp, word)?;
                         let src = if from_local && !word { format!("Chr({src})") } else { src };
@@ -242,7 +297,7 @@ impl Engine {
         }
         let base = if setup.view.is_some() {
             if start == pos {
-                if let Some(stop) = self.local_byte_initializers(&setup) {
+                if let Some(stop) = self.local_block_moves(&setup) {
                     return Some(stop);
                 }
             }
@@ -292,6 +347,35 @@ mod tests {
     use super::*;
     use crate::s1b::SpanCtx;
     use crate::s6::disassemble_rs;
+
+    #[test]
+    fn local_pointer_byte_to_global_checks_width_and_entry_points() {
+        for (step, suffix) in [(vec![], ""), (vec![0x30, 0xe4, 0x40], " + 1"),
+                               (vec![0x30, 0xe4, 0x48], " - 1")] {
+            let mut code = vec![0xc4, 0x7e, 0xfa, 0x26, 0x8a, 0x45, 7];
+            code.extend(step);
+            code.extend([0xa2, 0x50, 0]);
+            let mut ctx = SpanCtx {
+                body_start: 1, body_end: 1 + code.len() as i64, prefix: "U.".into(),
+                ..Default::default()
+            };
+            for depth in [4, 6] {
+                ctx.frame_locals.insert(depth, (format!("L{depth}"), "word".into()));
+            }
+            ctx.variables.insert(80, ("Value".into(), "word".into()));
+            let mut e = Engine::new(disassemble_rs(&code, 1, &Default::default()), ctx, true);
+            let end = e.insns.len() as i64;
+            let store = e.insns.last().unwrap().addr;
+            assert_eq!(e.far_record_moves(0), None);
+            e.ctx.variables.insert(80, ("Value".into(), "byte".into()));
+            e.label_addrs.insert(store);
+            assert_eq!(e.far_record_moves(0), None);
+            assert!(e.ctx.index_views.is_empty());
+            e.label_addrs.remove(&store);
+            assert_eq!(e.far_record_moves(0), Some(end));
+            assert_eq!(e.found.flats[&1].1, [format!("  U.Value := Ord(Fields6[7]){suffix};")]);
+        }
+    }
 
     #[test]
     fn indexed_word_initializers_fold_separate_bounds() {

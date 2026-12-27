@@ -68,6 +68,47 @@ fn with_keeps_local_pointer_for_byte_initializers() {
 }
 
 #[test]
+fn with_copies_siblings_and_stops_before_a_live_load() {
+    let code = [
+        0xc4,0x7e,0xfc, 0x26,0x8a,5, 0x26,0x88,0x45,1,
+        0x26,0x8b,0x45,2, 0x26,0x89,0x45,4, 0x26,0x8a,0x45,2,
+    ];
+    let mut engine = example(&code);
+    engine.ctx.sub_sp = 10;
+    assert!(matches!(engine.attempt_far_store(0), RowVerdict::Commit(5)));
+    assert_eq!(engine.found.flats[&0].1, [
+        "  with Block4^ do begin",
+        "    Cells[1] := Cells[0];",
+        "    Word((@Cells[4])^) := Word((@Cells[2])^);",
+        "  end;",
+    ]);
+    let mut engine = example(&code);
+    engine.ctx.sub_sp = 10;
+    engine.jumpers.insert(6, vec![30]);
+    assert!(matches!(engine.attempt_far_store(0), RowVerdict::Next));
+    assert!(engine.ctx.index_views.is_empty());
+}
+
+#[test]
+fn parent_store_requires_link_and_matching_width() {
+    let mut engine = example(&[
+        0xc4,0x7e,0xfc, 0x26,0x8a,0x45,6, 0x8b,0x7e,4, 0x36,0x88,0x85,0,0xff,
+    ]);
+    engine.ctx.spans = vec![0];
+    engine.ctx.outer_frames.entry(0).or_default().insert(256, ("Last".into(), "byte".into()));
+    assert!(matches!(engine.attempt_far_store(0), RowVerdict::Next));
+    engine.ctx.slots[0].is_link = true;
+    engine.ctx.slots[0].size = 2;
+    engine.ctx.slots[0].is_var = false;
+    engine.ctx.outer_frames.entry(0).or_default().insert(256, ("Last".into(), "word".into()));
+    assert!(matches!(engine.attempt_far_store(0), RowVerdict::Next));
+    assert!(engine.ctx.index_views.is_empty());
+    engine.ctx.outer_frames.entry(0).or_default().insert(256, ("Last".into(), "byte".into()));
+    assert!(matches!(engine.attempt_far_store(0), RowVerdict::Commit(4)));
+    assert_eq!(engine.found.flats[&0].1, ["  Last := Ord(Fields4[6]);"]);
+}
+
+#[test]
 fn random_word_field_requires_system_and_unbroken_setup() {
     let code = [
         0xa0,0x20,0, 0x30,0xe4, 0x50, 0x9a,0x40,0,0x30,0,
