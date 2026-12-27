@@ -35,12 +35,20 @@ impl Engine {
     // case row validates AL across misses and commits the view only once
     // it has found the common exit.
     pub(crate) fn lookup_case_selector(&self, start: usize) -> Option<(String, usize, (String, String))> {
-        let [index, extend, scale, load, test] = self.insns.get(start..start + 5)? else { return None };
-        let &[0x8a, 0x85, lo, hi] = load.raw.as_slice() else { return None };
-        let base = i16::from_le_bytes([lo, hi]);
-        if !self.ctx.g_plus || extend.raw != [0x30, 0xe4] || i8::try_from(base).is_ok()
-            || test.raw.first() != Some(&0x3c)
-        {
+        let [load, test] = self.insns.get(start + 3..start + 5)? else { return None };
+        let [0x8a, 0x85, disp @ ..] = load.raw.as_slice() else { return None };
+        if test.raw.first() != Some(&0x3c) {
+            return None;
+        }
+        let (cell, view) = self.local_byte_lookup(start, disp)?;
+        Some((cell, start + 4, view))
+    }
+
+    // Both MOV AL,[DI+disp] and CMP byte ptr [DI+disp],imm use this row.
+    pub(crate) fn local_byte_lookup(&self, start: usize, disp: &[u8]) -> Option<(String, (String, String))> {
+        let [index, extend, scale] = self.insns.get(start..start + 3)? else { return None };
+        let base = i16::from_le_bytes(disp.try_into().ok()?);
+        if !self.ctx.g_plus || extend.raw != [0x30, 0xe4] || i8::try_from(base).is_ok() {
             return None;
         }
         let depth = self.frame_disp(start as i64, 0x8a, 0)?;
@@ -52,7 +60,7 @@ impl Engine {
         }
         let subscript = self.scalar_local_text(-depth, &["byte"])?;
         let (cell, name, view) = self.byte_lookup_view(i64::from(base as u16), stride, &subscript)?;
-        self.available_index_view(&name, &view).then_some((cell, start + 4, (name, view)))
+        self.available_index_view(&name, &view).then_some((cell, (name, view)))
     }
 
     pub(super) fn indexed_member(&self, start: usize) -> Option<Indexed> {

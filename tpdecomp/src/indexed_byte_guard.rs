@@ -40,6 +40,7 @@ impl Engine {
         let code = self.insns.get(pos as usize..)?;
         let mut signed_grid = None;
         let mut masked_row = false;
+        let mut local_row = false;
         let guard = if code.first()?.raw == [0x8b, 0x7e, 4] {
             self.outer_grid_guard(code).or_else(|| self.far_index_guard(pos))?
         } else if code[0].raw.first() == Some(&0xc4) {
@@ -63,8 +64,13 @@ impl Engine {
             .filter(|_| matches!(code[2].raw.first(), Some(0x69 | 0x6b)))
             .map(|cmp| cmp.raw.as_slice())
         {
-            let (left, view) = self.matrix_guard_field(pos, disp)?;
-            signed_grid = Some(*value as i8);
+            let (left, view) = if code[1].raw == [0x30, 0xe4] {
+                local_row = true;
+                self.local_byte_lookup(pos as usize, disp)?
+            } else {
+                signed_grid = Some(*value as i8);
+                self.matrix_guard_field(pos, disp)?
+            };
             Guard { left, right: value.to_string(), branch: 4, views: vec![view] }
         } else {
             self.di_byte_guard(code)?
@@ -103,11 +109,11 @@ impl Engine {
         let got = ("table".into(), 0, 0, true, 1, jcc.mnemonic.clone(), target, length);
         let stop = if scan {
             self.commit_while_body(pos, &text, target, length)
-        } else if masked_row {
+        } else if masked_row || local_row {
             self.commit_cond_else(pos, &got, &text)
         } else {
             None
-        }.or_else(|| self.commit_cond(Some(got), pos, Some(&text)))?;
+        }.or_else(|| self.commit_cond_scoped(Some(got), pos, Some(&text), local_row, false))?;
         self.ctx.index_views.extend(guard.views);
         Some(stop)
     }
@@ -230,6 +236,50 @@ mod tests {
     use super::*;
     use crate::s1b::SpanCtx;
     use crate::s6::disassemble_rs;
+
+    #[test]
+    fn local_byte_lookup_then_can_exit_before_join() {
+        let bytes = [
+            0x8a, 0x46, 0xfc, 0x30, 0xe4, 0x6b, 0xf8, 11, 0x80, 0xbd, 0, 1, 0,
+            0x74, 10, 0x08, 0xc0, 0x75, 2, 0xeb, 8, 0xfe, 6, 0, 2, 0xfe, 6, 1, 2,
+        ];
+        let mut ctx = SpanCtx {
+            g_plus: true, body_end: bytes.len() as i64, linked_prefix_end: Some(512),
+            ..Default::default()
+        };
+        ctx.frame_locals.insert(4, ("I".into(), "byte".into()));
+        let mut e = Engine::new(disassemble_rs(&bytes, 0, &Default::default()), ctx, false);
+        assert_eq!(e.indexed_byte_guard(0), Some(5));
+        assert_eq!(e.found.conds[&0].0, 25);
+        assert!(e.found.elses.is_empty());
+    }
+
+    #[test]
+    fn local_byte_lookup_long_guard_owns_else_jump() {
+        let mut bytes = vec![
+            0x8a, 0x46, 0xfc, 0x30, 0xe4, 0x6b, 0xf8, 11, 0x80, 0xbd, 0, 1, 0,
+            0x75, 3, 0xe9, 132, 0,
+        ];
+        bytes.extend([0x90; 130]);
+        bytes.extend([0xeb, 4, 0xfe, 6, 0, 2]);
+        let mut ctx = SpanCtx {
+            g_plus: true, body_end: bytes.len() as i64, linked_prefix_end: Some(512),
+            ..Default::default()
+        };
+        ctx.frame_locals.insert(4, ("I".into(), "byte".into()));
+        let mut e = Engine::new(disassemble_rs(&bytes, 0, &Default::default()), ctx, false);
+        e.insns[3].reloc = true;
+        assert_eq!(e.indexed_byte_guard(0), None);
+        e.insns[3].reloc = false;
+        e.insns[4].branch_target = Some(19);
+        assert_eq!(e.indexed_byte_guard(0), None);
+        assert!(e.ctx.index_views.is_empty());
+        e.insns[4].branch_target = Some(18);
+        assert_eq!(e.indexed_byte_guard(0), Some(6));
+        assert_eq!(e.found.conds[&0].1, "  if Lookup0100B11.A[I,0] <> 0 then");
+        assert_eq!(e.found.elses[&0], (150, 154, 148));
+        assert!(e.ctx.index_views.contains_key("Lookup0100B11"));
+    }
 
     fn table_scan(exit: u8, limit: u8) -> Engine {
         let bytes = [
