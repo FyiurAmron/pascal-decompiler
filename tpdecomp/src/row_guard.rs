@@ -78,6 +78,14 @@ impl Engine {
         let (left, right, branch, key) = if let [0x80, 0x7e, d, n] = raw(pos)? {
             if !allow_local || *d < 128 { return None }
             (Byte::Local(-i64::from(*d as i8)), Byte::Literal(*n), pos + 1, None)
+        } else if let Some([0x36, 0x80, operand @ .., value]) = raw(pos + 10)
+            .filter(|_| raw(pos + 3) == Some(&[0x8b, 0xd0][..]))
+        {
+            let (row, column) = Self::matrix_cell_indices(code.get(pos as usize..)?)?;
+            let disp = crate::far_record::disp(operand)?;
+            if operand[0] & 0x38 != 0x38 { return None }
+            let (text, key) = self.unit_index_cell(1, disp, 1, &row, &column)?;
+            (Byte::Field(text), Byte::Literal(*value), pos + 11, Some(key))
         } else {
             let f = self.unit_row_field(pos)?;
             if f.width != 1 { return None }

@@ -167,7 +167,9 @@ fn address(code: &[MInsn], hops: usize) -> Option<(Key, i64)> {
     let mut last = take()?;
     let cells = last.raw == [0x03, 0xfa];
     if cells {
-        if high || !matches!(access.raw[1], 0x88..=0x8b | 0xc6 | 0xc7) { return None }
+        // A byte used only as a guard can be the sole evidence of a
+        // field. field_access already requires CMP (/7) for opcode 80.
+        if high || !matches!(access.raw[1], 0x80 | 0x88..=0x8b | 0xc6 | 0xc7) { return None }
         last = take()?;
     }
     if last.raw != [0x03, 0xf8] { return None }

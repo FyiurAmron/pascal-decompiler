@@ -182,28 +182,64 @@ impl Engine {
         Some(format!("{x} * {sx}, {y} * {sy}, {read}"))
     }
 
+    fn signed_local_product(part: &[MInsn]) -> Option<Expr> {
+        let parsed = index_expr::parse(part, LiveDi::None)?;
+        let Expr::Scale(inner, _) = &parsed.expr else { return None };
+        if parsed.end != 3 || parsed.reg != 0 || parsed.uses_dx || parsed.uses_si
+            || !matches!(**inner, Expr::Leaf(Source::Frame(d), Widen::Signed) if d < 0)
+        {
+            return None;
+        }
+        Some(parsed.expr)
+    }
+
+    pub(super) fn matrix_cell_indices(code: &[MInsn]) -> Option<(Expr, Expr)> {
+        code.get(..10)?;
+        let column = Self::signed_local_product(&code[..3])?;
+        let row = Self::signed_local_product(&code[4..7])?;
+        if code[3].raw != [0x8b, 0xd0] || code[7].raw != [0x8b, 0x7e, 4]
+            || code[8].raw != [3, 0xf8] || code[9].raw != [3, 0xfa]
+        {
+            return None;
+        }
+        Some((row, column))
+    }
+
+    // Each push recomputes the full address, including the link. TPC
+    // pushes a Word directly, but reads a Byte into AL before PUSH AX.
+    // Require independently declared fields of the same packed cell.
+    fn pushed_cells(&self, code: &[MInsn], bytes: bool) -> Option<(String, (i64, String))> {
+        let (row, column) = Self::matrix_cell_indices(code)?;
+        let count = if bytes { 12 } else { 11 };
+        let mut key = None;
+        let mut args = Vec::new();
+        for part in code.chunks(count) {
+            if part.len() != count || part[..10].iter().zip(code).any(|(a, b)| a.raw != b.raw) {
+                return None;
+            }
+            let (disp, width) = if bytes {
+                if part[11].raw != [0x50] { return None }
+                (ss(&part[10], 0x8a, 0x45)?, 1)
+            } else {
+                (frame_push(&part[10], true)?, 2)
+            };
+            let (field, owner) = self.unit_index_cell(1, disp, width, &row, &column)?;
+            if key.as_ref().is_some_and(|prior| prior != &owner) { return None; }
+            key = Some(owner);
+            args.push(field);
+        }
+        Some((args.join(",\n    "), key?))
+    }
+
     // The column survives the second cell calculation in CX: DX is
     // occupied by the inner column. All four addresses must agree.
     fn matrix_cell_args(&self, code: &[MInsn], target: i64, views: &mut Views)
         -> Option<(String, (i64, String))>
     {
-        let index = |part: &[MInsn]| {
-            let parsed = index_expr::parse(part, LiveDi::None)?;
-            let Expr::Scale(inner, _) = &parsed.expr else { return None };
-            if parsed.end != 3 || parsed.reg != 0 || parsed.uses_dx || parsed.uses_si
-                || !matches!(**inner, Expr::Leaf(Source::Frame(d), Widen::Signed) if d < 0)
-            {
-                return None;
-            }
-            Some(parsed.expr)
-        };
-        let column = index(&code[..3])?;
-        let row = index(&code[4..7])?;
-        if code[3].raw != [0x8b, 0xd0] || code[7].raw != [0x8b, 0x7e, 4]
-            || code[8].raw != [3, 0xf8] || code[9].raw != [3, 0xfa]
-            || [12usize, 24, 35].iter().any(|&i| {
-                code[i..i + 10].iter().zip(code).any(|(a, b)| a.raw != b.raw)
-            })
+        let (row, column) = Self::matrix_cell_indices(code)?;
+        if [12usize, 24, 35].iter().any(|&i| {
+            code[i..i + 10].iter().zip(code).any(|(a, b)| a.raw != b.raw)
+        })
             || code[11].raw != [0x50] || code[23].raw != [0x50] || code[46].raw != [0x8b, 0x7e, 4]
         {
             return None;
@@ -229,7 +265,8 @@ impl Engine {
     {
         let [row, col, load, cbw, di, shl, push] = rest else { return None };
         let [0xff, 0xb5, lo, hi] = push.raw.as_slice() else { return None };
-        let offset = i64::from(u16::from_le_bytes([*lo, *hi]));
+        let base = u16::from_le_bytes([*lo, *hi]);
+        let offset = i64::from(base);
         if row.raw != [3, 0xf8] || col.raw != [3, if saved_cx { 0xf9 } else { 0xfa }] || cbw.raw != [0x98]
             || di.raw != [0x8b, 0xf8] || shl.raw != [0xd1, 0xe7]
         {
@@ -244,7 +281,9 @@ impl Engine {
             let prefix = if self.ctx.local_tables.contains(&offset) { "" } else { &self.ctx.prefix };
             format!("{prefix}{table}[{index}]")
         } else {
-            let (expr, name, view) = self.ds_index_view(offset, 2, 1, &index, "Word", true)?;
+            // A folded lower bound can put the displacement before the
+            // first DS filler, just as for a scalar signed subscript.
+            let (expr, name, view) = self.lookup_view(base, 1, &index)?;
             views.push((name, view));
             expr
         };
@@ -254,13 +293,22 @@ impl Engine {
     // A row passed by address to a string formal includes its length byte.
     // TPC folds the one-based lower bound into ADD DI,disp after scaling.
     fn matrix_string_row(&self, code: &[MInsn], views: &mut Views) -> Option<String> {
-        let [literal, base, y, zy, push, y2, zy2, dx, z, zz, sum, dec, scale, row, bias, seg, ptr] =
+        let [literal, coords @ .., z, zz, sum, dec, scale, row, bias, seg, ptr] =
             code else { return None };
+        // A local coordinate delays the parent link until after MOV DX,AX.
+        // A captured coordinate needs that same link before its first load.
+        let (y, zy, push, y2, zy2, dx, local) = match coords {
+            [base, y, zy, push, y2, zy2, dx] if base.raw == [0x8b, 0x7e, 4] =>
+                (y, zy, push, y2, zy2, dx, false),
+            [y, zy, push, y2, zy2, dx, base] if base.raw == [0x8b, 0x7e, 4] =>
+                (y, zy, push, y2, zy2, dx, true),
+            _ => return None,
+        };
         let [0x6a, x @ 0..=127] = literal.raw.as_slice() else { return None };
         let [0x81, 0xc7, lo, hi] = bias.raw.as_slice() else { return None };
         let depth = -i64::from(i16::from_le_bytes([*lo, *hi]));
         let pitch = stride(scale, ImulSource::Register(0))?;
-        if base.raw != [0x8b, 0x7e, 4] || y.raw != y2.raw || push.raw != [0x50]
+        if y.raw != y2.raw || push.raw != [0x50]
             || [zy, zy2, zz].iter().any(|i| i.raw != [0x30, 0xe4])
             || dx.raw != [0x8b, 0xd0] || sum.raw != [3, 0xc2] || dec.raw != [0x48]
             || row.raw != [3, 0xf8] || seg.raw != [0x16] || ptr.raw != [0x57]
@@ -272,7 +320,15 @@ impl Engine {
             let (name, kind) = self.ancestor_local(1, ss(ins, 0x8a, 0x45)?)?;
             (kind == "byte").then_some(name)
         };
-        let (y, z) = (byte(y)?, byte(z)?);
+        let y = if local {
+            let ("local", offset, 1) = crate::s1a::index_counter_load(y)? else { return None };
+            let (name, kind) = self.ctx.frame_locals.get(&offset)?;
+            if kind != "byte" || (offset <= 128) != (y.raw.len() == 3) { return None; }
+            name.clone()
+        } else {
+            byte(y)?
+        };
+        let z = byte(z)?;
         let name = self.outer_string_view(depth, pitch, views)?;
         Some(format!("{x}, {y}, {name}[{z} + {y} - 1]"))
     }
@@ -304,6 +360,49 @@ impl Engine {
             return None;
         }
         Some((name, decl))
+    }
+
+    // Two frame products followed by an independent signed byte index.
+    // DI holds the doubled subscript until the static link is reloaded.
+    fn indexed_product_args(&self, code: &[MInsn], views: &mut Views) -> Option<String> {
+        let [a, px, b, py, _, _, di, shl, push] = code else { return None };
+        let product = |ins: &MInsn| {
+            let (0, ImulSource::Frame(d), scale) = imul_immediate(ins)? else { return None };
+            if d >= 0 || scale <= 6 || (scale as u64).is_power_of_two() { return None; }
+            let name = self.render_index_expr(&Expr::Leaf(Source::Frame(d), Widen::Word))?;
+            Some(format!("{name} * {scale}"))
+        };
+        let (x, y) = (product(a)?, product(b)?);
+        let parsed = index_expr::parse(&code[4..8], LiveDi::None)?;
+        let Expr::Scale(inner, 2) = parsed.expr else { return None };
+        if px.raw != [0x50] || py.raw != [0x50] || parsed.end != 4 || parsed.reg != 7
+            || di.raw != [0x8b, 0xf8] || shl.raw != [0xd1, 0xe7]
+            || !matches!(*inner, Expr::Leaf(Source::Frame(d), Widen::Signed) if d < 0)
+        {
+            return None;
+        }
+        let &[0xff, 0xb5, lo, hi] = push.raw.as_slice() else { return None };
+        let index = self.render_index_expr(&inner)?;
+        let (read, name, view) = self.lookup_view(u16::from_le_bytes([lo, hi]), 1, &index)?;
+        views.push((name, view));
+        Some(format!("{x}, {y}, {read}"))
+    }
+
+    fn signed_product_pair(&self, code: &[MInsn]) -> Option<String> {
+        let product = |part: &[MInsn]| {
+            if part[3].raw != [0x50] { return None; }
+            stride(&part[2], ImulSource::Register(0))?;
+            self.render_index_expr(&Self::signed_local_product(&part[..3])?)
+        };
+        Some(format!("{}, {}", product(code.get(..4)?)?, product(code.get(4..8)?)?))
+    }
+
+    fn direct_word_arg(&self, push: &MInsn, views: &mut Views) -> Option<String> {
+        let &[0xff, 0x36, lo, hi] = push.raw.as_slice() else { return None };
+        let offset = i64::from(u16::from_le_bytes([lo, hi]));
+        let (expr, name, view) = self.ds_index_view(offset, 2, 1, "0", "Word", true)?;
+        views.push((name, view));
+        Some(expr)
     }
 
     // Each PUSH recomputes DI from the same signed local. Fold the
@@ -350,13 +449,57 @@ impl Engine {
             if views.is_empty() { views.push((name, view)); }
         }
         if let [push] = chunks.remainder() {
-            let &[0xff, 0x36, lo, hi] = push.raw.as_slice() else { return None };
-            let offset = i64::from(u16::from_le_bytes([lo, hi]));
-            let (expr, name, view) = self.ds_index_view(offset, 2, 1, "0", "Word", true)?;
-            views.push((name, view));
-            args.push(expr);
+            args.push(self.direct_word_arg(push, views)?);
         }
-        (args.len() == 3).then(|| args.join(", "))
+        matches!((code.len(), args.len()), (8, 2) | (9 | 12, 3)).then(|| args.join(", "))
+    }
+
+    // A child receives BP directly; a sibling needs the parent's frame.
+    fn coordinate_call(&mut self, pos: i64, prefix: usize) -> Option<i64> {
+        let child = prefix == 24;
+        let code = self.insns.get(pos as usize..)?.get(..prefix + if child { 2 } else { 3 })?;
+        let caller = self.own_start()?;
+        let (owner, kind, call) = match &code[prefix..] {
+            [bp, call] if bp.raw == [0x55] => (caller, "Byte", call),
+            [base, di, call] if base.raw == [0x8b, 0x7e, 4] && di.raw == [0x57] =>
+                (*self.ctx.nested_owners.get(&caller)?, "Integer", call),
+            _ => return None,
+        };
+        let target = call.branch_target?;
+        if !matches!(call.raw.as_slice(), [0xe8, _, _])
+            || self.ctx.nested_owners.get(&target)? != &owner
+            || self.ctx.results.contains_key(&target) || self.ctx.constructors.contains(&target)
+            || self.ret_of.get(&target) != Some(&6)
+        {
+            return None;
+        }
+        let slots = self.ctx.params.get(&target)?;
+        if slots.len() != 3 || slots.iter().zip([8, 6, 4]).any(|(s, offset)| {
+            s.offset != offset || s.size != 2 || s.is_var || s.is_result || s.is_link != (offset == 4)
+                || s.typename != if offset == 4 { "Word" } else { kind }
+        }) {
+            return None;
+        }
+        self.far_span(pos, pos + code.len() as i64)?;
+        let mut views = Vec::new();
+        let mut array = None;
+        let args = if matches!(prefix, 22 | 24) {
+            let (args, key) = self.pushed_cells(&code[..prefix], child)?;
+            array = Some(key);
+            args
+        } else if code[3].raw == [0x50] {
+            self.signed_product_pair(code)?
+        } else {
+            self.local_word_args(pos, &code[..prefix], &mut views)?
+        };
+        let line = format!("  {}({args});", own_name(&self.ctx, target));
+        if line.lines().any(|s| s.len() > STATEMENT_CAP) { return None; }
+        let stop = self.take(pos, call.end() - code[0].addr)?;
+        self.found.array_refs.extend(array);
+        self.ctx.index_views.extend(views);
+        self.consumed.extend(pos..stop);
+        self.found.flats.insert(code[0].addr, (call.end(), line.lines().map(str::to_owned).collect()));
+        Some(stop)
     }
 
     pub(super) fn matrix_call(&mut self, pos: i64) -> Option<i64> {
@@ -365,6 +508,16 @@ impl Engine {
         }
         let code = self.insns.get(pos as usize..)?;
         let cells = code.first()?.raw.first() == Some(&0x8a) && code.get(3)?.raw == [0x8b, 0xd0];
+        let direct = cells && frame_push(code.get(10)?, true).is_some();
+        if cells && ss(&code[10], 0x8a, 0x45).is_some() {
+            return self.coordinate_call(pos, 24);
+        }
+        if code[0].raw.first() == Some(&0x8a) {
+            let prefix = if direct { 22 } else { 8 };
+            if code.get(prefix)?.raw == [0x8b, 0x7e, 4] && code.get(prefix + 1)?.raw == [0x57] {
+                return self.coordinate_call(pos, prefix);
+            }
+        }
         let (value, prefix) = match code.first()?.raw.as_slice() {
             [0x6a, _] => ("string", 17),
             [0x8b, 0x7e, 4] if matches!(code.get(1)?.raw.as_slice(), [0x36, 0x69 | 0x6b, ..]) => ("Word", 14),
@@ -372,8 +525,11 @@ impl Engine {
             [0x8a, ..] if matches!(code.get(3)?.raw.as_slice(), [0xff, 0x73 | 0xb3, ..]) => {
                 ("Word", if code.get(8)?.raw.first() == Some(&0xff) { 9 } else { 12 })
             }
+            [0x8a, ..] if direct => ("Word", 33),
             [0x8a, ..] if cells => ("Word", 54),
+            [0x8a, ..] if code[3].raw == [0x50] && code.get(8)?.raw.starts_with(&[0xff, 0x36]) => ("Word", 9),
             [0x8a, ..] => ("Word", 21 + link(code.get(14..)?)?),
+            [0x69 | 0x6b, ..] if code.get(4)?.raw.first() == Some(&0x8a) => ("Word", 9),
             [0x69 | 0x6b, ..] => ("Word", 13 + link(code.get(6..)?)?),
             _ => return None,
         };
@@ -402,7 +558,8 @@ impl Engine {
         let local = matches!(prefix, 9 | 12);
         if slots.len() != 5 || slots.iter().zip([(14 + extra, "Word"), (12 + extra, "Word"), (10, value),
             (6, "Pointer"), (4, "Word")]).any(|(s, (offset, kind))| {
-                let signed_coord = local && offset >= 12 && s.typename == "Integer";
+                let signed_coord = (local || direct || (!cells && code[0].raw.first() == Some(&0x8a)))
+                    && offset >= 12 && s.typename == "Integer";
                 s.offset != offset || (!signed_coord && s.typename != kind) || s.is_var || s.is_result
                     || s.is_link != (offset == 4) || s.size != if offset == 6 || kind == "string" { 4 } else { 2 }
             })
@@ -433,12 +590,23 @@ impl Engine {
         let args = if cells {
             if hops != 1 { return None; }
             self.far_span(pos, pos + end as i64)?;
-            let (args, key) = self.matrix_cell_args(&code[..prefix], target, &mut views)?;
+            let (args, key) = if direct {
+                self.pushed_cells(&code[..prefix], false)?
+            } else {
+                self.matrix_cell_args(&code[..prefix], target, &mut views)?
+            };
             array = Some(key);
             args
         } else if local {
             self.far_span(pos, pos + end as i64)?;
-            self.local_word_args(pos, &code[..prefix], &mut views)?
+            if code[0].raw[0] == 0x8a && code[3].raw == [0x50] {
+                // A constant table subscript folds into a direct DS push.
+                format!("{}, {}", self.signed_product_pair(code)?, self.direct_word_arg(&code[8], &mut views)?)
+            } else if code[0].raw[0] == 0x8a {
+                self.local_word_args(pos, &code[..prefix], &mut views)?
+            } else {
+                self.indexed_product_args(&code[..prefix], &mut views)?
+            }
         } else if string_row {
             self.matrix_string_row(&code[..prefix], &mut views)?
         } else if outer {

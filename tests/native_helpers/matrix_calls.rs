@@ -5,15 +5,15 @@ use crate::s1b::{RowVerdict, SpanCtx};
 // Use the original streams, but supply the lexical and signature evidence
 // separately so a failure in parameter recovery cannot mask a row regression.
 fn call(table: bool) -> Engine {
-    matrix_fixture(table, false)
+    matrix_fixture(table, None)
 }
 
-fn matrix_fixture(table: bool, string_row: bool) -> Engine {
+fn matrix_fixture(table: bool, string_span: Option<(i64, usize)>) -> Engine {
     let exe = crate::mz::parse_mz_bytes(include_bytes!("../../corpus/DIGIWARR.EXE")).unwrap();
     let (segment, at, size, target, owner, payload) = if table {
         (0x1760, 0xb4a, 79, 0x242, 0x9fe5, "Word")
-    } else if string_row {
-        (0xc6b0, 0x31bc, 58, 0x297c, 0x4c9f, "string")
+    } else if let Some((at, size)) = string_span {
+        (0xc6b0, at, size, 0x297c, 0x4c9f, "string")
     } else {
         (0xc6b0, 0x2e13, 78, 0x289e, 0x4c9f, "Byte")
     };
@@ -28,7 +28,7 @@ fn matrix_fixture(table: bool, string_row: bool) -> Engine {
         g_plus: true, spans: vec![target, at, owner], body_start: at, body_end: at + size as i64,
         slots: vec![slot(4, "Word")], ..Default::default()
     };
-    let extra = if string_row { 2 } else { 0 };
+    let extra = if string_span.is_some() { 2 } else { 0 };
     ctx.params.insert(target, vec![slot(14 + extra, "Word"), slot(12 + extra, "Word"), slot(10, payload),
         slot(6, "Pointer"), slot(4, "Word")]);
     ctx.nested_owners.insert(target, owner);
@@ -53,6 +53,54 @@ fn matrix_fixture(table: bool, string_row: bool) -> Engine {
         ctx.outer_buffers.insert(at, [(8426, ("Pad2".into(), 6751))].into());
     }
     Engine::new(code, ctx, false)
+}
+
+#[test]
+fn frame_products_and_signed_local_word_lookup() {
+    // Static TPC 7.0 -B -GD reproduced the entire EXE with these three calls.
+    let exe = crate::mz::parse_mz_bytes(include_bytes!("../../corpus/DIGIWARR.EXE")).unwrap();
+    let fixture = |at: i64| {
+        let start = 0x1760 + at as usize;
+        let code = crate::s6::disassemble_rs(&exe.image[start..start + 42], at, &Default::default());
+        let mut ctx = SpanCtx {
+            g_plus: true, spans: vec![0x242, 0x112a, 0x9fe5], body_start: at, body_end: at + 42,
+            linked_prefix_end: Some(872), ..Default::default()
+        };
+        let slots = call(true).ctx.params[&0x242].clone();
+        ctx.slots.push(slots.last().unwrap().clone());
+        ctx.params.insert(0x242, slots);
+        ctx.nested_owners.extend([(0x242, 0x9fe5), (0x112a, 0x9fe5)]);
+        ctx.outer_frames.insert(0x112a, [(132, ("L132".into(), "pointer".into()))].into());
+        ctx.program_gaps.insert(82, 870);
+        for depth in [423, 424, 430, 432] {
+            let kind = if depth < 430 { "byte" } else { "word" };
+            ctx.frame_locals.insert(depth, (format!("L{depth}"), kind.into()));
+        }
+        Engine::new(code, ctx, false)
+    };
+    for (at, base, depth) in [(0x1149, 12, 424), (0x1175, 4, 424), (0x119f, 20, 423)] {
+        let mut e = fixture(at);
+        assert_eq!(e.attempt_param_call(0), RowVerdict::Commit(14));
+        let name = format!("Lookup{base:04X}C1");
+        assert_eq!(e.found.flats[&at].1, [format!(
+            "  P0242(L432 * 20, L430 * 20, {name}.A[ShortInt(L{depth})], L132);"
+        )]);
+        let mut decl = format!("  {name}: {};", e.ctx.index_views[&name]);
+        crate::nested::unit_arrays::rebase_lookups(&mut decl, 82, 870, 872).unwrap();
+        assert!(decl.ends_with("absolute LinkedDataPrefix;"));
+    }
+    for fault in 0..5 {
+        let mut e = fixture(0x1149);
+        match fault {
+            0 => e.insns[3].raw[0] = 0x52,
+            1 => e.insns[7].raw[1] = 0xe0,
+            2 => e.insns[8].raw[1] = 0xb4,
+            3 => e.ctx.program_gaps.clear(),
+            _ => e.ctx.frame_locals.get_mut(&424).unwrap().1 = "word".into(),
+        }
+        assert_eq!(e.matrix_call(0), None);
+        assert!(e.ctx.index_views.is_empty() && e.consumed.is_empty());
+    }
 }
 
 #[test]
@@ -187,15 +235,143 @@ fn local_words_share_a_signed_row_and_forward_a_pointer() {
 }
 
 #[test]
+fn nested_coordinates_with_and_without_pointer_payload() {
+    // Static TPC 7.0 -B -GD reproduced all six calls together.
+    let exe = crate::mz::parse_mz_bytes(include_bytes!("../../corpus/DIGIWARR.EXE")).unwrap();
+    let fixture = |at: i64, size: usize| {
+        let start = 0x1760 + at as usize;
+        let code = crate::s6::disassemble_rs(&exe.image[start..start + size], at, &Default::default());
+        let slot = |offset, ty: &str| ParamSlotMirror {
+            offset, size: if ty == "Pointer" { 4 } else { 2 }, typename: ty.into(),
+            is_link: offset == 4, is_result: false, is_var: false, capacity: None,
+        };
+        let mut ctx = SpanCtx {
+            g_plus: true, spans: vec![0x3b8, 0x4b3, 0x8e86, 0x91b1, 0x9fe5],
+            body_start: at, body_end: at + size as i64, slots: vec![slot(4, "Word")],
+            ..Default::default()
+        };
+        ctx.params.insert(0x3b8, vec![slot(8, "Integer"), slot(6, "Integer"), slot(4, "Word")]);
+        ctx.params.insert(0x8e86, vec![slot(8, "Byte"), slot(6, "Byte"), slot(4, "Word")]);
+        ctx.nested_owners.insert(0x8e86, 0x91b1);
+        ctx.params.insert(0x4b3, vec![slot(14, "Integer"), slot(12, "Integer"), slot(10, "Word"),
+            slot(6, "Pointer"), slot(4, "Word")]);
+        ctx.nested_owners.extend([(0x3b8, 0x9fe5), (0x4b3, 0x9fe5), (0x91b1, 0x9fe5)]);
+        ctx.outer_frames.insert(0x91b1, [(132, ("L132".into(), "pointer".into()))].into());
+        ctx.outer_buffers.insert(0x91b1, [(9130, ("Pad7".into(), 2570))].into());
+        ctx.arrays.insert(2, ("Data".into(), 870));
+        ctx.variables.insert(2, ("Data[0]".into(), "byte".into()));
+        for depth in 403..=406 {
+            ctx.frame_locals.insert(depth, (format!("L{depth}"), "byte".into()));
+        }
+        ctx.frame_buffers.insert(400, ("Pad1".into(), 400));
+        let mut evidence = crate::ancestor_arrays::Evidence::default();
+        let start = 0x1760 + 0x93a0;
+        let loads = crate::s6::disassemble_rs(&exe.image[start..start + 167], 0x93a0, &Default::default());
+        let mut access = loads[24..35].to_vec();
+        for disp in [0x2a, 0x2c, 0x2e, 0x38, 0x3a] {
+            access[10].raw[3] = disp;
+            evidence.observe(&access, 1);
+        }
+        evidence.observe(&code, 1);
+        let mut locals = vec![("Pad7".into(), "array[0..9129] of Byte".into(), 9130)];
+        ctx.unit_arrays.insert(0x9fe5, evidence.declare(&mut locals, 9130));
+        Engine::new(code, ctx, false)
+    };
+    let cell = "Grid9130R413C20D9430.Rows[ShortInt(L404)].Cells[ShortInt(L403)]";
+    // Static TPC 7.0 -B -GD: both values read the low byte of a Word.
+    // The guard reads a separate Byte and the child receives BP.
+    let mut e = fixture(0x982f, 102);
+    assert!(e.cell_destination(0, 1).is_some(), "{:?}", e.ctx.unit_arrays[&0x9fe5]);
+    assert_eq!(e.attempt_or_ands(0), RowVerdict::Commit(12));
+    assert_eq!(e.found.ors[&0x982f].2, [format!("  if ({cell}.F19 <> 0) then")]);
+    assert_eq!(e.attempt_param_call(12), RowVerdict::Commit(38));
+    assert_eq!(e.found.flats[&0x9851].1, [
+        format!("  P8E86(Byte({cell}.F14),"), format!("    Byte({cell}.F16));"),
+    ]);
+    assert_eq!(e.found.array_refs.len(), 1);
+    let mut e = fixture(0x982f, 102);
+    e.insns[10].raw[2] = 0x85; // ADD instead of CMP
+    assert_eq!(e.unit_row_guard(0), None);
+    assert!(e.found.array_refs.is_empty() && e.consumed.is_empty());
+    for fault in 0..5 {
+        let mut e = fixture(0x982f, 102);
+        match fault {
+            0 => e.insns[36].raw[0] = 0x57,
+            1 => e.insns[24].raw[2] ^= 1,
+            2 => e.ctx.params.get_mut(&0x8e86).unwrap()[0].typename = "Word".into(),
+            3 => { e.ctx.nested_owners.insert(0x8e86, 0x9fe5); }
+            _ => { e.label_addrs.insert(e.insns[34].addr); }
+        }
+        assert_eq!(e.matrix_call(12), None);
+        assert!(e.found.array_refs.is_empty() && e.consumed.is_empty());
+    }
+    for (at, size, count, name) in [(0x96fa, 110, 38, "P04B3"), (0x97ea, 69, 25, "P03B8")] {
+        let mut e = fixture(at, size);
+        assert_eq!(e.attempt_param_call(0), RowVerdict::Commit(count));
+        let suffix = if count == 38 { format!(",\n    {cell}.F0, L132") } else { String::new() };
+        assert_eq!(e.found.flats[&at].1.join("\n"), format!("  {name}({cell}.F2,\n    {cell}.F4{suffix});"));
+        assert_eq!(e.found.array_refs.len(), 1);
+    }
+    for (at, base) in [(0x977d, 400), (0x97a7, 200)] {
+        let mut e = fixture(at, 31);
+        assert_eq!(e.attempt_param_call(0), RowVerdict::Commit(11));
+        let name = format!("Words{base}x10");
+        assert_eq!(e.found.flats[&at].1[0], format!("  P03B8({name}[ShortInt(L403),3], {name}[ShortInt(L403),4]);"));
+    }
+    let mut e = fixture(0x991d, 71);
+    assert_eq!(e.attempt_param_call(0), RowVerdict::Commit(27));
+    assert!(e.found.flats[&0x991d].1.join("").contains("W0030[ShortInt(OuterGrid9130x10["));
+    let mut e = fixture(0x9964, 25);
+    assert_eq!(e.attempt_param_call(0), RowVerdict::Commit(11));
+    assert_eq!(e.found.flats[&0x9964].1[0], "  P03B8(ShortInt(L405) * 20, ShortInt(L406) * 20);");
+    for fault in 0..5 {
+        let mut e = fixture(0x97ea, 69);
+        match fault {
+            0 => e.insns[11].raw[2] ^= 1,
+            1 => e.insns[21].raw[3] ^= 8,
+            2 => e.ctx.params.get_mut(&0x3b8).unwrap()[1].is_var = true,
+            3 => e.insns[22].raw[2] = 6,
+            _ => { e.label_addrs.insert(e.insns[11].addr); }
+        }
+        assert_eq!(e.matrix_call(0), None);
+        assert!(e.consumed.is_empty() && e.found.array_refs.is_empty() && e.ctx.index_views.is_empty());
+    }
+}
+
+#[test]
+fn local_byte_delays_the_string_row_link() {
+    let fixture = || {
+        let mut e = matrix_fixture(false, Some((0x2d40, 54)));
+        e.ctx.frame_locals.insert(1, ("L1".into(), "byte".into()));
+        e
+    };
+    let mut e = fixture();
+    assert_eq!(e.attempt_param_call(0), RowVerdict::Commit(22));
+    assert_eq!(e.found.flats[&0x2d40].1,
+        ["  P297C(5, L1, OuterStrings8453x27[L8427 + L1 - 1], L4);"]);
+    assert_eq!(e.ctx.index_views["OuterStrings8453x27"], "array[1..250] of string[26] absolute Pad2");
+    for bad in 0..3 {
+        let mut e = fixture();
+        match bad {
+            0 => e.insns[4].raw[2] ^= 1,
+            1 => e.insns[7].raw[2] = 6,
+            _ => e.ctx.frame_locals.get_mut(&1).unwrap().1 = "shortint".into(),
+        }
+        assert_eq!(e.matrix_call(0), None);
+        assert!(e.ctx.index_views.is_empty() && e.consumed.is_empty());
+    }
+}
+
+#[test]
 fn folded_string_row_forwards_its_length_byte() {
-    let mut e = matrix_fixture(false, true);
+    let mut e = matrix_fixture(false, Some((0x31bc, 58)));
     assert_eq!(e.attempt_param_call(0), RowVerdict::Commit(22));
     assert_eq!(e.ctx.index_views["OuterStrings8453x27"], "array[1..250] of string[26] absolute Pad2");
     assert_eq!(e.found.flats[&0x31bc].1,
         ["  P297C(5, L8429, OuterStrings8453x27[L8427 + L8429 - 1], L4);"]);
 
     for bad in 0..4 {
-        let mut e = matrix_fixture(false, true);
+        let mut e = matrix_fixture(false, Some((0x31bc, 58)));
         match bad {
             0 => e.ctx.params.get_mut(&0x297c).unwrap()[2].is_var = true,
             1 => e.insns[14].raw[2] ^= 1,
@@ -226,6 +402,77 @@ fn signed_grid_subscript_selects_a_word_from_ds() {
         "  P0242(ShortInt(L257) * 20, ShortInt(L258) * 20,",
         "    W005C[ShortInt(OuterGrid2x4182x50.Rows[ShortInt(L257), ShortInt(L258)])], L132);",
     ]);
+}
+
+#[test]
+fn signed_products_with_a_direct_word_and_ancestor_pointer() {
+    // The following call keeps both products but folds a constant index.
+    let exe = crate::mz::parse_mz_bytes(include_bytes!("../../corpus/DIGIWARR.EXE")).unwrap();
+    let fixture = || {
+        let mut ctx = call(true).ctx;
+        ctx.body_start = 0xb99;
+        ctx.body_end = 0xbc4;
+        ctx.linked_prefix_end = Some(872);
+        let code = crate::s6::disassemble_rs(&exe.image[0x1760 + 0xb99..0x1760 + 0xbc4],
+            ctx.body_start, &Default::default());
+        Engine::new(code, ctx, false)
+    };
+    let mut e = fixture();
+    assert_eq!(e.attempt_param_call(0), RowVerdict::Commit(15));
+    assert_eq!(e.ctx.index_views["W0070"], "array[-55..127] of Word absolute LinkedDataPrefix");
+    assert_eq!(e.found.flats[&0xb99].1, [
+        "  P0242(ShortInt(L257) * 20, ShortInt(L258) * 20, W0070[0], L132);"
+    ]);
+    for fault in 0..4 {
+        let mut e = fixture();
+        match fault {
+            0 => e.insns[5].raw = vec![0x30, 0xe4],
+            1 => e.insns[7].raw[0] = 0x52,
+            2 => e.ctx.linked_prefix_end = Some(113),
+            _ => e.insns[10].raw[3] = 6,
+        }
+        assert_eq!(e.matrix_call(0), None);
+        assert!(e.ctx.index_views.is_empty() && e.consumed.is_empty());
+    }
+}
+
+#[test]
+fn signed_grid_lookup_rebases_a_folded_word_table() {
+    let exe = crate::mz::parse_mz_bytes(include_bytes!("../../corpus/DIGIWARR.EXE")).unwrap();
+    let fixture = |at: i64, size: usize, depth: i64| {
+        let start = 0x1760 + at as usize;
+        let code = crate::s6::disassemble_rs(&exe.image[start..start + size], at, &Default::default());
+        let mut slots = call(true).ctx.params[&0x242].clone();
+        for slot in &mut slots[..2] { slot.typename = "Integer".into(); }
+        let mut ctx = SpanCtx {
+            g_plus: true, spans: vec![0x4b3, at, 0x9fe5], body_start: at, body_end: at + size as i64,
+            slots: vec![slots[4].clone()], linked_prefix_end: Some(872), ..Default::default()
+        };
+        ctx.params.insert(0x4b3, slots);
+        ctx.nested_owners.extend([(0x4b3, 0x9fe5), (at, 0x9fe5)]);
+        ctx.outer_frames.insert(at, [(132, ("L132".into(), "pointer".into()))].into());
+        ctx.outer_buffers.insert(at, [(9130, ("Pad7".into(), 2570))].into());
+        ctx.program_gaps.insert(82, 870);
+        for d in [depth, depth + 1] {
+            ctx.frame_locals.insert(d, (format!("L{d}"), "byte".into()));
+        }
+        Engine::new(code, ctx, false)
+    };
+    for (at, size, depth) in [(0x991d, 71, 405), (0x9d70, 67, 1)] {
+        let mut e = fixture(at, size, depth);
+        assert_eq!(e.attempt_param_call(0), RowVerdict::Commit(27));
+        let index = format!("OuterGrid9130x10[ShortInt(L{depth}), ShortInt(L{})]", depth + 1);
+        assert!(e.found.flats[&at].1.join(" ").contains(&format!("Lookup0030C1.A[ShortInt({index})]")));
+        let mut decl = format!("  Lookup0030C1: {};", e.ctx.index_views["Lookup0030C1"]);
+        crate::nested::unit_arrays::rebase_lookups(&mut decl, 82, 870, 872).unwrap();
+        assert!(decl.ends_with("P: array[1..46] of Byte; A: array[0..127] of Word end absolute LinkedDataPrefix;"));
+    }
+    let mut e = fixture(0x991d, 71, 405);
+    // A one-byte anchor ending at the next declaration cannot hold a Word.
+    e.ctx.variables.insert(48, ("Occupied".into(), "byte".into()));
+    e.ctx.variables.insert(49, ("Next".into(), "byte".into()));
+    assert_eq!(e.matrix_call(0), None);
+    assert!(e.ctx.index_views.is_empty() && e.consumed.is_empty());
 }
 
 #[test]

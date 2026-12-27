@@ -74,7 +74,7 @@ pub(crate) fn rebase_lookups(text: &mut String, start: i64, size: i64, prefix_en
 }
 
 impl Engine {
-    pub(super) fn lookup_view(&self, base: u16, columns: i64, index: &str) -> Option<(String, String, String)> {
+    pub(crate) fn lookup_view(&self, base: u16, columns: i64, index: &str) -> Option<(String, String, String)> {
         if let Some(view) = self.ds_index_view(i64::from(base), 2, columns, index, "Word", columns == 1) {
             return Some(view);
         }
