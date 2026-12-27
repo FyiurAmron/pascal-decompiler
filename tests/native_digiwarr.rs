@@ -68,6 +68,18 @@ fn linked_loops_keep_branch_targets_across_new_pascal_statements() {
 
 /// Lower a count when a goto finds its structured form. Never raise one.
 #[test]
+fn filename_workspace_is_reused_by_nested_byte_bounds() {
+    let unit = &digiwarr_source_plan().sources["TPD0C6B.PAS"];
+    let body = unit.split_once("procedure P5CCE;").unwrap().1
+        .split_once("\nend;\nprocedure ").unwrap().0;
+    assert!(body.contains("Assign(L138, L4188 + '.fld');"));
+    assert!(!body.contains("L141: Byte;") && !body.contains("L142: Byte;"));
+    let write = body.split_once("for L140 := 0 to ").unwrap().1
+        .split_once("for L139 := 0 to ").unwrap().1;
+    assert!(write.contains("Write(Typed138, Cells4172C50[L139, L140]);"));
+}
+
+#[test]
 fn digiwarr_goto_ratchet() {
     gotos::assert_gotos(digiwarr_source_plan(), &[("TPD0176.PAS", 22), ("TPD0C6B.PAS", 95), ("TPD174C.PAS", 19)]);
 }

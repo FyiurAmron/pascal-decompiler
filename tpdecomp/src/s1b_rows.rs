@@ -21523,6 +21523,14 @@ impl Engine {
             for origin in origins.iter() {
                 if own.contains(target)
                     && !(word.is_some() && *target == load.addr && *origin < load.addr)
+                    // A recovered statement (e.g. an IOResult guard) can
+                    // branch to its own end, before any bound is saved.
+                    && !(byte && *target == load.addr && *origin < load.addr
+                        && (self.found.flats.iter().any(|(&start, (stop, _))| {
+                            start <= *origin && *stop == load.addr
+                        }) || self.found.conds.iter().any(|(&start, (stop, _, header_end))| {
+                            (start..*header_end).contains(origin) && *stop == load.addr
+                        })))
                     && !(byte && *target == load.addr && self.found.fors.iter().any(|(&head, row)| {
                         row.0 == load.addr && end <= row.1 && (head..row.0).contains(origin)
                     }))

@@ -13289,6 +13289,13 @@ at (8, 0) and (25, 0) throughout and are omitted.
   default route retained its 84-difference ledger. The BOMBKI standalone
   splice trial still hit TPC error 124. The BOMBKI Python main smoke
   matched its baseline in 2.717 s wall.
+- 2026-12-27 DIGIWARR.EXE, TPD0C6B.P5CCE: the IOResult branch lands
+  at the first bound load. Accepting that edge from a recovered guard
+  lets TPC reuse the filename workspace for the two saved byte bounds.
+  The generated Assign and nested loops preserved the $018C-byte frame
+  and the full executable. Against a81f41d0 the linked TPD0C6B source
+  fell from 4,678 to 4,571 assembly lines. The source plan dropped five
+  gotos. The BOMBKI main smoke took 0.482 s.
 - 2026-12-27 Synthetic links: 36 more probe EXEs rebuild exactly. The
   remaining 42 include nine without a build. Probe assembly fell from
   5,735 instructions to 5,582. TPC drops an unused var section: measuring

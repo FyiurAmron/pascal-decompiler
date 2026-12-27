@@ -61,6 +61,21 @@ fn legacy_byte_row_trims_the_adjusted_bound_depth() {
 }
 
 #[test]
+fn completed_statement_can_skip_to_the_next_bound_load() {
+    let code = [&[0x74, 2, 0x90, 0x90][..], NESTED].concat();
+    let mut e = scan(&code);
+    assert_eq!(e.attempt_for_local(3), RowVerdict::Next);
+    e.found.flats.insert(0, (4, vec!["  if Ready then Run;".into()]));
+    e.consumed.extend(0..3);
+    assert_eq!(e.attempt_for_local(3), RowVerdict::Commit(11));
+    assert_eq!(e.attempt_for_local(11), RowVerdict::Commit(19));
+    let mut e = scan(&code);
+    e.found.conds.insert(0, (4, "  if Ready then".into(), 2));
+    e.consumed.insert(0);
+    assert_eq!(e.attempt_for_local(3), RowVerdict::Commit(11));
+}
+
+#[test]
 fn nested_bounds_trim_one_byte_each_and_leave_the_body() {
     let mut e = scan(NESTED);
     assert_eq!(e.attempt_for_local(0), RowVerdict::Commit(8));
