@@ -73,6 +73,7 @@ impl Engine {
                 if let Some(stop) = self.guarded_return(pos) { return RowVerdict::Commit(stop); }
                 if let Some(stop) = self.flag_loop_else(pos) { return RowVerdict::Commit(stop); }
                 if let Some(stop) = self.frame_stock_call(pos) { return RowVerdict::Commit(stop); }
+                if let Some(stop) = self.directory_scan(pos) { return RowVerdict::Commit(stop); }
                 if let Some(stop) = self.outer_buffer_call(pos) { return RowVerdict::Commit(stop); }
                 if let Some(stop) = self.buffer_step(pos) { return RowVerdict::Commit(stop); }
                 if let Some(stop) = self.indexed_word_assignment(pos) { return RowVerdict::Commit(stop); }

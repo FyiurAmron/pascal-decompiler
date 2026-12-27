@@ -53,6 +53,8 @@ mod indexed_string_copy;
 mod record_call;
 #[path = "outer_string.rs"]
 mod outer_string;
+#[path = "directory_scan.rs"]
+mod directory_scan;
 #[path = "outer_ordinal_sum.rs"]
 mod outer_ordinal_sum;
 #[path = "outer_concat.rs"]

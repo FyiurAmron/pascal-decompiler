@@ -966,6 +966,7 @@ fn reconstruct_bundle_attempt(
                         entries: main_symbols.entries.clone(), own_entries: main_symbols.entries.clone(),
                         sigs: main_symbols.signatures.clone(),
                         intr_target: main_symbols.intr_target(interface.iter().chain(implementation)),
+                        dos_error: main_symbols.search_error_cell(interface.iter().chain(implementation), &stock_data),
                         far_arity: Some(arities.clone()),
                         pointer_layouts: main_symbols.pointer_layouts.clone(),
                         table_layouts: main_symbols.table_layouts.clone(),
