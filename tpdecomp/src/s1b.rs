@@ -293,6 +293,8 @@ pub struct SpanCtx {
     pub index_views: IndexMap<String, String>,
     /// Stock Dos.Intr entry with its Registers layout confirmed by the TPU.
     pub intr_target: Option<(i64, i64)>,
+    /// Segment immediates paired with a local interrupt entry offset.
+    pub interrupt_refs: HashMap<i64, i64>,
     /// DS offset recovered from the linked Dos unit's own data references.
     pub dos_error: Option<i64>,
     /// Byte array declarations available as absolute anchors, by BP depth.

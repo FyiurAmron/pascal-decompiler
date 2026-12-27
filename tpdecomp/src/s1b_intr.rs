@@ -1,4 +1,4 @@
-//! G+ Dos.Intr with a constant interrupt number and a DS register block.
+//! G+ Dos interrupt calls with constant interrupt numbers.
 
 use super::{s1b_help, Engine, X86_INS_LCALL};
 use crate::main_text::MainBundleSymbols;
@@ -7,6 +7,28 @@ const WORD_FIELDS: [&str; 10] = ["AX", "BX", "CX", "DX", "BP", "SI", "DI", "DS",
 const BYTE_FIELDS: [&str; 8] = ["AL", "AH", "BL", "BH", "CL", "CH", "DL", "DH"];
 
 impl MainBundleSymbols {
+    pub(crate) fn interrupt_refs(
+        plan: &crate::exe::LinkedUnitPlan, bodies: &crate::exe::LinkedUnitBodies, paragraph: i64,
+    ) -> std::collections::HashMap<i64, i64> {
+        let handlers: std::collections::HashSet<_> = bodies.procedures.iter()
+            .filter(|body| body.special == Some("interrupt")).map(|body| body.start).collect();
+        let mut refs = std::collections::HashMap::new();
+        if handlers.is_empty() { return refs }
+        let [sl, sh] = (paragraph as u16).to_le_bytes();
+        for pair in bodies.procedures.iter().flat_map(|body| body.instructions.windows(2)) {
+            let &[0xbf, lo, hi] = pair[0].raw.as_slice() else { continue };
+            let offset = i64::from(u16::from_le_bytes([lo, hi]));
+            // Later private handlers would require a forward declaration.
+            if offset < pair[0].addr && handlers.contains(&offset) && pair[1].raw == [0xb8, sl, sh]
+                && !plan.relocations.contains(&(pair[0].addr + 1))
+                && plan.relocations.contains(&(pair[1].addr + 1))
+            {
+                refs.insert(pair[1].addr, offset);
+            }
+        }
+        refs
+    }
+
     pub(crate) fn intr_target<'a>(&self, mut imports: impl Iterator<Item = &'a String>) -> Option<(i64, i64)> {
         // Use the existing relocation dependency. Adding a uses edge here
         // could reorder unit initialization and linked segments.
@@ -101,11 +123,52 @@ impl Engine {
             .then_some((i64::from(u16::from_le_bytes([lo, hi])), wide, arg, store + 1))
     }
 
+    fn vector_call(&mut self, pos: i64, dos: i64) -> Option<i64> {
+        let code = self.insns.get(pos as usize..)?;
+        // TPC pushes the low byte even for vectors $80..$FF.
+        let push = code.first()?;
+        let &[0x6a, number] = push.raw.as_slice() else { return None };
+        if push.reloc { return None }
+        let (count, routine, argument) = match code {
+            [_, high, low, _, ..] if high.raw.starts_with(&[0xff, 0x36]) => {
+                let &[0xff, 0x36, lo, hi] = low.raw.as_slice() else { return None };
+                let base = u16::from_le_bytes([lo, hi]);
+                let [a, b] = base.checked_add(2)?.to_le_bytes();
+                if high.raw != [0xff, 0x36, a, b] || self.ctx.program_gaps.get(&i64::from(base)) != Some(&4) {
+                    return None;
+                }
+                (4, "SetIntVec", format!("Pointer(F{base:04X})"))
+            }
+            [_, addr, ds, di, _, ..] if ds.raw == [0x1e] && di.raw == [0x57] => {
+                let &[0xbf, lo, hi] = addr.raw.as_slice() else { return None };
+                let base = i64::from(u16::from_le_bytes([lo, hi]));
+                if self.ctx.program_gaps.get(&base) != Some(&4) { return None }
+                (5, "GetIntVec", format!("Pointer(F{base:04X})"))
+            }
+            [_, offset, seg, ax, di, _, ..] if ax.raw == [0x50] && di.raw == [0x57] => {
+                let &handler = self.ctx.interrupt_refs.get(&seg.addr)?;
+                let [lo, hi] = (handler as u16).to_le_bytes();
+                if offset.raw != [0xbf, lo, hi] { return None }
+                (6, "SetIntVec", format!("@{}", s1b_help::own_name(&self.ctx, handler)))
+            }
+            _ => return None,
+        };
+        let call = &code[count - 1];
+        let (unit, entry) = call.far_call?;
+        if unit != dos || !call.reloc || call.id != X86_INS_LCALL
+            || self.ctx.entries.get(&dos)?.get(&entry)? != routine
+            || code[1..count].iter().any(|i| self.label_addrs.contains(&i.addr))
+        { return None }
+        let stop = self.straight_group(pos, count)?;
+        self.commit_line(pos, stop, format!("  Dos.{routine}({number}, {argument});"))
+    }
+
     pub(super) fn intr_call(&mut self, pos: i64) -> Option<i64> {
         let target = self.ctx.intr_target?;
         if !self.ctx.g_plus || !self.ctx.rtl_safe {
             return None;
         }
+        if let Some(stop) = self.vector_call(pos, target.0) { return Some(stop) }
         // A byte declaration may hide the word used to initialize BX.
         // Only use the register view when this very call supplies it.
         let init = crate::s1a::word_zero_assign(&self.insns, pos);
@@ -195,6 +258,43 @@ mod tests {
         };
         ctx.variables.insert(0x50, ("First".into(), "integer".into()));
         Engine::new(crate::s6::disassemble_rs(&code, 0, &[10].into()), ctx, false)
+    }
+
+    #[test]
+    fn vectors_require_stock_entries_and_a_relocated_handler() {
+        let code = b"\x6a\x1c\xbf\x50\0\x1e\x57\x9a\x08\0\x08\0\
+                     \x6a\x1c\xbf\x30\0\xb8\x10\0\x50\x57\x9a\x0c\0\x08\0";
+        let mut ctx = engine().ctx;
+        ctx.body_end = code.len() as i64;
+        ctx.paragraph = 16;
+        ctx.variables.clear();
+        ctx.entries.insert(8, [(8, "GetIntVec".into()), (12, "SetIntVec".into())].into());
+        let mut e = Engine::new(crate::s6::disassemble_rs(code, 0, &[10, 24].into()), ctx, false);
+        assert_eq!(e.intr_call(0), None);
+        e.ctx.program_gaps.insert(80, 4);
+        assert_eq!(e.intr_call(0), Some(5));
+        assert_eq!(e.found.flats[&0].1, ["  Dos.GetIntVec(28, Pointer(F0050));"]);
+        assert_eq!(e.intr_call(5), None);
+        e.ctx.interrupt_refs.insert(17, 48);
+        assert_eq!(e.intr_call(5), Some(11));
+        assert_eq!(e.found.flats[&12].1, ["  Dos.SetIntVec(28, @P0030);"]);
+    }
+
+    #[test]
+    fn restored_vector_uses_a_byte_immediate_and_adjacent_words() {
+        let mut ctx = engine().ctx;
+        ctx.entries.insert(8, [(12, "SetIntVec".into())].into());
+        ctx.program_gaps.insert(80, 4);
+        let scan = |push: &[u8], high: u8| {
+            let code = [push, &[0xff, 0x36, high, 0, 0xff, 0x36, 80, 0, 0x9a, 12, 0, 8, 0]].concat();
+            let reloc = code.len() as i64 - 2;
+            Engine::new(crate::s6::disassemble_rs(&code, 0, &[reloc].into()), ctx.clone(), false)
+        };
+        let mut e = scan(&[0x6a, 255], 82);
+        assert_eq!(e.intr_call(0), Some(4));
+        assert_eq!(e.found.flats[&0].1, ["  Dos.SetIntVec(255, Pointer(F0050));"]);
+        assert_eq!(scan(&[0x68, 128, 0], 82).intr_call(0), None);
+        assert_eq!(scan(&[0x6a, 128], 84).intr_call(0), None);
     }
 
     #[test]
