@@ -9279,6 +9279,9 @@ impl Engine {
         if self.ctx.g_plus && !self.ctx.main_body
             && matches!(self.insns[pos as usize].raw.first(), Some(0x8a | 0xa0 | 0xc4))
         {
+            if let Some(stop) = self.matrix_field_transfer(pos) {
+                return RowVerdict::Commit(stop);
+            }
             if let Some((stop, line)) = self.matrix_byte_store(pos) {
                 self.commit_flat(pos, stop, line);
                 return RowVerdict::Commit(stop);

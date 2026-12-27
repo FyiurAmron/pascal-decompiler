@@ -16,7 +16,7 @@ impl Matrix<'_> {
         Some(())
     }
 
-    fn indexed_byte(&mut self, opcode: u8, mode: u8) -> Option<String> {
+    pub(super) fn indexed_byte(&mut self, opcode: u8, mode: u8) -> Option<String> {
         let index = self.signed_index()?;
         let stride = self.scale(7)?;
         let &[op, rm, lo, hi] = self.next()?.raw.as_slice() else { return None };
