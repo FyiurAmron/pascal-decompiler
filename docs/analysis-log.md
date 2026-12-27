@@ -13289,6 +13289,14 @@ at (8, 0) and (25, 0) throughout and are omitted.
   default route retained its 84-difference ledger. The BOMBKI standalone
   splice trial still hit TPC error 124. The BOMBKI Python main smoke
   matched its baseline in 2.717 s wall.
+- 2026-12-27 Flags and signs: variables joined by `var` parameters, value
+  arguments or copies become Boolean together, or not at all. A byte or word
+  takes the sign that all telling uses agree on; stores and equality with a
+  small constant tell nothing. Without evidence a byte is a Byte and a word
+  keeps its type. OTCHLAN.EXE: Boolean declarations 44 to 124. DIGIWARR.EXE:
+  ShortInt casts 1,319 to 1,173 and Byte casts 191 to 100. The two, BOMBKI.EXE
+  and `corpus/synthetic` link as before. BOMBKI standalone main smoke:
+  1.154 s wall.
 - 2026-12-27 Program-wide declarations: `source_layout::refine` reads the
   finished sources of a program and changes a declaration when all its uses
   agree. `probes/py/boolean_flag_probe.py` (TPC 7.0 and 7.01): 0/1 stores and

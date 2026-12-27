@@ -452,63 +452,195 @@ fn string_elements(model: &Model) -> Vec<Vec<Edit>> {
     out
 }
 
-/// A byte that only holds 0 and 1 and is only tested against 0.
+/// What the uses of one variable say about it being a flag.
+struct Flag {
+    edits: Vec<Edit>,
+    valid: bool,
+    set: bool,
+    tested: bool,
+}
+
+fn root(parents: &mut [usize], mut node: usize) -> usize {
+    while parents[node] != node {
+        parents[node] = parents[parents[node]];
+        node = parents[node];
+    }
+    node
+}
+
+/// Bytes that only hold 0 and 1 and are only tested against 0. A flag can
+/// pass through parameters and copies, so connected variables change together.
 fn flags(model: &Model) -> Vec<Vec<Edit>> {
     static STORE: LazyLock<Regex> = LazyLock::new(|| regex(r"^ := ([01])(?:;|\s+(?:else|end|until)\b)"));
+    static COPY: LazyLock<Regex> = LazyLock::new(|| regex(r"^ := ((?:\w+\.)?\w+)(?:;|\s+(?:else|end|until)\b)"));
+    static COPIED: LazyLock<Regex> = LazyLock::new(|| regex(r"(?:^|[^\w.])((?:\w+\.)?\w+) := $"));
+    static ENDS: LazyLock<Regex> = LazyLock::new(|| regex(r"^(?:;|\s+(?:else|end|until)\b)"));
     static TEST: LazyLock<Regex> = LazyLock::new(|| regex(r"^ (=|<>) 0(?:\)|;|\s+(?:then|do|else|end)\b)"));
     static BEFORE: LazyLock<Regex> = LazyLock::new(|| regex(r"(?:\(|\b(?:if|while|until)\s+|:= )$"));
-    model.variables().filter_map(|(name, declared, scope)| {
-        let array = declared.kind.strip_suffix(" of Byte").filter(|kind| kind.starts_with("array["));
-        if array.is_none() && !matches!(declared.kind.as_str(), "Byte" | "ShortInt") { return None }
-        let mut edits = Vec::new();
-        let (mut set, mut tested) = (false, false);
-        if let Some(slot) = &declared.slot {
-            if slot.by_reference { return None }
-            for (file, span) in model.arguments(slot)? {
-                let argument = &model.texts[file][span.clone()];
-                let text = match argument {
-                    "0" => "False",
-                    "1" => "True",
-                    _ => {
-                        let inner = argument.strip_prefix("Byte(")?.strip_suffix(')')?;
-                        if model.lookup(file, span.start, inner)?.kind != "Boolean" { return None }
-                        inner
-                    }
-                };
-                set |= argument != "0";
-                edits.push(Edit::new(file, span, text.into()));
+    let array_of = |kind: &str| kind.strip_suffix(" of Byte").filter(|kind| kind.starts_with("array[")).map(str::to_owned);
+    let mut nodes: Vec<_> = model.variables().filter(|(_, declared, _)| {
+        matches!(declared.kind.as_str(), "Byte" | "ShortInt" | "Boolean") || array_of(&declared.kind).is_some()
+    }).collect();
+    nodes.sort_by_key(|(_, declared, _)| (declared.file, declared.span.start));
+    let places: HashMap<_, _> = nodes.iter().enumerate()
+        .map(|(node, (_, declared, _))| ((declared.file, declared.span.start), node)).collect();
+    let find = |file: usize, at: usize, name: &str| {
+        let declared = model.lookup(file, at, name).filter(|declared| !declared.kind.starts_with("array["))?;
+        places.get(&(declared.file, declared.span.start)).copied()
+    };
+    let mut rows: Vec<Flag> = Vec::new();
+    // Each argument of a candidate parameter must be a flag as well.
+    let mut arguments: HashMap<(usize, usize, usize), usize> = HashMap::new();
+    for (node, (_, declared, _)) in nodes.iter().enumerate() {
+        let known = declared.kind == "Boolean";
+        let mut row = Flag { edits: Vec::new(), valid: true, set: known, tested: known };
+        if let Some(slot) = declared.slot.as_ref().filter(|_| !known) {
+            match model.arguments(slot) {
+                None => row.valid = false,
+                Some(list) => for (file, span) in list {
+                    let value = match &model.texts[file][span.clone()] {
+                        "0" if !slot.by_reference => "False",
+                        "1" if !slot.by_reference => "True",
+                        _ => {
+                            arguments.insert((file, span.start, span.end), node);
+                            continue;
+                        }
+                    };
+                    row.set |= value == "True";
+                    row.edits.push(Edit::new(file, span, value.into()));
+                }
             }
         }
-        for (file, at) in model.uses(name, scope) {
+        rows.push(row);
+    }
+    let mut parents: Vec<_> = (0..nodes.len()).collect();
+    let mut links = Vec::new();
+    for (node, (name, declared, scope)) in nodes.iter().enumerate() {
+        let array = array_of(&declared.kind).is_some();
+        let known = declared.kind == "Boolean";
+        let row = &mut rows[node];
+        for (file, at) in model.uses(name, *scope) {
             let code = &model.blanks[file];
             let start = model.start(file, at);
             let mut end = at + name.len();
-            if array.is_some() { end = bracket_end(code, end)? }
+            if array {
+                match bracket_end(code, end) {
+                    Some(close) => end = close,
+                    None => { row.valid = false; break }
+                }
+            }
             let designator = &model.texts[file][start..end];
             let (before, after) = (&code[..start], &code[end..]);
-            if before.ends_with("Boolean(") && after.starts_with(')') {
-                (set, tested) = (true, true);
-                edits.push(Edit::new(file, start - 8..end + 1, designator.into()));
+            let cast = ["Byte(", "ShortInt("].iter().find(|cast| before.ends_with(**cast) && after.starts_with(')'))
+                .map_or(0, |cast| cast.len());
+            let outer = if cast > 0 { (file, start - cast, end + 1) } else { (file, start, end) };
+            if let Some(parameter) = arguments.remove(&outer) {
+                links.push((node, parameter));
+                if cast > 0 { row.edits.push(Edit::new(file, outer.1..outer.2, designator.into())) }
+            } else if known {
+                // Its other uses already compile.
+            } else if before.ends_with("Boolean(") && after.starts_with(')') {
+                (row.set, row.tested) = (true, true);
+                row.edits.push(Edit::new(file, start - 8..end + 1, designator.into()));
             } else if let Some(store) = STORE.captures(after) {
                 let value = if &store[1] == "1" { "True" } else { "False" };
-                set |= value == "True";
-                edits.push(Edit::new(file, end + 4..end + 5, value.into()));
-            } else {
-                let test = TEST.captures(after)?;
-                if !BEFORE.is_match(before) { return None }
-                tested = true;
+                row.set |= value == "True";
+                row.edits.push(Edit::new(file, end + 4..end + 5, value.into()));
+            } else if let Some(test) = TEST.captures(after).filter(|_| BEFORE.is_match(before)) {
+                row.tested = true;
                 let end = end + test.get(1).unwrap().end() + 2;
                 let text = if &test[1] == "=" { format!("not {designator}") } else { designator.into() };
                 // The comparison needed the parentheses, the flag does not.
                 let grouped = before.strip_suffix('(').is_some_and(|before| before.ends_with([' ', '(']))
                     && code[end..].starts_with(')');
                 let span = if grouped { start - 1..end + 1 } else { start..end };
-                edits.push(Edit::new(file, span, text));
+                row.edits.push(Edit::new(file, span, text));
+            } else {
+                // `A := B` is a copy for both of them.
+                let line = before.rfind('\n').map_or(0, |index| index + 1);
+                let other = COPY.captures(after).and_then(|copy| find(file, at, &copy[1])).or_else(|| {
+                    COPIED.captures(&before[line..]).filter(|_| ENDS.is_match(after)).and_then(|copy| find(file, at, &copy[1]))
+                });
+                match other {
+                    Some(other) if nodes[other].1.kind != "Boolean" => links.push((node, other)),
+                    _ => { row.valid = false; break }
+                }
             }
         }
-        if !set || !tested { return None }
-        let kind = array.map_or("Boolean".into(), |array| format!("{array} of Boolean"));
-        edits.extend(model.retype(declared, &kind, false)?);
+    }
+    for node in arguments.into_values() { rows[node].valid = false }
+    for (left, right) in links {
+        let (left, right) = (root(&mut parents, left), root(&mut parents, right));
+        parents[left] = right;
+    }
+    let mut groups: IndexMap<usize, Flag> = IndexMap::new();
+    for (node, row) in rows.into_iter().enumerate() {
+        let (_, declared, _) = nodes[node];
+        let group = groups.entry(root(&mut parents, node))
+            .or_insert(Flag { edits: Vec::new(), valid: true, set: false, tested: false });
+        group.valid &= row.valid;
+        group.set |= row.set;
+        group.tested |= row.tested;
+        group.edits.extend(row.edits);
+        if declared.kind == "Boolean" { continue }
+        let kind = array_of(&declared.kind).map_or("Boolean".into(), |array| format!("{array} of Boolean"));
+        match model.retype(declared, &kind, false) {
+            Some(edits) => group.edits.extend(edits),
+            None => group.valid = false,
+        }
+    }
+    groups.into_values().filter(|group| group.valid && group.set && group.tested && !group.edits.is_empty())
+        .map(|group| group.edits).collect()
+}
+
+/// Choose the signed or unsigned type of a variable from all its uses.
+///
+/// A cast is evidence for its type. Another use that extends or orders the
+/// value is evidence for the declared type, because the bytes depend on it.
+/// A store and a test for equality with a small constant say nothing. The
+/// type changes only if all evidence agrees. A byte without any evidence is
+/// a Byte; a word without any keeps its type.
+fn signedness(model: &Model) -> Vec<Vec<Edit>> {
+    static STORE: LazyLock<Regex> = LazyLock::new(|| regex(r"^ := (?:(-?\d+)(?:;|\s+(?:else|end|until)\b))?"));
+    static STATEMENT: LazyLock<Regex> = LazyLock::new(|| regex(r"(?:^|;|:|\b(?:then|else|do|begin|repeat))\s*$"));
+    static EQUAL: LazyLock<Regex> =
+        LazyLock::new(|| regex(r"^ (?:=|<>) (\d+)(?:\)|;|\s+(?:then|do|else|end|until)\b)"));
+    static ALONE: LazyLock<Regex> = LazyLock::new(|| regex(r"(?:\(|\b(?:if|while|until)\s+|:= )$"));
+    model.variables().filter_map(|(name, declared, scope)| {
+        let (signed, unsigned, bits) = match declared.kind.as_str() {
+            "Byte" | "ShortInt" => ("ShortInt", "Byte", 7),
+            "Word" | "Integer" => ("Integer", "Word", 15),
+            _ => return None,
+        };
+        if declared.slot.as_ref().is_some_and(|slot| slot.by_reference) { return None }
+        let other = if declared.kind == signed { unsigned } else { signed };
+        let mut evidence = false;
+        let mut edits = Vec::new();
+        for (file, at) in model.uses(name, scope) {
+            let code = &model.blanks[file];
+            let (start, end) = (model.start(file, at), at + name.len());
+            let (before, after) = (&code[..start], &code[end..]);
+            if after.starts_with(')') && before.strip_suffix('(').is_some_and(|before| {
+                before.strip_suffix(other).is_some_and(|before| !before.ends_with(|letter: char| letter.is_ascii_alphanumeric()))
+            }) {
+                evidence = true;
+                edits.push(Edit::new(file, start - other.len() - 1..end + 1, model.texts[file][start..end].into()));
+                continue;
+            }
+            let line = &before[before.rfind('\n').map_or(0, |index| index + 1)..];
+            let common = |digits: &str| digits.parse::<i64>().is_ok_and(|value| (0..1 << bits).contains(&value));
+            let store = STORE.captures(after).filter(|_| STATEMENT.is_match(line));
+            let neutral = match store {
+                Some(store) => store.get(1).is_none_or(|constant| common(constant.as_str())),
+                None => EQUAL.captures(after).is_some_and(|test| common(&test[1])) && ALONE.is_match(before),
+            };
+            if !neutral { return None }
+        }
+        if !evidence && (other != "Byte" || declared.slot.is_some()) { return None }
+        if let Some(slot) = &declared.slot {
+            if !model.arguments(slot)?.into_iter().all(|(file, span)| fits(&model.texts[file][span], other)) { return None }
+        }
+        edits.extend(model.retype(declared, other, false)?);
         Some(edits)
     }).collect()
 }
@@ -547,7 +679,7 @@ pub(crate) fn refine_types(sources: &mut IndexMap<String, String>) {
     if sources.values().any(|source| source.contains("{$R+}") || source.contains(",R+")) { return }
     for _ in 0..8 {
         let mut changed = false;
-        for pass in [cast_everywhere, unused_references, characters, string_elements, flags, idle_casts] {
+        for pass in [cast_everywhere, unused_references, characters, string_elements, flags, signedness, idle_casts] {
             let mut groups = pass(&Model::new(sources));
             groups.sort_by_key(|group| group.iter().map(|edit| (edit.file, edit.span.start)).min());
             changed |= apply(sources, groups);

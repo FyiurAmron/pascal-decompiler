@@ -35,8 +35,8 @@ No explanations, finished items or narration shall be placed here.
   nested blocks (23 to one label in TPD13ED.PAS), backward jumps from inside
   a block, and jumps to a shared tail.
 - Lower the 136 gotos pinned by `digiwarr_goto_ratchet`.
-- Declare `var` parameters and record fields that hold only 0 and 1 as Boolean.
-- Prefer Byte to ShortInt where no use extends the sign.
+- Declare record fields that hold only 0 and 1 as Boolean.
+- Wrap source lines at about 100 columns.
 - Merge the remaining filler locals into the variables that they belong to.
 - Name main routines by code offset like unit routines, and give labels a
   prefix that locals do not use.

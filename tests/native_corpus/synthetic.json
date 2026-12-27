@@ -21,6 +21,7 @@
   "A5.PAS: <head>: declaration G0054: Integer -> Word",
   "A5.PAS: <head>: declaration B005A: ShortInt -> Byte",
   "A5.PAS: <head>: declaration B005B: ShortInt -> Byte",
+  "A5.PAS: <head>: declaration B005C: ShortInt -> Byte",
   "A5.PAS: <head>: declaration B0062: ShortInt -> Boolean",
   "A5.PAS: <head>: declaration B0063: ShortInt -> Boolean",
   "A5.PAS: <head>: lost statement 'if G0056 > 10 then begin'",
@@ -124,6 +125,7 @@
   "A5.PAS: <head>: declaration G0054: Integer -> Word",
   "A5.PAS: <head>: declaration B005A: ShortInt -> Byte",
   "A5.PAS: <head>: declaration B005B: ShortInt -> Byte",
+  "A5.PAS: <head>: declaration B005C: ShortInt -> Byte",
   "A5.PAS: <head>: declaration B0062: ShortInt -> Boolean",
   "A5.PAS: <head>: declaration B0063: ShortInt -> Boolean",
   "A5.PAS: <head>: lost statement 'if G0056 > 10 then begin'",
@@ -189,6 +191,7 @@
   "TPD0018.PAS: routine names or order differ"
  ],
  "large/7.01g/A8.EXE": [
+  "A8.PAS: <head>: declaration B0057: ShortInt -> Byte",
   "A8.PAS: <head>: declaration G009E: Integer -> None",
   "A8.PAS: <head>: declaration G00A0: Integer -> None",
   "A8.PAS: <head>: unmeasured declarations differ",
@@ -322,6 +325,7 @@
   "A5.PAS: <head>: declaration G0054: Integer -> Word",
   "A5.PAS: <head>: declaration B005A: ShortInt -> Byte",
   "A5.PAS: <head>: declaration B005B: ShortInt -> Byte",
+  "A5.PAS: <head>: declaration B005C: ShortInt -> Byte",
   "A5.PAS: <head>: declaration B0062: ShortInt -> Boolean",
   "A5.PAS: <head>: declaration B0063: ShortInt -> Boolean",
   "A5.PAS: <head>: lost statement 'if G0056 > 10 then begin'",
@@ -423,6 +427,7 @@
   "A5.PAS: <head>: declaration G0054: Integer -> Word",
   "A5.PAS: <head>: declaration B005A: ShortInt -> Byte",
   "A5.PAS: <head>: declaration B005B: ShortInt -> Byte",
+  "A5.PAS: <head>: declaration B005C: ShortInt -> Byte",
   "A5.PAS: <head>: declaration B0062: ShortInt -> Boolean",
   "A5.PAS: <head>: declaration B0063: ShortInt -> Boolean",
   "A5.PAS: <head>: lost statement 'if G0056 > 10 then begin'",
@@ -526,6 +531,7 @@
   "A5.PAS: <head>: declaration G0054: Integer -> Word",
   "A5.PAS: <head>: declaration B005A: ShortInt -> Byte",
   "A5.PAS: <head>: declaration B005B: ShortInt -> Byte",
+  "A5.PAS: <head>: declaration B005C: ShortInt -> Byte",
   "A5.PAS: <head>: declaration B0062: ShortInt -> Boolean",
   "A5.PAS: <head>: declaration B0063: ShortInt -> Boolean",
   "A5.PAS: <head>: lost statement 'if G0056 > 10 then begin'",
@@ -591,6 +597,7 @@
   "TPD0018.PAS: routine names or order differ"
  ],
  "large/7.0g/A8.EXE": [
+  "A8.PAS: <head>: declaration B0057: ShortInt -> Byte",
   "A8.PAS: <head>: declaration G009E: Integer -> None",
   "A8.PAS: <head>: declaration G00A0: Integer -> None",
   "A8.PAS: <head>: unmeasured declarations differ",
@@ -724,6 +731,7 @@
   "A5.PAS: <head>: declaration G0054: Integer -> Word",
   "A5.PAS: <head>: declaration B005A: ShortInt -> Byte",
   "A5.PAS: <head>: declaration B005B: ShortInt -> Byte",
+  "A5.PAS: <head>: declaration B005C: ShortInt -> Byte",
   "A5.PAS: <head>: declaration B0062: ShortInt -> Boolean",
   "A5.PAS: <head>: declaration B0063: ShortInt -> Boolean",
   "A5.PAS: <head>: lost statement 'if G0056 > 10 then begin'",

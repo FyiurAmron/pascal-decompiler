@@ -167,3 +167,40 @@ fn alignment_recreates_only_some_fillers() {
     assert_eq!(locals("  L1: Byte;\n  Pad1: Byte;\n"), "L1: Byte;");
     assert_eq!(locals("  L2: Word;\n  Pad1: Byte;\n"), "L2: Word; Pad1: Byte;");
 }
+
+#[test]
+fn flags_flow_through_var_parameters_and_copies() {
+    let source = unit("  B0100: Byte;\n  B0101: Byte;\n", "(var A0: Byte)", "", "  if G0102 = 3 then A0 := 1 else A0 := 0;\n");
+    let main = "begin\n  P0000(B0100);\n  B0101 := B0100;\n  if B0101 <> 0 then Exit;\nend.\n";
+    let (unit, main) = refined(source.clone(), main);
+    assert_eq!(unit.matches("procedure P0000(var A0: Boolean);").count(), 2, "{unit}");
+    assert!(unit.contains("  B0100: Boolean;\n  B0101: Boolean;\n"), "{unit}");
+    assert!(unit.contains("then A0 := True else A0 := False;"), "{unit}");
+    assert_eq!(main, "begin\n  P0000(B0100);\n  B0101 := B0100;\n  if B0101 then Exit;\nend.\n");
+    // One use as a number keeps all connected variables.
+    let number = "begin\n  P0000(B0100);\n  B0101 := B0100;\n  if B0101 <> 0 then WriteLn(B0101);\nend.\n";
+    assert_eq!(refined(source.clone(), number), (source, number.into()));
+}
+
+#[test]
+fn sign_follows_the_evidence_of_all_uses() {
+    let kind = |declared: &str, body: &str| {
+        let (unit, _) = refined(unit(&format!("  B0100: {declared};\n"), "", "", body), "");
+        let line = unit.lines().find(|line| line.starts_with("  B0100: ")).unwrap();
+        (line[9..line.len() - 1].to_owned(), unit.contains(&format!("{}(B0100)", if declared == "Byte" { "ShortInt" } else { "Byte" })))
+    };
+    // Nothing tells the sign.
+    assert_eq!(kind("ShortInt", "  B0100 := 5;\n  if B0100 = 20 then Exit;\n").0, "Byte");
+    assert_eq!(kind("Byte", "  B0100 := 5;\n").0, "Byte");
+    // Every telling use says the same.
+    assert_eq!(kind("Byte", "  B0100 := G0102;\n  if ShortInt(B0100) < 3 then Exit;\n"), ("ShortInt".into(), false));
+    assert_eq!(kind("ShortInt", "  B0100 := 5;\n  G0102 := Byte(B0100) + 1;\n"), ("Byte".into(), false));
+    // Uses that extend or order the value as declared.
+    for body in ["  if B0100 < 5 then Exit;\n", "  G0102 := B0100 + 1;\n", "  if G0102 + B0100 = 3 then Exit;\n",
+        "  for B0100 := 1 to 3 do Exit;\n", "  B0100 := -1;\n"] {
+        assert_eq!(kind("ShortInt", body).0, "ShortInt", "{body}");
+    }
+    // Both signs, and a constant that only a Byte holds.
+    assert_eq!(kind("Byte", "  if B0100 > 5 then Exit;\n  if ShortInt(B0100) < 3 then Exit;\n"), ("Byte".into(), true));
+    assert_eq!(kind("Byte", "  B0100 := 200;\n  if ShortInt(B0100) < 3 then Exit;\n"), ("Byte".into(), true));
+}

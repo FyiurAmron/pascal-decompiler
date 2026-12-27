@@ -503,7 +503,7 @@ fn one_sided_boolean_result_on_both_native_routes() {
         assert!(source.contains("procedure P16CF(A0: Char;"));
         let header = source.split_once("procedure P16CF(").unwrap().1.split_once(");").unwrap().0;
         assert!(header.contains("var A20: LongInt; var A21: Byte;"));
-        assert!(header.contains("var A28: Byte; var A29: string"));
+        assert!(header.contains("var A28: Boolean; var A29: string"));
         assert!(source.contains("P0573(L1044, A13, A29);"));
         let uses_host = |line: &str| {
             line.trim().to_ascii_lowercase().starts_with("uses") && line.contains("TPD0D57")
@@ -599,7 +599,7 @@ fn one_sided_boolean_result_on_both_native_routes() {
 
     #[test]
     fn byte_widen_spells_widen() {
-        assert!(main_source().contains("  L7 := 0;\n  G58CA[1].F0000 := A0;\n"));
+        assert!(main_source().contains("  L7 := False;\n  G58CA[1].F0000 := A0;\n"));
         assert!(plan().sources["TPD17C6.PAS"].contains(concat!(
             "        WriteLn(L2596, ' rzuca sie na Ciebie!!!');\n",
             "        G587C := L1281;\n",
@@ -830,7 +830,7 @@ fn one_sided_boolean_result_on_both_native_routes() {
         assert!(plan().sources["TPD17C6.PAS"].contains("  G459A[L257] := L770;"));
         let unit = &plan().sources["TPD13ED.PAS"];
         for line in [
-            "procedure P3466(A0: string; var A1: Byte; var A2: Byte);",
+            "procedure P3466(A0: string; var A1: Boolean; var A2: Boolean);",
             "G31EA[L257].F0002", "G31EA[L259].F0002", "G31EA[1].F0002 := 'miecze';",
             "G31EA[L1].F0001",
         ] {
@@ -885,7 +885,7 @@ fn one_sided_boolean_result_on_both_native_routes() {
     fn str_pair_rows() {
         for line in ["  if L514 = A0 then G1270[L257].F0000 := '****';", "  until L86 = G1270[L1].F0000;",
             "  for G104E := 1 to 5 do ReadLn(L512, G1270[G104E].F0000);",
-            "  until (L1290 = L778) or (L1290 = L1034);", "  if (B16DA <> 0) and (L2560 <> G01B0) then begin"] {
+            "  until (L1290 = L778) or (L1290 = L1034);", "  if B16DA and (L2560 <> G01B0) then begin"] {
             assert!(main_source().contains(line), "{line}");
         }
         for line in ["  if L524 = A0 then begin", "  if (G46D0[L264].F0006 = A0) and ", "  until L512 = A0;",
@@ -1594,7 +1594,7 @@ fn one_sided_boolean_result_on_both_native_routes() {
 
     #[test]
     fn str_shortint_byte_renders_cast() {
-        assert!(main_source().contains("Str(ShortInt(L2), L22);"));
+        assert!(main_source().contains("Str(L2, L22);"));
     }
 
     #[test]
@@ -1652,7 +1652,7 @@ fn one_sided_boolean_result_on_both_native_routes() {
             "  F031D: ShortInt; { unreferenced gap at ds:031Dh }\n",
             "  G031E: array[1..40] of Byte; { ds:031Eh }\n",
             "  G0346: array[1..20] of T0346; { ds:0346h }\n",
-            "  B0C06: ShortInt; { ds:0C06h }")));
+            "  B0C06: Byte; { ds:0C06h }")));
         assert!(!host.contains("G031D"));
         let main = main_source();
         assert_eq!(main.matches("for B00DA := 1 to 40 do G031E[B00DA] := 1;").count(), 1);
@@ -1674,7 +1674,7 @@ fn one_sided_boolean_result_on_both_native_routes() {
             assert!(!procedure.contains(raw), "{raw}");
         }
         let locals: Vec<_> = procedure.lines().skip(1).take(3).collect();
-        assert_eq!(locals, ["var", "  L1: Byte;", "begin"]);
+        assert_eq!(locals, ["var", "  L1: Boolean;", "begin"]);
     }
 
     #[test]
@@ -1863,11 +1863,11 @@ fn otchlan_host_uses_system_randseed() {
 fn voted_guest_byte_uses_the_final_declared_kind() {
     let files = &source_plan().sources;
     let guest = &files["TPD0CFB.PAS"];
-    assert!(files["TPD0D57.PAS"].contains("B14D4: Byte;"));
+    assert!(files["TPD0D57.PAS"].contains("B14D4: Boolean;"));
     assert!(guest.contains("A2: LongInt; A3: Integer;"));
-    assert!(guest.contains("A11: string; var A12: ShortInt;"));
+    assert!(guest.contains("A11: string; var A12: Boolean;"));
     assert!(guest.contains("P3466(A11, B14D4, B14D5);"));
-    assert!(guest.contains("if B14D4 <> 0 then begin"));
+    assert!(guest.contains("if B14D4 then begin"));
 }
 
 #[test]

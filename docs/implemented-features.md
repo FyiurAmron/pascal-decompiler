@@ -2604,7 +2604,8 @@ one workspace level below the accumulator.
   (`tpdecomp/src/source_layout.rs`, `tpdecomp/src/source_types.rs`): overlays
   on gaps become arrays with their own low bound, arrays take a following gap
   of whole elements, and a declaration takes the type that all its uses cast
-  to. Bytes used as flags become Boolean, unread pointers become typed `var`
+  to. Bytes used as flags become Boolean,
+  connected ones together; signed and unsigned types follow the evidence; unread pointers become typed `var`
   parameters, and bytes from `Ord` become Char. Fillers that TPC's alignment
   recreates and unit qualifiers of unique names are dropped. `System.RandSeed`
   is used directly, and blocks around one statement lose `begin` and `end`.
