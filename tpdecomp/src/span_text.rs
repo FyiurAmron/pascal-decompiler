@@ -377,6 +377,7 @@ pub(crate) fn convert_span(
     }
     // Statements of a forged TPU must keep its recorded line budget.
     if origin != SpanOrigin::ForgedTpu {
+        engine.intr_fields();
         crate::s1b_structure::structure(&mut engine);
     }
     let ctx = &engine.ctx;
@@ -516,6 +517,7 @@ pub fn recover_span_text(
     let standard = context.standard_files.clone().unwrap_or_else(|| [0x06A2, 0x07A2].into_iter().collect());
     let (mut engine, ok) = crate::s1b_drive::linked_shapes(insns, context, standard);
     let text = if ok {
+        engine.intr_fields();
         crate::s1b_structure::structure(&mut engine);
         structure_span_for_source(
             &engine.insns, &engine.found, engine.ctx.body_start, engine.ctx.body_end, engine.ctx.main_body,
