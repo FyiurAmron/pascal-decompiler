@@ -13611,6 +13611,35 @@ at (8, 0) and (25, 0) throughout and are omitted.
   untyped Pointer, and Pad locals drop from 177 to 110. OTCHLAN.EXE,
   DIGIWARR.EXE, BOMBKI.EXE and the 143 programs of `corpus/synthetic` link
   as before. A source with `{$R+}` keeps its types.
+- 2026-12-27 BUBBLE.EXE: `tests/de.sh BUBBLE.EXE` at 65d05eb9
+  reported 624 Pascal and 1,361 assembly lines (31.4% Pascal).
+  `segments.txt` records 1,825 instructions matched by statement
+  patterns out of 5,925 body instructions in 35 checked near routines.
+  The listing includes 57 counted loops and 55 literal calls to
+  0449:021E. This is a partial listing with unverified types, unresolved
+  names and inline branches that still use their original displacements.
+  The BOMBKI standalone main smoke took 0.421 s wall.
+- 2026-12-27 BUBBLE.EXE: `tests/fixtures/tp55/bubble` is a separate
+  reconstruction control. Static TPC 5.5 with stock libraries matched
+  the 17,549 main bytes after mapping 359 far calls to 51 destinations
+  and shifting 364 data offsets by two bytes. `native_bubble` pins
+  those operands. The sprite unit differs at GetMem and FreeMem.
+  An isolated second build used four reserved bytes before the sprite
+  scale variable, an older var-parameter heap interface, and recovered
+  System and Graph blocks including the embedded driver from the EXE.
+  It matched all code segments. Restoring the two Graph table bytes
+  reserved by TPC at DS:0 and sorting and normalizing the 473 MZ
+  relocations produced SHA-256
+  `63ff91d89a3e9bfccbfb911bd7b308dd4872ffbfb1ab84ebd581bddced8801ed`.
+  This comparison covers the original EXE. The CLI does not yet
+  generate that control or reconstruct those libraries. Static only.
+- 2026-12-27 BUBBLE.EXE: the load image has 39,376 bytes and 473
+  relocation sites (entry 0000:444E). TP 5.5 is a heuristic
+  identification. A separate static TPC 5.5 reconstruction control
+  matched 35 near entry offsets and 1,499 literal bytes. Its Graph
+  library shifts application globals by two bytes. It differs from the
+  automatic project listing, which retains unlifted procedures as inline
+  bytes and does not issue a byte-perfect certificate.
 - 2026-12-27 Structured jumps: `s1b_structure` rewrites recovered gotos as
   `for`, `while`, `repeat`, `if`/`else`, `Break` and `Continue` where
   `probes/py/structured_jump_probe.py` compiled both spellings to the same

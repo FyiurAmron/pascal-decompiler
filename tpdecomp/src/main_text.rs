@@ -27,6 +27,51 @@ pub(crate) fn render_data_inline(data: &[u8], indent: &str) -> Vec<String> {
     lines
 }
 
+/// A TP 5.5 analysis listing. Keep all unlifted code visible and label
+/// address-derived names without claiming to have linked the units.
+pub fn project_55(raw: &[u8], path: &Path, comments: bool) -> Result<(String, String), String> {
+    let exe = crate::mz::parse_mz_bytes(raw).map_err(|e| format!("invalid MZ executable: {e:?}"))?;
+    let main = decode_main(&exe);
+    let mut map = format!("Entry {:04X}:{:04X}, {} relocations\nSegment ranges (paragraphs, end exclusive):\n",
+        exe.cs, exe.ip, exe.relocs.len());
+    for (start, end) in exe.relocation_segment_ranges() {
+        map.push_str(&format!("{start:04X}..{end:04X}\n"));
+    }
+    let fallback = || reconstruct_main_55(raw, path, comments);
+    let (Some(split), Some(procs)) = (split_main(&main.instructions, false), crate::tp55_procs::procedures(&main))
+        else { return Ok((fallback()?, map)); };
+    let body = &main.instructions[split.body];
+    let mut near = HashMap::new();
+    for p in &procs {
+        map.push_str(&format!("P{:04X}..{:04X} locals={} pop={} body instructions={}\n",
+            p.start, p.end, p.locals, p.pop, p.code.len()));
+        if p.pop == 0 {
+            near.insert(p.start, format!("P{:04X}", p.start));
+        }
+    }
+    let mut far = HashMap::new();
+    let mut bytes = HashMap::new();
+    for i in body {
+        if let Some((seg, off)) = i.far_call {
+            far.insert((seg, off), format!("U{seg:04X}.P{off:04X}"));
+        }
+        if let [0xc6, 6, lo, hi, _] = i.raw.as_slice() {
+            let offset = i64::from(u16::from_le_bytes([*lo, *hi]));
+            bytes.insert(offset, format!("B{offset:04X}"));
+        }
+    }
+    let Some(entry) = crate::tp55_entry::lift_entry_body(body, &near, &far, &bytes)
+        else { return Ok((fallback()?, map)); };
+    let name = crate::artifact::pascal_identifier(path, 'P', "Prog");
+    let mut lines = vec!["{ Partial TP 5.5 listing. Unresolved declarations and relocations. }".into(),
+        format!("program {name};")];
+    crate::tp55_listing::emit(&exe, &main, &procs, &mut lines, &mut map);
+    lines.push("begin".into());
+    lines.extend(entry);
+    lines.push("end.".into());
+    Ok((lines.join("\n") + "\n", map))
+}
+
 /// Reconstruct a TP 5.5 executable using its compiler's INLINE dialect.
 pub fn reconstruct_main_55(raw: &[u8], path: &Path, comments: bool) -> Result<String, String> {
     let exe = crate::mz::parse_mz_bytes(raw).map_err(|error| format!("invalid MZ executable: {error:?}"))?;

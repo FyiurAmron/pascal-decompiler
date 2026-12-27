@@ -14,7 +14,7 @@ const USAGE: &str = "usage: tpdecomp [options] INPUT
   -e, --extract-tpl            extract library units into the project directory
   -m, --only-main              emit the main program without a ledger
   -o, --output FILE            write single-file Pascal output (implies -m)
-  -p, --project-dir DIR        write a TP 7.0 project or a TPU's source and objects
+  -p, --project-dir DIR        write a TP 7.0 project, TP 5.5 listing or TPU project
       --config FILE            read settings instead of tpdecomp.ini
       --force-extract-signatures  refresh cached library signatures
       --no-ledger              skip project linking and comparison
@@ -409,8 +409,20 @@ fn run_args(args: &[OsString]) -> Result<(), String> {
             if only_main {
                 return Err("--only-main and --project-dir cannot be combined".into());
             }
+            if info.version.as_deref() == Some("5.5") {
+                let mut progress = Progress::new(path, verbose);
+                let (source, map) = tpdecomp_rs::main_text::project_55(&data, path, comments)?;
+                std::fs::create_dir_all(directory).map_err(|error| format!("{}: {error}", directory.display()))?;
+                remove_exact_record(directory)?;
+                let output = directory.join(tpdecomp_rs::exe_bundle::main_program_file(path));
+                write_source(&source, Some(&output))?;
+                std::fs::write(directory.join("segments.txt"), map).map_err(|error| error.to_string())?;
+                eprintln!("tpdecomp: TP 5.5 partial listing; units and relocations unresolved, no link verification");
+                progress.source_report(&source, Some(&output));
+                return Ok(());
+            }
             if info.version.as_deref() != Some("7.0") {
-                return Err("multi-segment project bundles currently require TP 7.0".into());
+                return Err(format!("unsupported/unknown Turbo Pascal version: {}", info.detail));
             }
             let mut progress = Progress::new(path, verbose);
             progress.log("  bundle: scanning for patched units");

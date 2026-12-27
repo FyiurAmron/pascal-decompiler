@@ -924,6 +924,32 @@ fn invoke_cli(args: &[&std::ffi::OsStr]) -> Output {
 }
 
 #[test]
+fn project_55_reports_unverified_source_and_near_procedures() {
+    let scratch = Scratch::new();
+    let input = root().join("corpus/BUBBLE.EXE");
+    let dir = scratch.0.join("project");
+    fs::create_dir(&dir).unwrap();
+    let record = dir.join("byte-perfect.txt");
+    fs::write(&record, "stale").unwrap();
+    let result = invoke_cli(&[input.as_os_str(), "-p".as_ref(), dir.as_os_str()]);
+    assert!(String::from_utf8_lossy(&result.stderr).contains("no link verification"));
+    assert!(!record.exists());
+    let source = fs::read_to_string(dir.join("BUBBLE.PAS")).unwrap();
+    assert!(source.contains("function P0DFC: Boolean;"));
+    assert!(source.contains("for L0002 := 1 to 6 do begin"));
+    assert!(source.contains("procedure P2365;\nbegin\n  P19B9(1);\n  P1B35(1);\nend;"));
+    assert!(source.contains(r"U0449.P0040('sprites\bubint');"));
+    assert!(source.contains("Crt.Delay(30);"));
+    assert!(source.contains("U0449.P021E(200, 150, 2, 10, '   DYNAMIC ARTWORK PRESENTS');"));
+    assert!(source.contains("until not P0DFC;"));
+    assert!(source.contains("U0485.P0A5A;"));
+    let map = fs::read_to_string(dir.join("segments.txt")).unwrap();
+    assert_eq!(map.matches("body instructions=").count(), 35);
+    assert!(map.contains("System.ioresult"));
+    assert!(map.contains("Hs.dat"));
+}
+
+#[test]
 fn cli() {
     let scratch = Scratch::new();
     let hello = scratch.write("x.exe", include_bytes!("fixtures/tp70/HELLO.EXE"));

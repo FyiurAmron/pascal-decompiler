@@ -29,6 +29,14 @@ build/target/release/tpdecomp --detect corpus/BOMBKI/BOMBKI.EXE
 build/target/release/tpdecomp corpus/BOMBKI/BOMBKI.EXE -m -v -o build/BOMBKI.PAS
 ```
 
+For TP 5.5 executables, `-p` writes a partial Pascal listing and
+`segments.txt` with segment boundaries, procedure offsets, inferred
+storage widths and string literals. Checked frames can expose counted
+loops, direct assignments and calls. The listing can contain unresolved
+names and inline bytes. It is not link-verified. The independent
+[BUBBLE Pascal control](tests/fixtures/tp55/bubble/README.md) shows
+the application source used for compiler comparisons.
+
 For a complete TP 7.0 project, use `-p`. Choose a fresh output directory.
 `--no-ledger` skips linking so you can inspect the generated sources
 without running a DOS compiler.

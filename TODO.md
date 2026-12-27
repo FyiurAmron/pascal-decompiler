@@ -3,6 +3,14 @@
 Only actionable items may be placed or remain here.
 No explanations, finished items or narration shall be placed here.
 
+### BUBBLE.EXE
+
+- Extend automatic TP 5.5 recovery to indexed operands, typed files,
+  string arguments, function expressions and unit interfaces. Compare
+  generated programs with the separate Pascal compiler control.
+- Recognize the linked System and Graph variants and verify rebuilt
+  programs against linear relocation sites and the original load image.
+
 ### 1. DIGIWARR disasm
 
 - Teach the unit conversion gates the {$G+} frame spellings
