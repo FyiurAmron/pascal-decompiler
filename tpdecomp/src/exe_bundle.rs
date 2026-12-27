@@ -998,6 +998,7 @@ fn reconstruct_bundle_attempt(
                         for (owner, record) in &declarations.units {
                             if owner == paragraph || layout.units.get(owner).is_some_and(|(name, _)| visible.contains(name)) {
                                 context.program_gaps.extend(record.array_gaps.iter().copied());
+                                context.real_gaps.extend(record.real_gaps.iter().copied());
                             }
                         }
                         if let Some(record) = block {

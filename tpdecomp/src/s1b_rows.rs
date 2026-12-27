@@ -17268,6 +17268,10 @@ impl Engine {
 
     /// Twin of `attempt_for_global`: global-counter for loop.
     pub fn attempt_for_global(&mut self, pos: i64) -> RowVerdict {
+        self.global_counter_loop(pos, None)
+    }
+
+    pub(crate) fn global_counter_loop(&mut self, pos: i64, gap: Option<String>) -> RowVerdict {
         if self.ctx.main_body {
             let code = &self.insns[pos as usize..];
             if let Some(line) = self.ctx.string_clear_loop(code) {
@@ -17324,7 +17328,7 @@ impl Engine {
         }
         let init = &self.insns[pos as usize];
         // A zero Integer initializer uses xor ax,ax; mov [counter],ax.
-        let zero = self.ctx.main_body && init.raw == [0x31, 0xc0];
+        let zero = (self.ctx.main_body || gap.is_some()) && init.raw == [0x31, 0xc0];
         let body_pos = pos + 3 + i64::from(zero);
         if body_pos > total { return RowVerdict::Next; }
         let skip = &self.insns[body_pos as usize - 2];
@@ -17489,7 +17493,8 @@ impl Engine {
                 return RowVerdict::Next;
             }
         }
-        let entry = self.ctx.variables.get(&var_off);
+        let gap_entry = gap.map(|name| (name, String::from("word")));
+        let entry = self.ctx.variables.get(&var_off).or(gap_entry.as_ref());
         if width == 2 {
             if entry.is_none_or(|entry| {
                 entry.1 != "word" && entry.1 != "integer"
@@ -17517,7 +17522,7 @@ impl Engine {
         }
         let header = format!(
             "  for {} := {start_val} {direction} {limit} do",
-            s1b_help::var_text(&self.ctx, var_off, entry)
+            gap_entry.as_ref().map(|e| e.0.clone()).unwrap_or_else(|| s1b_help::var_text(&self.ctx, var_off, entry))
         );
         if header.len() > crate::s1b::STATEMENT_CAP {
             return RowVerdict::Next;

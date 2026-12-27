@@ -83,6 +83,8 @@ impl Engine {
                 || self.ctx.program_gaps.get(&(base + 1)) != Some(&1)
                 || self.ctx.arrays.contains_key(&base) { return None; }
             var_text(&self.ctx, base, entry)
+        } else if self.ctx.real_gaps.contains(&base) && !self.ctx.arrays.contains_key(&base) {
+            format!("F{base:04X}")
         } else {
             let storage = Storage::find(&self.ctx, base, true)?;
             if !storage.gap || base + 2 > storage.start + storage.size
@@ -93,8 +95,14 @@ impl Engine {
                 self.move_gap_byte(base, 2)?
             }
         };
-        let line = format!("  Word((@{target})^) := {value};");
         let stop = self.straight_group(pos, count)?;
+        let word = format!("Word((@{target})^)");
+        if self.ctx.allow_for && value == 0 && code.get(count).is_some_and(|i| i.raw == [0xeb, 4]) {
+            if let crate::s1b::RowVerdict::Commit(body) = self.global_counter_loop(pos, Some(word.clone())) {
+                return Some(body);
+            }
+        }
+        let line = format!("  {word} := {value};");
         self.commit_line(pos, stop, line)
     }
 
@@ -265,6 +273,31 @@ mod tests {
         ctx.variables.insert(start, ("Data[0]".into(), "byte".into()));
         ctx.arrays.insert(start, ("Data".into(), size));
         Engine::new(Vec::new(), ctx, false)
+    }
+
+    #[test]
+    fn real_filler_only_exposes_its_first_word() {
+        let code = crate::s6::disassemble_rs(b"\xc7\x06\x00\x01\x34\x12", 0, &Default::default());
+        let mut ctx = SpanCtx { g_plus: true, body_end: 6, ..Default::default() };
+        ctx.real_gaps.insert(0xfe);
+        assert_eq!(Engine::new(code.clone(), ctx.clone(), false).gap_word_store(0), None);
+        ctx.real_gaps.clear();
+        ctx.real_gaps.insert(0x100);
+        let mut e = Engine::new(code, ctx, false);
+        assert_eq!(e.gap_word_store(0), Some(1));
+        assert_eq!(e.found.flats[&0].1, ["  Word((@F0100)^) := 4660;"]);
+    }
+
+    #[test]
+    fn zeroed_gap_word_can_control_a_short_loop() {
+        let code = crate::s6::disassemble_rs(
+            b"\x31\xc0\xa3\x18\x01\xeb\x04\xff\x06\x18\x01\x90\x83\x3e\x18\x01\x0d\x75\xf4",
+            0, &Default::default());
+        let mut ctx = SpanCtx { g_plus: true, allow_for: true, body_end: 19, ..Default::default() };
+        ctx.program_gaps.insert(0x100, 26);
+        let mut e = Engine::new(code, ctx, false);
+        assert_eq!(e.gap_word_store(0), Some(4));
+        assert_eq!(e.found.fors[&0].3, "  for Word((@F0100[24])^) := 0 to 13 do");
     }
 
     #[test]
