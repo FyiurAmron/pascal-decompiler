@@ -144,6 +144,30 @@ mod native_guard_rendering {
     }
 
     #[test]
+    fn assembly_backedge_can_span_a_whole_conditional() {
+        let render = |delta, join_runs| {
+            let insns = disassemble_rs(&[0x90, 0x90, 0x74, 2, 0x90, 0x40, 0x75, delta], 0, &HashSet::new());
+            let mut shapes = Found::default();
+            shapes.conds.insert(2, (6, "  if Flag then".into(), 4));
+            shapes.flats.insert(5, (6, vec!["  Inc(Value);".into()]));
+            let span = structure_span_for_source(&insns, &shapes, 0, 8, true).unwrap();
+            render_span_source(&insns, span, &shapes, AssemblyContext {
+                code_units: &Default::default(), entries: &Default::default(), system: None,
+                far_names: None, labels: &Default::default(), procedure_starts: &Default::default(),
+                paragraph: None, data_symbols: &Default::default(), data_names: &Default::default(),
+                comments: false,
+            }, join_runs).unwrap().into_iter().map(|line| line.identity.text).collect::<Vec<_>>().join("\n")
+        };
+        let text = render(0xf9, true);
+        let first = text.split_once("  end;").unwrap().0;
+        assert!(first.contains("\n    L0001:\n    nop"), "{text}");
+        assert_eq!(first.matches("    nop").count(), 2);
+        assert!(text.contains("jne L0001"));
+        assert!(render(0xf9, false).contains("  end;\n  L0001:\n  asm"));
+        assert!(!render(0xfc, true).contains("L0004:"));
+    }
+
+    #[test]
     fn main_tape_pins_a_conditional_through_its_closing_line() {
         let insns = disassemble_rs(b"\x74\x01\x90\x90", 0x100, &HashSet::new());
         let mut shapes = Found::default();
@@ -211,7 +235,7 @@ mod native_guard_rendering {
                 paragraph: None, data_symbols: &HashMap::new(), data_names: &HashMap::new(),
                 comments: false,
             };
-            render_span_source(&insns, span, &shapes, context).unwrap()
+            render_span_source(&insns, span, &shapes, context, true).unwrap()
         };
 
         let jump = [0xe9, 0xed, 0x01]; // 0110h -> 0300h
@@ -507,7 +531,7 @@ pub(crate) fn convert_span(
         far_names: Some(&ctx.far_names),
         labels: &Default::default(), procedure_starts: &starts, paragraph: Some(ctx.paragraph),
         data_symbols: &data_symbols, data_names: &data_names, comments,
-    }).ok_or("emit")?;
+    }, origin != SpanOrigin::ForgedTpu).ok_or("emit")?;
     let mut rendered = rendered;
     if let Some(accumulators) = &ctx.accumulators {
         for line in &mut rendered {
@@ -654,7 +678,7 @@ pub fn render_span_text(
 pub fn render_span_lines(
     insns: &[MInsn], span: SpanText, shapes: &Found, assembly: AssemblyContext<'_>,
 ) -> Option<Vec<LineView>> {
-    Some(render_span_source(insns, span, shapes, assembly)?.iter().map(SpanSourceLine::view).collect())
+    Some(render_span_source(insns, span, shapes, assembly, true)?.iter().map(SpanSourceLine::view).collect())
 }
 
 struct SpanSourceLine {
@@ -675,10 +699,12 @@ impl SpanSourceLine {
 
 fn render_span_source(
     insns: &[MInsn], span: SpanText, shapes: &Found, assembly: AssemblyContext<'_>,
+    join_runs: bool,
 ) -> Option<Vec<SpanSourceLine>> {
     let labels = span.labels.into_iter().collect();
     let mut lines = Vec::new();
-    for operation in span.operations {
+    let mut previous_run = None;
+    for (op, operation) in span.operations.into_iter().enumerate() {
         match operation {
             SpanOp::Line(line) => lines.push(SpanSourceLine {
                 identity: MirrorLine {
@@ -692,10 +718,21 @@ fn render_span_source(
             SpanOp::Assembler(indices) => {
                 let run: Vec<_> = indices.into_iter()
                     .map(|index| insns.get(index).cloned()).collect::<Option<_>>()?;
+                // TPC accepts a declared procedure label inside BASM.
+                // Keep contiguous instructions together when a label
+                // alone separates two runs, preserving its definition.
+                let join = join_runs && previous_run.is_some_and(|prev| prev + 2 == op)
+                    && lines.last().is_some_and(|line| line.identity.plabel
+                        && !span.dead.contains(&line.identity.text));
+                previous_run = Some(op);
+                if join {
+                    lines.remove(lines.len() - 2); // preceding assembler end
+                    lines.last_mut()?.identity.text.insert_str(0, "  ");
+                }
                 lines.extend(assembler_lines(&run, AssemblyContext {
                     labels: &labels,
                     ..assembly
-                }).into_iter().map(|line| SpanSourceLine {
+                }).into_iter().skip(usize::from(join)).map(|line| SpanSourceLine {
                     identity: MirrorLine {
                         text: line.text, nbytes: line.bytes as i64, stmt: true,
                         span: line.span.filter(|_| line.instruction.is_some()),
@@ -977,6 +1014,7 @@ impl Emitter<'_> {
     fn cross_run_labels(&self) -> Vec<i64> {
         let mut runs = HashMap::new();
         let mut region = 0;
+        let mut enclosing = Vec::new();
         for (index, op) in self.operations.iter().enumerate() {
             match op {
                 SpanOp::Assembler(run) => {
@@ -984,9 +1022,18 @@ impl Emitter<'_> {
                         runs.insert(self.insns[i].addr, (region, index));
                     }
                 }
+                // A branch can span a complete Pascal conditional. Keep
+                // each arm separate and restore the outer scope at its end.
+                SpanOp::Line(line) if line.conditional_start.is_some() => {
+                    enclosing.push(region);
+                    region = index + 1;
+                }
+                SpanOp::Line(line) if line.conditional_end.is_some() => {
+                    region = enclosing.pop().unwrap_or(index + 1);
+                }
                 SpanOp::Line(line) if line.defines.is_some() || line.continuation
                     || line.span.is_some_and(|(addr, _)| self.shapes.flats.contains_key(&addr)) => {}
-                SpanOp::Line(_) => region += 1,
+                SpanOp::Line(_) => region = index + 1,
             }
         }
         let mut targets = Vec::new();

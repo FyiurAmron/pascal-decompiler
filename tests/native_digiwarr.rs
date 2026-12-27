@@ -467,6 +467,16 @@ fn harvested_params_win_over_unanimous() {
 }
 
 #[test]
+fn graphics_backedges_use_procedure_labels_across_conditionals() {
+    let unit = &digiwarr_source_plan().sources["TPD0176.PAS"];
+    assert!(unit.contains("    mov ch, 14h\n    L0450:\n    mov cl, 14h\n    L0452:\n"));
+    for label in ["L0452", "L0450", "L0590", "L058E"] {
+        assert_eq!(unit.matches(&format!("jne {label}\n")).count(), 1);
+        assert_eq!(unit.matches(&format!("{label}:\n")).count(), 1);
+    }
+}
+
+#[test]
 fn c7_zero_word_store_stays_basm() {
     let text = &digiwarr_source_plan().sources["TPD0176.PAS"];
     for depth in ["6", "8", "0Ah", "0Ch"] {
