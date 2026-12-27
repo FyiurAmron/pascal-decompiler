@@ -18114,6 +18114,9 @@ impl Engine {
             return RowVerdict::Commit(stop);
         }
         if self.ctx.g_plus {
+            if let Some(stop) = self.guarded_forward_call(pos) {
+                return RowVerdict::Commit(stop);
+            }
             if let Some(stop) = self.forward_pair_call(pos).or_else(|| self.frame_string_call(pos)) {
                 return RowVerdict::Commit(stop);
             }

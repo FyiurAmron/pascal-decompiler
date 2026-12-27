@@ -23,6 +23,17 @@ impl Engine {
     fn pushed_scalar(&self, pos: i64) -> Option<(Argument<'_>, i64)> {
         let code = self.insns.get(pos as usize..)?;
         let first = code.first()?;
+        // Forwarding a var Byte loads its far address, then pushes ES:DI
+        // before DI is reused to walk the callee's static link.
+        if first.raw.first() == Some(&0xc4) {
+            let base = self.far_base(pos)?;
+            if !base.is_var || base.typename != "Byte" || code.get(1)?.raw != [0x06]
+                || code.get(2)?.raw != [0x57]
+            {
+                return None;
+            }
+            return Some((Argument::Address(base.name, "byte".into()), pos + 3));
+        }
         if matches!(first.raw.first(), Some(0x69 | 0x6b)) {
             let (0, ImulSource::Frame(offset), factor) = imul_immediate(first)? else { return None };
             let value = self.scalar_local_text(offset, &["word", "integer"])?;
@@ -289,6 +300,31 @@ impl Engine {
         Some((vec![byte(a)?, byte(b)?], pos + hops as i64 + 4))
     }
 
+    // LES replaces the guard's parent frame in DI, so the first call
+    // inside this arm has a complete, independently verifiable link.
+    pub(super) fn guarded_forward_call(&mut self, pos: i64) -> Option<i64> {
+        let [link, cmp, skip, load, ..] = self.insns.get(pos as usize..)? else { return None };
+        if link.raw != [0x8b, 0x7e, 4] || load.raw.first() != Some(&0xc4) || !self.has_link() {
+            return None;
+        }
+        let [0x36, 0x80, operand @ .., value] = cmp.raw.as_slice() else { return None };
+        if operand.first()? & 0x38 != 0x38 { return None }
+        let (name, kind) = self.outer_local(crate::far_record::disp(operand)?)?;
+        let (op, jump) = match skip.raw.as_slice() {
+            [0x75, _] => ("=", "jne"),
+            [0x74, _] => ("<>", "je"),
+            _ => return None,
+        };
+        let target = skip.branch_target?;
+        let body = self.straight_group(pos, 3)?;
+        let (end, _) = self.linked_scalar_call(body)?;
+        if kind != "byte" || self.insns[end as usize - 1].end() > target {
+            return None;
+        }
+        let got = ("frame".into(), 0, 0, false, 1, jump.into(), target, skip.end() - link.addr);
+        self.commit_cond(Some(got), pos, Some(&format!("{name} {op} {value}")))
+    }
+
     pub(super) fn linked_scalar_call(&self, pos: i64) -> Option<(i64, String)> {
         if !self.ctx.g_plus || self.ctx.nested_owners.is_empty() {
             return None;
@@ -414,6 +450,73 @@ mod tests {
         ctx.frame_locals.insert(1, ("L1".into(), "byte".into()));
         ctx.frame_locals.insert(4, ("L4".into(), "word".into()));
         Engine::new(disassemble_rs(code, base, &Default::default()), ctx, true)
+    }
+
+    fn forwarding(code: &[u8]) -> Engine {
+        let mut e = scan(0x21, code);
+        let slots = e.ctx.params.get_mut(&0).unwrap();
+        slots.remove(0);
+        slots[0].is_var = true;
+        slots[0].size = 4;
+        slots[0].typename = "Byte".into();
+        e.ctx.slots = slots.clone();
+        e.ctx.slots[0].offset = 12;
+        e
+    }
+
+    #[test]
+    fn parent_byte_can_guard_a_forwarded_call() {
+        let mut e = forwarding(&[
+            0x8b, 0x7e, 4, 0x36, 0x80, 0xbd, 0x00, 0xfe, 0, 0x75, 16,
+            0xc4, 0x7e, 12, 0x06, 0x57, 0x8a, 0x46, 6, 0x50,
+            0x8b, 0x7e, 4, 0x57, 0xe8, 0xc4, 0xff, 0x90,
+        ]);
+        assert_eq!(e.guarded_forward_call(0), None);
+        e.ctx.outer_frames.entry(0x1d).or_default().insert(512, ("L512".into(), "byte".into()));
+        assert_eq!(e.guarded_forward_call(0), Some(3));
+        assert_eq!(e.found.conds[&0x21].1, "  if L512 = 0 then");
+    }
+
+    #[test]
+    fn forwarded_var_byte_before_value_and_sibling_link() {
+        let mut e = forwarding(&[
+            0xc4, 0x7e, 12, 0x06, 0x57, 0x8a, 0x46, 6, 0x50,
+            0x8b, 0x7e, 4, 0x57, 0xe8, 0xcf, 0xff,
+        ]);
+        assert_eq!(e.linked_scalar_call(0), Some((8, "  P0000(A0, A1);".into())));
+        e.ctx.slots[0].is_var = false;
+        assert_eq!(e.linked_scalar_call(0), None);
+        e.ctx.slots[0].is_var = true;
+        e.ctx.params.get_mut(&0).unwrap()[0].typename = "Word".into();
+        assert_eq!(e.linked_scalar_call(0), None);
+        e.ctx.params.get_mut(&0).unwrap()[0].typename = "Byte".into();
+        e.insns[1].raw[0] = 0x16;
+        assert_eq!(e.linked_scalar_call(0), None);
+    }
+
+    #[test]
+    fn forwarded_var_byte_and_value_before_grandparent_link() {
+        let mut e = scan(0x21, &[
+            0xc4, 0x7e, 8, 0x06, 0x57, 0x8a, 0x46, 6, 0x50,
+            0x8b, 0x7e, 4, 0x36, 0x8b, 0x7d, 4, 0x57, 0xe8, 0xcb, 0xff,
+        ]);
+        let slots = e.ctx.params.get_mut(&0).unwrap();
+        slots.remove(0);
+        slots[0].typename = "Byte".into();
+        slots[0].size = 4;
+        slots[0].is_var = true;
+        e.ctx.slots = slots.clone();
+        assert_eq!(e.linked_scalar_call(0), None);
+        e.ctx.nested_owners.extend([(0x1d, 0x40), (0x40, 0x72)]);
+        e.ctx.slots[0].is_var = false;
+        e.ctx.slots[0].typename = "Pointer".into();
+        assert_eq!(e.linked_scalar_call(0), None);
+        e.ctx.slots = e.ctx.params[&0].clone();
+        e.ctx.params.get_mut(&0).unwrap()[0].typename = "Word".into();
+        assert_eq!(e.linked_scalar_call(0), None);
+        e.ctx.params.get_mut(&0).unwrap()[0].typename = "Byte".into();
+        assert_eq!(e.attempt_param_call(0), RowVerdict::Commit(9));
+        assert_eq!(e.found.flats[&0x21].1, ["  P0000(A0, A1);"]);
     }
 
     #[test]
