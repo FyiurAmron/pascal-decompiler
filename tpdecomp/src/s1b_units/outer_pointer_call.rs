@@ -1,7 +1,7 @@
 //! G+ calls using a pointer or a buffer address from the immediate parent.
 use super::{Engine, MInsn};
 use crate::index_expr::{parse, Expr, LiveDi, Source, Widen};
-use crate::s1b_help::{own_name, push_immediate};
+use crate::s1b_help::{imul_immediate, index_operand, own_name, push_immediate, ImulSource};
 
 fn captured_push(ins: &MInsn) -> Option<i64> {
     match *ins.raw.as_slice() {
@@ -84,11 +84,56 @@ impl Engine {
         Some((arg.end + 1, self.render_index_expr(&arg.expr)?))
     }
 
+    // Local Word products precede the link load. Each Word is reused as
+    // a memory addend, so DX alone can preserve the column across the row.
+    fn local_matrix_args(&self, code: &[MInsn]) -> Option<(usize, String, String, String, (i64, String))> {
+        let product = |part: &[MInsn]| {
+            let arg = parse(part, LiveDi::None)?;
+            let scale = match &arg.expr {
+                Expr::Offset(base, 3..=32767) if arg.end == 2 && part[1].raw[0] == 5 => base.as_ref(),
+                expr if arg.end == 1 => expr,
+                _ => return None,
+            };
+            let Expr::Scale(src, n) = scale else { return None };
+            let Expr::Leaf(Source::Frame(d), Widen::Word) = **src else { return None };
+            if arg.reg != 0 || part.get(arg.end)?.raw != [0x50] || *n <= 6 || (*n as u64).is_power_of_two()
+                || d >= 0 || self.ctx.frame_locals.get(&-d)?.1 != "word" { return None; }
+            Some((arg.end + 1, d, self.render_index_expr(&arg.expr)?))
+        };
+        let (a, x, first) = product(code)?;
+        let (b, y, second) = product(&code[a..])?;
+        let at = a + b;
+        let part = code.get(at..at + 12)?;
+        if part[0].raw != [0x8b, 0x7e, 4] || part[4].raw != [0x8b, 0xd0]
+            || part[9].raw != [3, 0xf8] || part[10].raw != [3, 0xfa] { return None; }
+        let sum = |slice: &[MInsn], local| {
+            let arg = parse(slice, LiveDi::Outer(1))?;
+            let Expr::Add(lhs, rhs) = &arg.expr else { return None };
+            let Expr::Leaf(Source::Outer(1, d), Widen::Unsigned) = **lhs else { return None };
+            if arg.end != 3 || arg.reg != 0 || **rhs != Expr::Leaf(Source::Frame(local), Widen::Word)
+                || self.outer_storage(d)?.1 != "byte" { return None; }
+            self.render_index_expr(&arg.expr)
+        };
+        let col = sum(&part[1..4], y)?;
+        let row = sum(&part[5..8], x)?;
+        let (0, ImulSource::Register(0), pitch) = imul_immediate(&part[8])? else { return None };
+        if pitch <= 6 || (pitch as u64).is_power_of_two() { return None; }
+        let [0x36, 0x8a, operand @ ..] = part[11].raw.as_slice() else { return None };
+        let (0, ImulSource::Outer(disp)) = index_operand(Some(0x36), operand)? else { return None };
+        let key = self.unit_matrix_key(1, (-disp, pitch))?;
+        Some((at + 11, first, second, format!("{}[{row}, {col}]", key.1), key))
+    }
+
     pub(super) fn outer_pointer_call(&mut self, pos: i64) -> Option<i64> {
         let code = self.insns.get(pos as usize..)?;
         let link = [0x8b, 0x7e, 4];
         let scaled = code.first()?.raw == link;
-        let (at, x, y) = if scaled {
+        let mut local = None;
+        let (at, x, y) = if matches!(code.first()?.raw.first(), Some(0x69 | 0x6b)) {
+            let (at, x, y, index, key) = self.local_matrix_args(code)?;
+            local = Some((index, key));
+            (at, x, y)
+        } else if scaled {
             let (a, x) = self.scaled_outer_arg(&code[1..])?;
             let (b, y) = self.scaled_outer_arg(&code[1 + a..])?;
             (1 + a + b, x, y)
@@ -100,15 +145,17 @@ impl Engine {
         // DI on the address and must reload the link before the pointer.
         let (tail, lo, hi, matrix) = match *code.get(at)?.raw.as_slice() {
             [0xff, 0x36, lo, hi] => (at + 1, lo, hi, None),
-            [0x36, 0x8a, ..] if scaled => {
-                let [load, cbw, mov, shl, push] = code.get(at + 16..at + 21)? else { return None };
+            [0x36, 0x8a, ..] if scaled || local.is_some() => {
+                let read = if scaled { at + 16 } else { at };
+                let [load, cbw, mov, shl, push] = code.get(read..read + 5)? else { return None };
                 let [0xff, 0xb5, lo, hi] = *push.raw.as_slice() else { return None };
                 if !matches!(load.raw.as_slice(), [0x36, 0x8a, 0x45 | 0x85, ..])
                     || cbw.raw != [0x98] || mov.raw != [0x8b, 0xf8] || shl.raw != [0xd1, 0xe7]
                 {
                     return None;
                 }
-                (at + 21, lo, hi, Some(self.matrix_element(&code[at..])?))
+                let cell = local.or_else(|| self.matrix_element(&code[at..]))?;
+                (read + 5, lo, hi, Some(cell))
             }
             _ => return None,
         };
@@ -118,7 +165,6 @@ impl Engine {
         let [seg, off, cs, call] = code.get(count - 4..count)? else { return None };
         let base = i64::from(u16::from_le_bytes([lo, hi]));
         if base < 2 || self.ctx.linked_prefix_end.is_some_and(|end| base + 2 > end)
-            || matrix.is_some() && self.ctx.linked_prefix_end.is_none()
             || !self.has_link()
             || cs.raw != [0x0e] || !matches!(call.raw.as_slice(), [0xe8, _, _])
         {
@@ -145,7 +191,8 @@ impl Engine {
         let (cell, name, decl) = self.ds_index_view(base, 2, 1, "0", "Word", true)?;
         // Before initialized data is restored, only use a complete Word
         // in a visible filler. rebase_lookups can move a flat array to
-        // DS:2 by changing its lower bound without changing subscript 0.
+        // DS:2 by changing its lower bound. This preserves the displacement
+        // for every signed matrix subscript as well as for literal zero.
         if self.ctx.linked_prefix_end.is_none() {
             let rows = crate::s1b_matrix::ByteRows::gap(&self.ctx, base, 2)?;
             if base % 2 != 0 || rows.field != 0 || rows.low < -128
@@ -210,6 +257,47 @@ mod tests {
             ctx.outer_frames.entry(256).or_default().insert(depth, (name.into(), "byte".into()));
         }
         Engine::new(disassemble_rs(&code, 256, &Default::default()), ctx, false)
+    }
+
+    #[test]
+    fn local_products_reuse_words_in_captured_matrix_sums() {
+        let fixture = || {
+            let mut code = b"\x6b\x46\xfe\x14\x05\x78\x00\x50\x6b\x46\xfc\x14\x50\x8b\x7e\x04\
+                \x36\x8a\x45\xf4\x30\xe4\x03\x46\xfc\x8b\xd0\
+                \x36\x8a\x45\xf5\x30\xe4\x03\x46\xfe\x6b\xc0\x0a\
+                \x03\xf8\x03\xfa\x36\x8a\x45\x90\x98\x8b\xf8\xd1\xe7\xff\xb5\x20\x00\
+                \x8b\x7e\x04\x36\xff\x75\xfa\x36\xff\x75\xf8\x0e\xe8".to_vec();
+            let mut ctx = scaled_call(true).ctx;
+            ctx.body_end = 256 + code.len() as i64 + 2;
+            code.extend_from_slice(&(-ctx.body_end as i16).to_le_bytes());
+            ctx.frame_locals.insert(2, ("U".into(), "word".into()));
+            ctx.frame_locals.insert(4, ("V".into(), "word".into()));
+            Engine::new(disassemble_rs(&code, 256, &Default::default()), ctx, false)
+        };
+        let mut e = fixture();
+        assert_eq!(e.attempt_bundle_rows(0, false), crate::s1b::RowVerdict::Commit(26));
+        assert_eq!(e.found.flats[&256].1, [
+            "  P0000(U * 20 + 120, V * 20, W0020[ShortInt(Grid[I + U, J + V])], Buf);"
+        ]);
+        assert!(e.found.array_refs.contains(&(512, "Grid".into())));
+        let mut provisional = fixture();
+        provisional.ctx.linked_prefix_end = None;
+        provisional.ctx.program_gaps.insert(16, 48);
+        assert_eq!(provisional.outer_pointer_call(0), Some(26));
+        assert_eq!(provisional.found.flats, e.found.flats);
+        for case in 0..6 {
+            let mut e = fixture();
+            match case {
+                0 => e.insns[8].raw[2] = 0xfe,
+                1 => e.insns[9].raw[1] = 0xc8,
+                2 => e.insns[13].raw[2] = 11,
+                3 => e.ctx.outer_frames.clear(),
+                4 => e.ctx.frame_locals.get_mut(&2).unwrap().1 = "byte".into(),
+                _ => e.insns[21].raw[2] = 6,
+            }
+            assert_eq!(e.outer_pointer_call(0), None);
+            assert!(e.found.array_refs.is_empty() && e.ctx.index_views.is_empty() && e.consumed.is_empty());
+        }
     }
 
     #[test]
@@ -292,22 +380,29 @@ mod tests {
 
     #[test]
     fn captured_pointer_call_rebases_a_provisional_word_view() {
-        let gap = |at, size| {
-            let mut e = example();
-            e.ctx.linked_prefix_end = None;
-            e.ctx.program_gaps.insert(at, size);
-            e
-        };
-        let mut e = gap(16, 48);
-        assert_eq!(e.attempt_bundle_rows(0, false), crate::s1b::RowVerdict::Commit(8));
-        assert_eq!(e.found.flats[&256].1, ["  P0000(7, 200, W0020[0], Buf);"]);
-        let mut line = format!("  W0020: {};", e.ctx.index_views["W0020"]);
-        assert_eq!(line, "  W0020: array[-8..15] of Word absolute F0010;");
-        crate::nested::unit_arrays::rebase_lookups(&mut line, 16, 48, 64).unwrap();
-        assert_eq!(line, "  W0020: array[-15..15] of Word absolute LinkedDataPrefix;");
-        for mut e in [gap(16, 17), gap(17, 48), gap(34, 48)] {
-            assert_eq!(e.outer_pointer_call(0), None);
-            assert!(e.ctx.index_views.is_empty() && e.consumed.is_empty());
+        for (indexed, expected) in [
+            (false, "  P0000(7, 200, W0020[0], Buf);"),
+            (true, "  P0000(X * 10 + 40, Y * 10, W0020[ShortInt(Grid[X + I, Y + J])], Buf);"),
+        ] {
+            let gap = |at, size| {
+                let mut e = if indexed { scaled_call(true) } else { example() };
+                e.ctx.linked_prefix_end = None;
+                e.ctx.program_gaps.insert(at, size);
+                e
+            };
+            let mut e = gap(16, 48);
+            let stop = e.insns.len() as i64;
+            assert_eq!(e.attempt_bundle_rows(0, false), crate::s1b::RowVerdict::Commit(stop));
+            assert_eq!(e.found.flats[&256].1, [expected]);
+            assert_eq!(e.found.array_refs.contains(&(512, "Grid".into())), indexed);
+            let mut line = format!("  W0020: {};", e.ctx.index_views["W0020"]);
+            assert_eq!(line, "  W0020: array[-8..15] of Word absolute F0010;");
+            crate::nested::unit_arrays::rebase_lookups(&mut line, 16, 48, 64).unwrap();
+            assert_eq!(line, "  W0020: array[-15..15] of Word absolute LinkedDataPrefix;");
+            for mut e in [gap(16, 17), gap(17, 48), gap(34, 48)] {
+                assert_eq!(e.outer_pointer_call(0), None);
+                assert!(e.found.array_refs.is_empty() && e.ctx.index_views.is_empty() && e.consumed.is_empty());
+            }
         }
     }
 
