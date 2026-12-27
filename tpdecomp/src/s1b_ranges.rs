@@ -163,7 +163,7 @@ impl Engine {
     }
 
     pub fn attempt_range_test(&mut self, pos: i64) -> RowVerdict {
-        self.word_mask_test(pos).or_else(|| self.repeat_byte_set(pos))
+        self.mask_test(pos).or_else(|| self.repeat_byte_set(pos))
             .or_else(|| self.remainder_poll(pos))
             .or_else(|| self.commit_range_test(pos))
             .or_else(|| self.signed_pair_store(pos))

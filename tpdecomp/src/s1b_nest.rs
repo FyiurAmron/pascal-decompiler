@@ -1428,6 +1428,14 @@ impl Engine {
                                 && self.found.flats.contains_key(&top)
                                 && matches!(self.insns[opos as usize].raw.as_slice(), [0xeb, _])
                                 && !self.insns[opos as usize].reloc => {}
+                            // A short JE can enter a repeat whose first
+                            // statement is an if ending at the until test.
+                            Some(&opos) if allow_entry && m == top_pos && *origin < top
+                                && self.found.conds.get(&top).is_some_and(|row| {
+                                    self.insns.get(test_pos as usize).is_some_and(|test| row.0 == test.addr)
+                                })
+                                && matches!(self.insns[opos as usize].raw.as_slice(), [0x74, _])
+                                && !self.insns[opos as usize].reloc => {}
                             _ => return false,
                         }
                     }
