@@ -16,22 +16,23 @@ fn signed_field(raw: &[u8]) -> Option<u16> {
 }
 
 impl Engine {
+    pub(crate) fn integer_to_byte_call(&self, call: &crate::s6::MInsn) -> Option<&String> {
+        let key = call.far_call?;
+        let [slot] = self.ctx.cross_slots.get(&key)?.as_slice() else { return None };
+        if !call.reloc || call.raw.first() != Some(&0x9a) || slot.is_var || slot.is_link || slot.is_result
+            || slot.offset != 6 || slot.size != 2 || slot.typename != "Integer"
+            || self.ctx.cross_results.get(&key)? != "Byte" || self.ctx.declined_calls.contains_key(&call.addr)
+        {
+            return None;
+        }
+        self.ctx.cross_names.get(&key)
+    }
+
     // A far function with one Integer input returns AL. A field argument
     // is sign extended before PUSH; two calls instead save AX between them.
     pub(super) fn signed_byte_result(&mut self, pos: i64) -> Option<i64> {
         let code = self.insns.get(pos as usize..)?;
-        let function = |i: usize| {
-            let call = code.get(i)?;
-            let key = call.far_call?;
-            let [slot] = self.ctx.cross_slots.get(&key)?.as_slice() else { return None };
-            if !call.reloc || call.raw.first() != Some(&0x9a) || slot.is_var || slot.is_link || slot.is_result
-                || slot.offset != 6 || slot.size != 2 || slot.typename != "Integer"
-                || self.ctx.cross_results.get(&key)? != "Byte" || self.ctx.declined_calls.contains_key(&call.addr)
-            {
-                return None;
-            }
-            self.ctx.cross_names.get(&key)
-        };
+        let function = |i: usize| self.integer_to_byte_call(code.get(i)?);
         match code.first()?.raw.as_slice() {
             [0xff, 0x76, _] => {
                 let [_, _, save, _, _, pop, cmp, jump] = code.get(..8)? else { return None };

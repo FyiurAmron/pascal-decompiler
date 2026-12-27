@@ -11,7 +11,7 @@ fn captured(base: &Base) -> bool {
 }
 
 impl Engine {
-    fn byte_value_slot(&self, offset: i64, size: usize) -> Option<String> {
+    pub(crate) fn byte_value_slot(&self, offset: i64, size: usize) -> Option<String> {
         let (name, slot) = s1b_help::value_param(&self.ctx, offset)?;
         if offset < 6 || offset % 2 != 0 || (offset <= 127) != (size == 3)
             || slot.size != 2 || slot.typename != "Byte"

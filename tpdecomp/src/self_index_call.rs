@@ -4,6 +4,11 @@ use crate::s1b::{Engine, SpanCtx, STATEMENT_CAP};
 use crate::s1b_help::{own_name, param_slot_name};
 use crate::s6::MInsn;
 
+#[path = "self_index_words.rs"]
+mod self_index_words;
+#[path = "guarded_sibling.rs"]
+mod guarded_sibling;
+
 const PARENT: [u8; 3] = [0x8b, 0x7e, 4];
 
 fn field(code: &[MInsn], outer: bool) -> Option<(i64, u8)> {
@@ -108,9 +113,71 @@ impl Engine {
         Some(own_name(&self.ctx, target))
     }
 
+    // Adjacent field reads can leave the parent's var parameter in ES:DI.
+    // Only consume the new expression when the load was shared.
+    fn sibling_row_store(&mut self, pos: i64, retained: bool) -> Option<i64> {
+        let base = if retained { self.live_far_base(pos)? } else { self.far_base(pos)? };
+        if base.hops != 1 || retained && base.end >= pos {
+            return None;
+        }
+        if retained {
+            // An intervening asm block makes TPC reload the pointer.
+            let addr = self.insns[base.start as usize].addr;
+            if self.found.flats.get(&addr)?.0 != self.insns[pos as usize].addr {
+                return None;
+            }
+        }
+        let field = self.triple_member_at(&base, if retained { pos } else { base.end })?;
+        let (name, view) = field.view?;
+        let at = field.load + 1;
+        let [push, parent, link, call, next, ..] = self.insns.get(at..)? else { return None };
+        if push.raw != [0x50] || parent.raw != PARENT || link.raw != [0x57] {
+            return None;
+        }
+        let owner = *self.ctx.nested_owners.get(&self.own_start()?)?;
+        let function = self.row_callee(call, owner, true, 1)?;
+        let (store, opcode, cast, kinds) = if next.raw == [0x98] {
+            (at + 5, 0x89, "ShortInt", &["integer", "word"])
+        } else {
+            (at + 4, 0x88, "Ord", &["byte", "shortint"])
+        };
+        let mut value = format!("{cast}({function}({}))", field.text);
+        let mut store = store;
+        if opcode == 0x89 && self.insns.get(store)?.raw.first() == Some(&3) {
+            let depth = self.frame_disp(store as i64, 3, 0)?;
+            // ADD alone leaves the frame slot typed as Word. Keep the sum
+            // at Integer width even before later declaration refinement.
+            let addend = self.scalar_local_text(-depth, &["integer"])
+                .or_else(|| self.scalar_local_text(-depth, &["word"]).map(|s| format!("Integer({s})")))?;
+            value.push_str(&format!(" + {addend}"));
+            store += 1;
+        }
+        self.insns.get(store)?;
+        let depth = self.frame_disp(store as i64, opcode, 0)?;
+        let local = self.scalar_local_text(-depth, kinds)?;
+        let line = format!("  {local} := {value};");
+        let stop = store as i64 + 1;
+        self.far_span(pos, stop)?;
+        if line.len() > STATEMENT_CAP || self.straight_group(pos, (stop - pos) as usize)? != stop {
+            return None;
+        }
+        self.ctx.index_views.insert(name, view);
+        self.commit_flat(pos, stop, line);
+        Some(stop)
+    }
+
     pub(super) fn self_index_call(&mut self, pos: i64) -> Option<i64> {
         let rest = self.insns.get(pos as usize..)?;
+        if rest.first()?.raw.first() == Some(&0x8a) {
+            return self.self_index_words(pos);
+        }
         let outer = rest.first()?.raw == PARENT;
+        if outer && rest.get(2)?.raw.starts_with(&[0x26, 0x80]) {
+            return self.guarded_sibling(pos);
+        }
+        if rest[0].raw == [0x26, 0x8a, 5] {
+            return self.sibling_row_store(pos, true);
+        }
         if !outer && !rest[0].raw.starts_with(&[0xc4, 0x7e]) {
             return None;
         }
@@ -136,16 +203,25 @@ impl Engine {
         } else if rest.get(10)?.raw != PARENT {
             15 // second argument from a local
         } else if rest.get(11)?.raw == [0x57] {
-            if rest.get(13)?.raw == [0x98] { 15 } else { 14 }
+            return self.sibling_row_store(pos, false);
+        } else if rest.get(13)?.raw == [0x50] {
+            17 // second argument from a fixed byte in the same record
+        } else if rest.get(23)?.raw == [0x98] {
+            if rest.get(24)?.raw == [0x50] { 30 } else { 31 }
         } else {
             27
         };
         let code = rest.get(..count)?;
         let stop = pos + code.len() as i64;
-        if code.iter().any(|i| i.reloc)
-            || code[1..].iter().any(|i| self.label_addrs.contains(&i.addr) || self.jumpers.contains_key(&i.addr))
-            || self.take(pos, code.last()?.end() - code[0].addr)? != stop
-        {
+        if count == 30 {
+            // Only the intervening far call carries a relocation.
+            self.straight_group(pos, count)?;
+            if code[1..].iter().any(|i| self.label_addrs.contains(&i.addr))
+                || code.iter().enumerate().any(|(i, ins)| ins.reloc != (i == 25)) { return None }
+        } else {
+            self.far_span(pos, stop)?;
+        }
+        if self.take(pos, code.last()?.end() - code[0].addr)? != stop {
             return None;
         }
         let caller = self.own_start()?;
@@ -177,29 +253,41 @@ impl Engine {
             let local = self.scalar_local_text(-depth, &["byte", "shortint", "word", "integer"])?;
             let procedure = self.row_callee(&code[14], owner, false, 2)?;
             format!("  {procedure}({}, Byte({local}));", arg(column))
-        } else if outer && count < 27 {
-            let function = self.row_callee(&code[12], owner, true, 1)?;
-            let (opcode, cast, kinds) = if count == 15 {
-                (0x89, "ShortInt", &["integer", "word"])
-            } else {
-                (0x88, "Ord", &["byte", "shortint"])
-            };
-            let depth = self.frame_disp(stop - 1, opcode, 0)?;
-            let local = self.scalar_local_text(-depth, kinds)?;
-            format!("  {local} := {cast}({function}({}));", arg(column))
+        } else if outer && count == 17 {
+            let base = self.far_base(pos + 10)?;
+            let leaf = self.far_leaf_at(&base, base.end)?;
+            if base.hops != 1 || base.offset != offset || leaf.index.is_some()
+                || leaf.reg != 0 || leaf.width != 1 || !(1..32767).contains(&leaf.disp)
+                || code[14].raw != PARENT || code[15].raw != [0x57]
+            {
+                return None;
+            }
+            let procedure = self.row_callee(&code[16], owner, false, 2)?;
+            format!("  {procedure}({}, Ord(PChar(@{anchor})[{}]));", arg(column), leaf.disp)
         } else if outer {
-            // Both arguments reload the same far pointer. The inner Boolean
-            // stays in AL and AX is pushed without widening it.
+            // Both arguments reload the same far pointer. TPC either pushes
+            // the AL result directly or sign extends it for integer Abs.
             if code[10].raw != PARENT || code[20].raw != PARENT || code[21].raw != [0x57]
-                || code[23].raw != [0x50] || code[24].raw != PARENT || code[25].raw != [0x57]
+                || code[count - 4].raw != [0x50] || code[count - 3].raw != PARENT || code[count - 2].raw != [0x57]
             {
                 return None;
             }
             let (other, second) = field(&code[11..20], true)?;
             if other != offset { return None; }
             let function = self.row_callee(&code[22], owner, true, 1)?;
-            let procedure = self.row_callee(&code[26], owner, false, 2)?;
-            format!("  {procedure}({}, Ord({function}({})));", arg(column), arg(second))
+            let procedure = self.row_callee(code.last()?, owner, false, 2)?;
+            let result = format!("{function}({})", arg(second));
+            let value = if count == 30 {
+                format!("{}(ShortInt({result}))", self.integer_to_byte_call(&code[25])?)
+            } else if count == 31 {
+                if code[24].raw != [0x99] || code[25].raw != [0x31, 0xd0] || code[26].raw != [0x29, 0xd0] {
+                    return None;
+                }
+                format!("Abs(ShortInt({result}))")
+            } else {
+                format!("Ord({result})")
+            };
+            format!("  {procedure}({}, {value});", arg(column))
         } else if count == 12 {
             if code[10].raw != [0x55] { return None; }
             let procedure = self.row_target(&code[11], owner, false, 2, Some("Boolean"))?;

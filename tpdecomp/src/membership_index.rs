@@ -4,7 +4,7 @@ use crate::far_record::disp;
 use crate::index_expr::{parse, Expr, LiveDi, Source, Widen};
 use crate::s1b::Engine;
 
-pub(super) struct Indexed {
+pub(crate) struct Indexed {
     pub text: String,
     pub load: usize,
     pub view: Option<(String, String)>,
@@ -85,7 +85,7 @@ impl Engine {
         self.triple_member_at(&base, base.end)
     }
 
-    fn triple_member_at(&self, base: &crate::far_record::Base, at: i64) -> Option<Indexed> {
+    pub(crate) fn triple_member_at(&self, base: &crate::far_record::Base, at: i64) -> Option<Indexed> {
         if !base.is_var || base.typename != "Byte" {
             return None;
         }

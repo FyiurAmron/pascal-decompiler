@@ -99,6 +99,158 @@ fn sibling_results_keep_the_store_width() {
 }
 
 #[test]
+fn signed_sibling_result_adds_an_integer_before_the_store() {
+    let template = example(true);
+    let mut bytes: Vec<_> = template.insns[..10].iter().flat_map(|i| i.raw.clone()).collect();
+    bytes.extend_from_slice(b"\x8b\x7e\x04\x57\xe8\xac\xff\x98\x03\x46\xfe\x89\x46\xfc");
+    let mut ctx = template.ctx;
+    ctx.body_end = ctx.body_start + bytes.len() as i64;
+    ctx.frame_locals.insert(2, ("I".into(), "byte".into()));
+    ctx.frame_locals.insert(4, ("Sum".into(), "integer".into()));
+    let mut e = Engine::new(disassemble_rs(&bytes, ctx.body_start, &Default::default()), ctx, false);
+    assert_eq!(e.attempt_near_call(0), RowVerdict::Next);
+    assert!(e.ctx.index_views.is_empty() && e.consumed.is_empty());
+    e.ctx.frame_locals.get_mut(&2).unwrap().1 = "integer".into();
+    assert_eq!(e.attempt_near_call(0), RowVerdict::Commit(16));
+    assert_eq!(e.found.flats[&0x75].1, ["  Sum := ShortInt(P0040(RowsA0[A0, 0])) + I;"]);
+}
+
+#[test]
+fn sibling_result_reuses_a_parent_pointer_after_pascal_field_reads() {
+    let template = example(true);
+    let mut bytes: Vec<_> = template.insns[..2].iter().flat_map(|i| i.raw.clone()).collect();
+    bytes.extend_from_slice(b"\x26\x8a\x85\x00\x01\x88\x46\xff\x26\x8a\x85\x02\x01\x88\x46\xfe");
+    bytes.extend(template.insns[12..20].iter().flat_map(|i| i.raw.clone()));
+    bytes.extend_from_slice(b"\x8b\x7e\x04\x57\xe8\x9b\xff\x98\x89\x46\xfc");
+    let mut ctx = template.ctx;
+    ctx.body_end = ctx.body_start + bytes.len() as i64;
+    ctx.frame_locals.insert(1, ("X".into(), "byte".into()));
+    ctx.frame_locals.insert(2, ("Y".into(), "byte".into()));
+    ctx.frame_locals.insert(4, ("I".into(), "integer".into()));
+    let mut e = Engine::new(disassemble_rs(&bytes, ctx.body_start, &Default::default()), ctx, false);
+    let start = e.insns[6].addr;
+    assert_eq!(e.attempt_near_call(6), RowVerdict::Next);
+    assert_eq!(e.attempt_far_store(0), RowVerdict::Commit(6));
+    e.label_addrs.insert(start);
+    assert_eq!(e.attempt_near_call(6), RowVerdict::Next);
+    assert!(e.ctx.index_views.is_empty() && !e.consumed.contains(&6));
+    e.label_addrs.remove(&start);
+    assert_eq!(e.attempt_near_call(6), RowVerdict::Commit(19));
+    assert_eq!(e.found.flats[&start].1, ["  I := ShortInt(P0040(RowsA0[A0, 1]));"]);
+    assert_eq!(e.ctx.index_views["RowsA0"], "array[0..255, 0..2] of Byte absolute A0");
+}
+
+#[test]
+fn signed_sibling_sum_accepts_a_word_from_frame_partitioning() {
+    use tpdecomp_rs::frame_layout::{partition_locals, FrameEvidence};
+
+    let template = example(true);
+    let mut bytes: Vec<_> = template.insns[..10].iter().flat_map(|i| i.raw.clone()).collect();
+    bytes.extend_from_slice(b"\x8b\x7e\x04\x57\xe8\xac\xff\x98\x89\x46\xfe");
+    bytes.extend(template.insns[10..20].iter().flat_map(|i| i.raw.clone()));
+    bytes.extend_from_slice(b"\x8b\x7e\x04\x57\xe8\x88\xff\x98\x03\x46\xfe\x89\x46\xfc");
+    bytes.extend_from_slice(b"\x83\x7e\xfc\x10\x7e\x00");
+    let mut ctx = template.ctx;
+    ctx.body_end = ctx.body_start + bytes.len() as i64;
+    let code = disassemble_rs(&bytes, ctx.body_start, &Default::default());
+    ctx.frame_locals = partition_locals(&code, 4, 0, &FrameEvidence::default()).unwrap().1;
+    assert_eq!(ctx.frame_locals[&2].1, "word");
+    let mut e = Engine::new(code, ctx, false);
+    assert_eq!(e.attempt_near_call(0), RowVerdict::Commit(15));
+    assert_eq!(e.attempt_near_call(15), RowVerdict::Commit(31));
+    assert_eq!(e.found.flats[&e.insns[15].addr].1,
+        ["  L4 := ShortInt(P0040(RowsA0[A0, 1])) + Integer(L2);"]);
+}
+
+#[test]
+fn sibling_call_accepts_a_fixed_byte_or_signed_absolute_result() {
+    for (prefix, tail, value, bad) in [
+        (10, &b"\x8b\x7e\x04\x36\xc4\x7d\x0c\x26\x8a\x85\x34\x01\x50\x8b\x7e\x04\x57\xe8\xb9\xff"[..],
+            "Ord(PChar(@A0)[308])", 6),
+        (23, &b"\x98\x99\x31\xd0\x29\xd0\x50\x8b\x7e\x04\x57\xe8\x9f\xff"[..],
+            "Abs(ShortInt(P0040(RowsA0[A0, 1])))", 5),
+    ] {
+        let template = example(true);
+        let mut bytes: Vec<_> = template.insns[..prefix].iter().flat_map(|i| i.raw.clone()).collect();
+        let corrupt = bytes.len() + bad;
+        bytes.extend_from_slice(tail);
+        let mut ctx = template.ctx;
+        ctx.body_end = ctx.body_start + bytes.len() as i64;
+        let mut e = Engine::new(disassemble_rs(&bytes, ctx.body_start, &Default::default()), ctx.clone(), false);
+        assert_eq!(e.attempt_near_call(0), RowVerdict::Commit(e.insns.len() as i64));
+        assert_eq!(e.found.flats[&0x75].1, [format!("  P005A(RowsA0[A0, 0], {value});")]);
+
+        // Change the parent slot or the register subtracted from AX.
+        bytes[corrupt] ^= 8;
+        let mut e = Engine::new(disassemble_rs(&bytes, ctx.body_start, &Default::default()), ctx, false);
+        assert_eq!(e.attempt_near_call(0), RowVerdict::Next);
+        assert!(e.ctx.index_views.is_empty() && e.consumed.is_empty());
+    }
+}
+
+#[test]
+fn signed_sibling_result_passes_through_a_far_byte_function() {
+    let template = example(true);
+    let mut bytes: Vec<_> = template.insns[..23].iter().flat_map(|i| i.raw.clone()).collect();
+    let mut ctx = template.ctx;
+    let relocation = ctx.body_start + bytes.len() as i64 + 5;
+    bytes.extend_from_slice(b"\x98\x50\x9a\x10\0\x08\0\x50\x8b\x7e\x04\x57\xe8\x9e\xff");
+    ctx.body_end = ctx.body_start + bytes.len() as i64;
+    ctx.cross_slots.insert((8, 16), vec![slot(6, "Integer", false)]);
+    ctx.cross_names.insert((8, 16), "Sign".into());
+    let mut e = Engine::new(disassemble_rs(&bytes, ctx.body_start, &[relocation].into()), ctx, false);
+    assert_eq!(e.attempt_near_call(0), RowVerdict::Next);
+    e.ctx.cross_results.insert((8, 16), "Byte".into());
+    assert_eq!(e.attempt_near_call(0), RowVerdict::Commit(30));
+    assert_eq!(e.found.flats[&0x75].1, ["  P005A(RowsA0[A0, 0], Sign(ShortInt(P0040(RowsA0[A0, 1]))));"]);
+}
+
+#[test]
+fn sibling_calls_store_signed_words_and_pass_the_low_byte() {
+    let parent = [0x8b, 0x7e, 4, 0x36, 0xc4, 0x7d, 12];
+    let index = [0x26, 0x8a, 0x45, 7, 0x30, 0xe4, 0xd1, 0xe0, 3, 0xf8];
+    for store in [true, false] {
+        let mut ctx = example(true).ctx;
+        ctx.slots.insert(0, slot(6, "Byte", false));
+        ctx.ancestor_param_names.insert((0xc3, 0), "Data".into());
+        let mut bytes = Vec::new();
+        if !store {
+            bytes.extend(parent);
+            bytes.extend([0x26, 0x88, 0x45, 7]);
+        }
+        let start = ctx.body_start + bytes.len() as i64;
+        bytes.extend([0x8a, 0x46, 6, 0x50]);
+        let (pos, expected) = if store {
+            bytes.extend([0x8b, 0x7e, 4, 0x57, 0xe8, 0xc0, 0xff, 0x98, 0x8b, 0xd0]);
+            bytes.extend(parent);
+            bytes.extend(index);
+            bytes.extend([0x26, 0x89, 0x55, 32]);
+            (0, "  WordsData.Items[Ord(PChar(@Data)[7])] := ShortInt(P0040(A0));")
+        } else {
+            bytes.extend(index);
+            bytes.extend([0x26, 0x8a, 0x45, 32, 0x50, 0x8b, 0x7e, 4, 0x57, 0xe8]);
+            bytes.extend((0x5a - ctx.body_start as i16 - bytes.len() as i16 - 2).to_le_bytes());
+            (3, "  P005A(A0, Byte(WordsData.Items[Ord(PChar(@Data)[7])]));")
+        };
+        ctx.body_end = ctx.body_start + bytes.len() as i64;
+        let mut e = Engine::new(disassemble_rs(&bytes, ctx.body_start, &Default::default()), ctx, false);
+        if store {
+            e.insns[13].raw[2] = 0x45; // AX instead of DX
+        }
+        assert_eq!(e.attempt_near_call(pos), RowVerdict::Next);
+        assert!(e.ctx.index_views.is_empty());
+        if store {
+            e.insns[13].raw[2] = 0x55;
+        } else {
+            e.found.flats.insert(e.ctx.body_start, (start, vec!["  PChar(@Data)[7] := #1;".into()]));
+        }
+        assert_eq!(e.attempt_near_call(pos), RowVerdict::Commit(e.insns.len() as i64));
+        assert_eq!(e.found.flats[&start].1, [expected]);
+        assert!(e.ctx.index_views["WordsData"].contains("array[0..31] of Byte"));
+    }
+}
+
+#[test]
 fn owner_qualification_applies_to_the_view_and_both_indices() {
     let mut e = example(true);
     e.ctx.ancestor_param_names.insert((0xc3, 0), "A0_P00C3".into());
