@@ -13417,6 +13417,72 @@ at (8, 0) and (25, 0) throughout and are omitted.
   these compiler versions was used with those libraries. Using the
   7.01 TURBO.TPL instead changed the linked System length from 1CDDh
   to 1CF1h and changed the EXE.
+- 2026-12-27 DIGIWARR.EXE: checked the instruction boundaries of the
+  27 regions against the 7.0 emitter inventory. Start the direct walk
+  at 0000:169F and also at 174C:27F9 (registered by SetIntVec at
+  174C:2B11-2B1F). Follow conditional edges both ways and assume calls
+  return except System.Halt. The walk agreed with the 635 mapped
+  operations. It found no direct edge from outside a region to its
+  strict interior. Seven System indirect calls remain unresolved.
+  Checking both bytes of each of the 1,330 MZ relocation words against
+  the 60 bytes in the following 47 patterns gave zero overlaps.
+  The four relocated words within these regions are MOV AX,SEG operands
+  at file offsets 189BA, 189D6, 18A29 and 18A3B.
+
+  | Instruction pattern | Occurrences | Regions | BASM instructions in those regions | BASM bytes |
+  | --- | ---: | ---: | ---: | ---: |
+  | 9C and 9D | 38 | 19 | 577 | 1064 |
+  | EC E2 (before displacement FD) | 2 | 1 | 9 | 19 |
+  | EE 1F | 2 | 2 | 31 | 48 |
+  | E6 40 58 | 4 | 4 | 15 | 22 |
+  | CD 21 | 1 | 1 | 3 | 7 |
+
+  To check the compiler side, separate instruction starts from operands
+  at each of the 259 direct calls and jumps to 213C and 214D. Include
+  the second start in a word with two instructions and subsequent
+  starts in the repeated template at 182C. Exclude explicit Inline
+  payloads at 7E68 and 7E74. The candidate callers for the selected
+  opcodes are below. `+1` denotes the upper byte of the emitted word.
+
+  | Opcode | TPC 7.0 load-image callers |
+  | --- | --- |
+  | 9C, 9D, E2 | none in the traced instruction sets |
+  | 1F | 7567+1 after 07 |
+  | 58 | 55EE, 5607, 7579+1, A0E1 |
+  | CD | 52FB, 530A, 5318 |
+  | E6, EE, EC | 7EDF, 7EEC, 9B2A respectively |
+
+  Even a linear decode of the emulation payload at 52EF+1 as 1F
+  requires a preceding byte with bits 59h set, incompatible with EE.
+  Ordinary branch records add 72-77, 7C-7F, EB and E9. The remaining
+  record handlers add 36, 8B and C4 or replay other records. Of 433
+  indirect site/target pairs in the static compiler manifest, none
+  enters 213C-215D. The 7.01 manifest preserves all 259 direct edges
+  under the mapping 213C to 213B and 214D to 214C.
+  Checking the statement boundary matters for `E6 40 58`: in the
+  7.0 manifest the only external entry into 7E81-7EF5 is the statement
+  dispatcher at 7657. Expression dispatch at 9389 selects 9AE1 for
+  reads. Following calls and branches from 1F5C, 8F28, 9015, 9381,
+  9389 and 9AE1 reaches 9B18 and 9B2A but neither OUT emitter. Thus
+  the spill at 55EE cannot enclose this OUT as an operand expression.
+  An ordinary function containing OUT would put a call in the caller.
+  The Port and PortW records have selectors 00 and 01 at 7.0 TURBO.TPL
+  offsets 05F0 and 05FA. The addition at 7E90 depends on these values.
+  Assume the stock interfaces used by this reconstruction: the 33 Dos
+  routine records have flags 09, with the Inline bit clear. Explicit
+  Inline at 7D28 and expansion of an Inline declaration at A19C both
+  reach 7E33. A call to a user-supplied unit could therefore insert
+  machine code without any assembler syntax at the call site.
+  A raw comparison against 7.0 TURBO.TPL found `EE 1F` in Crt at file
+  offset 9F39 and `58 9D` in constant data. None of the 27 complete
+  regions matched verbatim. This comparison does not simulate fixups.
+
+  Under these compiler and control-flow assumptions, each row has a
+  boundary requiring machine code outside ordinary Pascal generation.
+  This distinguishes the need for a machine-code contribution from
+  the choice of source syntax. It does not assign an origin to each
+  instruction in the region. In particular, keep looking for lifts
+  of surrounding operations even when the save or restore must stay.
 - 2026-12-27 DIGIWARR.EXE: static TPC 7.0 reproduced SHA-256
   `b30b936253dcc7d43d8f7ed370c433e5ac169871edd078d2b1dd5100af332b0d`
   using stock System without SYSTEM.TPU, SYSLINK.PAS or SYSLINK.OBJ.

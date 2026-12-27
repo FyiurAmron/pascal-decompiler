@@ -19,8 +19,11 @@ No explanations, finished items or narration shall be placed here.
 - Gate parked-entry function sharpening on a result-using call site (P9833's
   7-pointer guess sharpens today with no call evidence; procedures already need
   hot_cross).
-- Grind until byte-perfect 100% Pascal, or <100% with strongly-proven
-  non-Pascal injected asm.
+- Keep the byte-perfect DIGIWARR instruction counts in
+  `rebuilds_raw_digiwarr_byte_for_byte` moving toward zero. Check the
+  four isolated Word resets in P03B8/P04B3 and the DX-first Port write
+  in P2760 independently of the surrounding register saves. Require
+  compiler evidence for each remaining machine-code boundary.
 
 ### 2. OTCHLAN source quality
 
