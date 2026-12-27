@@ -20,7 +20,14 @@ impl Engine {
         if !self.ctx.g_plus || c.first()?.raw.first() != Some(&0xa0) || !self.has_link() {
             return None;
         }
-        let result = self.boolean_result_name()?.to_owned();
+        let start = self.own_start()?;
+        // A private nested function has no public entry name. Require
+        // the recovered result slot and lexical owner before naming it.
+        let result = self.boolean_result_name().map(str::to_owned).or_else(|| {
+            (self.ctx.bundle_rows && !self.ctx.main_body && self.ctx.funct.as_deref() == Some("Boolean")
+                && !self.ctx.frame_locals.contains_key(&1) && self.ctx.nested_owners.contains_key(&start))
+                .then(|| s1b_help::own_name(&self.ctx, start))
+        })?;
         let left = self.byte_successor(c.get(..3)?)?;
         let right = self.byte_successor(c.get(4..7)?)?;
         let (0, ImulSource::Register(0), factor) = imul_immediate(c.get(8)?)? else { return None };
@@ -41,7 +48,7 @@ impl Engine {
         let hops = super::matrix_call::link(c.get(17..)?)?;
         let [push, call, yes, exit, no] = c.get(17 + hops..)? else { return None };
         let target = call.branch_target?;
-        let owner = crate::nested::parameters::owners(&self.ctx, self.own_start()?).nth(hops - 1)?;
+        let owner = crate::nested::parameters::owners(&self.ctx, start).nth(hops - 1)?;
         if push.raw != [0x57] || call.raw.first() != Some(&0xe8)
             || !self.span_set.contains(&target) || self.ctx.nested_owners.get(&target) != Some(&owner)
             || self.ctx.results.get(&target)? != "Boolean" || self.ctx.constructors.contains(&target)
@@ -123,7 +130,9 @@ mod tests {
         assert_eq!(e.scaled_product_exit(0), None);
         e.jumpers.get_mut(&join).unwrap().pop();
         assert!(e.found.order.is_empty() && e.consumed.is_empty());
+        e.ctx.entries.clear();
         assert_eq!(e.scaled_product_exit(0), Some(24));
+        assert_eq!(e.found.flats[&256].1[2], "    P0100 := True;");
         assert_eq!(e.found.order, [64]);
         assert!(e.found.flats[&256].1[0].contains("* 90 div 100 < Integer(Count)"));
     }
