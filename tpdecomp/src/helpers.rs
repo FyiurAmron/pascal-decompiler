@@ -357,6 +357,10 @@ static SHAPES_RUNTIME: &[(&str, &str, &str, i64, bool)] = &[
     ("803e4c000272060fa5c2d3e0cb83e11f", "ffffffffffffffffffffffffffffffff", "long_shl", 0, false),
     ("803e4c0002721066c1e2108bd066d3e2", "ffffffffffffffffffffffffffffffff", "long_shl", 0, false),
     ("803e4c0002721f66c1e010660facd010", "ffffffffffffffffffffffffffffffff", "checked_long_mul", 0, false),
+    // Test8086 moves with linked data. Keep the unchecked branch distance
+    // and both operand joins through the 386 IMUL ECX.
+    ("803e000002721b66c1e010660facd01066c1e110660facd91066f7e9",
+     "ffff0000ffffffffffffffffffffffffffffffffffffffffffffffff", "long_mul", 0, false),
     // Read(f, v) and Write(f, v) of a typed file: the file and the far
     // address of v; `retf 4` pops the address and the caller removes the
     // file with `add sp, 4` (`corpus/synthetic/large/*/A2.EXE`).
@@ -601,6 +605,19 @@ fn prepared() -> &'static Prepared {
 #[cfg(test)]
 mod runtime_tests {
     use super::{runtime_shape_offsets, shape_offsets};
+
+    #[test]
+    fn long_multiply_allows_a_shifted_cpu_flag_only() {
+        let mut code = super::decode_hex("803e230102721b66c1e010660facd01066c1e110660facd91066f7e9cb");
+        let found = runtime_shape_offsets(&code);
+        assert_eq!(found[&0].name, "long_mul");
+        assert_eq!(found[&0].pops, 0);
+        for (index, replacement) in [(4, 3), (6, 0x1f), (6, 0x27), (27, 0xf9)] {
+            let original = std::mem::replace(&mut code[index], replacement);
+            assert!(!runtime_shape_offsets(&code).contains_key(&0));
+            code[index] = original;
+        }
+    }
 
     #[test]
     fn halt_follows_the_exit_code_of_the_program() {
