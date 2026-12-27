@@ -1,5 +1,5 @@
 //! G+ indexed byte assignments with an immediate or DL source.
-use crate::index_expr::signed_byte_scale;
+use crate::index_expr::{signed_byte_scale, Expr, Source, Widen};
 use crate::s1b::{Engine, STATEMENT_CAP};
 use crate::s1b_help::{self, ImulSource};
 
@@ -53,6 +53,41 @@ impl Engine {
             access
         };
         Some((cell, mode == 0x85, pos + extend as i64 + 3))
+    }
+
+    // TPC saves the signed right operand in DX first. After arithmetic
+    // DL holds the result while the same row address is recomputed.
+    fn scaled_byte_update(&mut self, pos: i64) -> Option<i64> {
+        let w = self.insns.get(pos as usize..)?.get(..14)?;
+        if w[2].raw != [0x8b, 0xd0] || w[1].raw != [0x98] || w[7].raw != [0x98]
+            || w[9].raw != [0x8a, 0xd0]
+            || !w[3..6].iter().zip(&w[10..13]).all(|(a, b)| a.raw == b.raw)
+        {
+            return None;
+        }
+        let op = match w[8].raw.as_slice() {
+            [0x03, 0xc2] => '+',
+            [0x2b, 0xc2] => '-',
+            _ => return None,
+        };
+        let &[0x8a, 0x85, lo, hi] = w[6].raw.as_slice() else { return None };
+        let depth = self.frame_disp(pos, 0x8a, 0)?;
+        if w[13].raw != [0x88, 0x95, lo, hi] || (depth <= 128) != (w[0].raw.len() == 3)
+            || self.straight_group(pos, w.len())? != pos + 14
+            || w.windows(2).any(|p| p[0].end() != p[1].addr || self.label_addrs.contains(&p[1].addr))
+        {
+            return None;
+        }
+        let delta = self.render_index_expr(&Expr::Leaf(Source::Frame(-depth), Widen::Signed))?;
+        let (index, stride) = signed_byte_scale(&w[3..6], 7)?;
+        let index = self.render_index_expr(&index)?;
+        let disp = i64::from(u16::from_le_bytes([lo, hi]));
+        let (cell, name, view) = self.ds_index_view(disp, stride, 1, &index, "Byte", true)?;
+        let line = format!("  {cell} := ShortInt({cell}) {op} {delta};");
+        if line.len() > STATEMENT_CAP { return None }
+        self.ctx.index_views.insert(name, view);
+        self.commit_flat(pos, pos + 14, line);
+        Some(pos + 14)
     }
 
     fn scaled_immediate_byte(&mut self, pos: i64) -> Option<i64> {
@@ -136,6 +171,9 @@ impl Engine {
             return Some(stop);
         }
         if let Some(stop) = self.scaled_immediate_byte(pos) {
+            return Some(stop);
+        }
+        if let Some(stop) = self.scaled_byte_update(pos) {
             return Some(stop);
         }
         let code = &self.insns;
@@ -340,6 +378,36 @@ mod tests {
             capacity: None, is_link: false, is_result: false,
         });
         Engine::new(crate::s6::disassemble_rs(&code, 0, &Default::default()), ctx, false)
+    }
+
+    #[test]
+    fn signed_updates_recompute_the_loaded_cell() {
+        for (opcode, op) in [(0x03, '+'), (0x2b, '-')] {
+            let source = [
+                &b"\x8a\x46\xfe\x98\x8b\xd0"[..], INDEX, b"\x8a\x85\x26\xa8\x98",
+                &[opcode, 0xc2, 0x8a, 0xd0],
+            ].concat();
+            let mut e = engine(&source);
+            e.ctx.frame_locals.insert(2, ("Delta".into(), "byte".into()));
+            assert_eq!(e.attempt_byte_table_store(0), RowVerdict::Commit(14));
+            let cell = "RowsA7A4_13_10[ShortInt(I),0]";
+            assert_eq!(e.found.flats[&0].1, [format!("  {cell} := ShortInt({cell}) {op} ShortInt(Delta);")]);
+            assert!(!e.consumed.contains(&14));
+
+            for case in 0..5 {
+                let mut e = engine(&source);
+                e.ctx.frame_locals.insert(2, ("Delta".into(), "byte".into()));
+                match case {
+                    0 => e.insns[10].raw[2] = 0xfe,
+                    1 => e.insns[13].raw[2] += 1,
+                    2 => e.insns[7].raw = vec![0x30, 0xe4],
+                    3 => { e.label_addrs.insert(e.insns[8].addr); }
+                    _ => e.ctx.frame_locals.get_mut(&2).unwrap().1 = "word".into(),
+                }
+                assert_eq!(e.scaled_byte_store(0), None);
+                assert!(e.ctx.index_views.is_empty() && e.consumed.is_empty());
+            }
+        }
     }
 
     #[test]
