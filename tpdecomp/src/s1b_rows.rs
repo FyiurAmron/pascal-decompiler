@@ -20149,6 +20149,7 @@ impl Engine {
         let mut sel_text = None;
         let mut sel_kind = None;
         let mut require_multiple_arms = false;
+        let mut local_byte_selector = false;
         let mut chain_pos = None;
         if crate::span::at(&self.insns, pos).raw.first() == Some(&0x8a) {
             if let Some(result) = self.frame_byte_case(pos) {
@@ -20286,6 +20287,7 @@ impl Engine {
                         // Char, with numeric labels. Require a chain here;
                         // frame_byte_case handles a single long arm.
                         require_multiple_arms = unit_param || (!self.ctx.compose && entry.1 == "byte");
+                        local_byte_selector = disp < 0 && entry.1 == "byte";
                         sel_text = Some(entry.0);
                         sel_kind = Some(entry.1);
                         chain_pos = Some(pos + 1);
@@ -20412,9 +20414,10 @@ impl Engine {
             .get(&end)
             .copied()
             .unwrap_or(self.insns.len() as i64);
-        // A branch to the selector reloads AL. Only entries past that
-        // load would skip part of the shifted index calculation.
-        let first_checked = pos + i64::from(selector_view.is_some() || selector_array.is_some());
+        // An enclosing arm can branch straight to the local byte load.
+        // It reloads AL, but entry at a comparison would bypass the load.
+        let first_checked = pos + i64::from(selector_view.is_some() || selector_array.is_some()
+            || (local_byte_selector && arms.len() > 1));
         for m in first_checked..end_pos {
             let addr = self.insns[m as usize].addr;
             if let Some(origins) = self.jumpers.get(&addr) {
