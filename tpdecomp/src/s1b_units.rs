@@ -682,6 +682,10 @@ impl Engine {
         if !self.ctx.compose || self.ctx.main_body {
             return None;
         }
+        self.byte_pair_guard(pos, false)
+    }
+
+    pub(crate) fn byte_pair_guard(&mut self, pos: i64, exit_ok: bool) -> Option<i64> {
         let [load, compare, jump] = self.insns.get(pos as usize..pos as usize + 3)? else { return None };
         if load.reloc || compare.reloc || jump.reloc || jump.raw.len() != 2
             || load.raw.first() != Some(&0x8A) || compare.raw.first() != Some(&0x3A)
@@ -717,6 +721,22 @@ impl Engine {
         let length = (load.raw.len() + compare.raw.len() + jump.raw.len()) as i64;
         let got = ("reg".to_owned(), 0, 1, false, 0, jump.mnemonic.clone(), target, length);
         let text = format!("{left} {relation} {right}");
+        if exit_ok {
+            // A failed bound check can return from inside a counted loop.
+            // The near Exit belongs to the then arm.
+            let tail = self.by_addr.get(&target)?.checked_sub(1)?;
+            let exit = self.insn(tail)?;
+            if left_kind != "byte" || frame_disp(&load.raw[1..])? >= -128
+                || frame_disp(&compare.raw[1..])? >= -128
+                || !matches!(jump.raw.as_slice(), [0x76, 1..=127])
+                || !matches!(exit.raw.as_slice(), [0xe9, _, _]) || exit.end() != target
+                || exit.branch_target != Some(self.ctx.body_end) || self.ctx.body_end - target <= 127
+                || self.straight_group(pos, 3)? != pos + 3
+            {
+                return None;
+            }
+            return self.commit_cond_scoped(Some(got), pos, Some(&text), true, false);
+        }
         if let Some(stop) = self.if_else(pos, length, target, &text) {
             return Some(stop);
         }
@@ -955,6 +975,33 @@ mod byte_return_tests {
         assert_eq!(e.found.flats[&0].1, ["  Value := Byte(U.ReadValue);"]);
         assert_eq!(e.byte_return_move(2), Some(4));
         assert_eq!(e.found.flats[&8].1, ["  P0000 := Value;"]);
+    }
+
+    #[test]
+    fn final_zero_needs_a_private_word_result_store() {
+        let code = [0x31, 0xc0, 0x89, 0x46, 0xfe];
+        let sample = || {
+            let mut ctx = SpanCtx {
+                g_plus: true, body_end: 5, spans: vec![0], funct: Some("Word".into()),
+                ..Default::default()
+            };
+            ctx.results.insert(0, "Word".into());
+            Engine::new(crate::s6::disassemble_rs(&code, 0, &Default::default()), ctx, false)
+        };
+        let mut e = sample();
+        assert_eq!(e.attempt_word_zero_local(0), RowVerdict::Commit(2));
+        assert_eq!(e.found.flats[&0].1, ["  P0000 := 0;"]);
+        for case in 0..4 {
+            let mut e = sample();
+            match case {
+                0 => e.ctx.funct = None,
+                1 => e.ctx.body_end += 1,
+                2 => e.insns[1].raw[2] = 0xfc,
+                _ => { e.jumpers.insert(2, vec![0]); }
+            }
+            assert_eq!(e.attempt_word_zero_local(0), RowVerdict::Skip);
+            assert!(e.found.flats.is_empty() && e.consumed.is_empty());
+        }
     }
 
     #[test]

@@ -311,6 +311,128 @@ mod tests {
     }
 
     #[test]
+    fn deep_equality_chain_owns_the_jump_over_a_private_else() {
+        let mut code = vec![
+            0x83, 0xbe, 0x52, 0xff, 1, 0x74, 14,
+            0x83, 0xbe, 0x52, 0xff, 0xff, 0x74, 7,
+            0x83, 0xbe, 0x52, 0xff, 0, 0x75, 6,
+            0xfe, 0x46, 0xfe, 0xe9, 160, 0,
+        ];
+        code.resize(187, 0x90);
+        code.push(0x90);
+        let sample = |bytes: &[u8]| {
+            let mut e = engine(bytes);
+            e.ctx.frame_locals.insert(174, ("N".into(), "word".into()));
+            e
+        };
+        let mut e = sample(&code);
+        assert_eq!(e.deep_frame_guard(0), Some(6));
+        assert_eq!(e.found.conds[&0].0, 187);
+        assert_eq!(e.found.elses[&0], (27, 187, 24));
+        assert!(e.consumed.contains(&7));
+
+        let mut e = sample(&code[..187]);
+        e.deep_frame_guard(0);
+        assert!(e.found.elses.is_empty());
+        assert!(!e.consumed.contains(&7));
+
+        // A jump back into the second arm prevents owning the E9.
+        code.extend([0xe9, 0x7d, 0xff]);
+        let mut e = sample(&code);
+        e.deep_frame_guard(0);
+        assert!(e.found.elses.is_empty());
+        assert!(!e.consumed.contains(&7));
+    }
+
+    #[test]
+    fn empty_or_literal_enters_private_boolean_return() {
+        use crate::s1b::RowVerdict;
+        let mut code = [
+            0x80, 0xbe, 0, 0xff, 0, 0x74, 18,
+            0x8d, 0xbe, 0, 0xff, 0x16, 0x57, 0xbf, 64, 0, 0x0e, 0x57,
+            0x9a, 1, 0, 3, 0, 0x75, 6,
+            0xc6, 0x46, 0xff, 1, 0xeb, 4, 0xc6, 0x46, 0xff, 0,
+        ];
+        let sample = |code: &[u8]| {
+            let mut e = engine(code);
+            e.ctx.frame_locals.shift_remove(&1);
+            e.ctx.frame_locals.insert(256, ("Text".into(), "string".into()));
+            e.ctx.bundle_rows = true;
+            e.ctx.funct = Some("Boolean".into());
+            e.ctx.spans.push(0);
+            e.ctx.results.insert(0, "Boolean".into());
+            e.ctx.system_seg = Some(3);
+            e.helper_names.insert(1, "str_eq".into());
+            e.ctx.record_text.insert(64, b"stop".to_vec());
+            e
+        };
+        let mut e = sample(&code);
+        assert_eq!(e.attempt_local_if(0), RowVerdict::Commit(10));
+        assert_eq!(e.found.conds[&0].1, "  if (Length(Text) = 0) or (Text = 'stop') then");
+        assert_eq!(e.found.order, [64]);
+        assert_eq!(e.attempt_byte_const(10), RowVerdict::Commit(11));
+        assert_eq!(e.attempt_byte_const(12), RowVerdict::Commit(13));
+        assert_eq!(e.found.flats[&25].1, ["  P0000 := True;"]);
+        assert_eq!(e.found.flats[&31].1, ["  P0000 := False;"]);
+        let mut e = sample(&code);
+        e.ctx.results.clear();
+        assert_eq!(e.attempt_byte_const(10), RowVerdict::Skip);
+        e.ctx.system_seg = Some(4);
+        assert_eq!(e.empty_or_literal_guard(0), None);
+        assert!(e.found.order.is_empty());
+        code[6] -= 1;
+        assert_eq!(sample(&code).empty_or_literal_guard(0), None);
+    }
+
+    #[test]
+    fn nested_byte_bounds_share_a_join_after_exit() {
+        use crate::s1b::RowVerdict;
+        let mut code = vec![
+            0x80, 0x7e, 0xfe, 9, 0x76, 11, 0x90,
+            0x80, 0x7e, 0xfe, 9, 0x76, 4, 0x90, 0xe9, 128, 0,
+        ];
+        code.extend([0x90; 128]);
+        let sample = |code: &[u8]| {
+            let mut e = engine(code);
+            e.ctx.frame_locals.insert(2, ("Index".into(), "byte".into()));
+            e
+        };
+        let mut e = sample(&code);
+        assert_eq!(e.attempt_local_if(0), RowVerdict::Commit(2));
+        assert_eq!(e.attempt_local_if(3), RowVerdict::Commit(5));
+        for addr in [0, 7] {
+            assert_eq!(e.found.conds[&addr].0, 17);
+            assert_eq!(e.found.conds[&addr].1, "  if Index > 9 then");
+        }
+        code[15] -= 1;
+        assert_eq!(sample(&code).attempt_local_if(0), RowVerdict::Next);
+    }
+
+    #[test]
+    fn signed_deep_word_guard_leaves_the_arm_jump_outside() {
+        let mut code = [
+            0x83, 0xbe, 0x50, 0xff, 0, 0x7e, 4,
+            0xc6, 0x46, 0xff, 1, 0xeb, 1, 0x90, 0x90,
+        ];
+        let sample = |bytes: &[u8]| {
+            let mut e = engine(bytes);
+            e.ctx.frame_locals.insert(176, ("Count".into(), "word".into()));
+            e
+        };
+        let mut e = sample(&code);
+        assert_eq!(e.deep_frame_guard(0), Some(2));
+        assert_eq!(e.found.conds[&0], (11, "  if Integer(Count) > 0 then".into(), 7));
+        assert_eq!(e.consumed.len(), 2);
+
+        assert_eq!(engine(&code).deep_frame_guard(0), None);
+        code[6] = 3; // Inside the store.
+        assert_eq!(sample(&code).deep_frame_guard(0), None);
+        code[6] = 4;
+        code[5] = 0x76; // Unsigned JBE.
+        assert_eq!(sample(&code).deep_frame_guard(0), None);
+    }
+
+    #[test]
     fn deep_empty_string_can_guard_an_exit() {
         let code = [0x80, 0xbe, 0x00, 0xff, 0, 0x75, 2, 0xeb, 1, 0x90];
         let mut e = engine(&code);
@@ -318,6 +440,76 @@ mod tests {
         e.ctx.frame_locals.insert(256, ("Text".into(), "string".into()));
         assert_eq!(e.deep_frame_guard(0), Some(2));
         assert_eq!(e.found.conds[&0].1, "  if Length(Text) = 0 then");
+    }
+
+    #[test]
+    fn deep_byte_bound_skips_an_early_return() {
+        let mut code = vec![
+            0x8a, 0x86, 0, 0xff, 0x3a, 0x86, 1, 0xff, 0x76, 6,
+            0x89, 0x46, 0xfe, 0xe9, 128, 0,
+        ];
+        code.resize(144, 0x90);
+        let sample = || {
+            let mut e = engine(&code);
+            e.ctx.frame_locals.insert(256, ("Index".into(), "byte".into()));
+            e.ctx.frame_locals.insert(255, ("Count".into(), "byte".into()));
+            e
+        };
+        let mut e = sample();
+        assert_eq!(e.attempt_local_if(0), crate::s1b::RowVerdict::Commit(3));
+        assert_eq!(e.found.conds[&0], (16, "  if Index > Count then".into(), 10));
+        for case in 0..3 {
+            let mut e = sample();
+            match case {
+                0 => e.insns[4].branch_target = Some(143),
+                1 => e.ctx.frame_locals.get_mut(&255).unwrap().1 = "shortint".into(),
+                _ => { e.jumpers.insert(4, vec![17]); }
+            }
+            assert_eq!(e.frame_relation_guard(0), None);
+            assert!(e.found.conds.is_empty() && e.consumed.is_empty());
+        }
+    }
+
+    #[test]
+    fn deep_positive_byte_enters_a_long_arm() {
+        let mut code = vec![0x80, 0xbe, 0, 0xff, 0, 0x77, 3, 0xe9, 128, 0];
+        code.resize(139, 0x90);
+        let sample = |bytes: &[u8]| {
+            let mut e = engine(bytes);
+            e.ctx.frame_locals.insert(256, ("Count".into(), "byte".into()));
+            e
+        };
+        let mut e = sample(&code);
+        assert_eq!(e.attempt_local_if(0), crate::s1b::RowVerdict::Commit(3));
+        assert_eq!(e.found.conds[&0], (138, "  if Count > 0 then".into(), 10));
+        e = sample(&code);
+        e.ctx.frame_locals.get_mut(&256).unwrap().1 = "shortint".into();
+        assert_eq!(e.deep_frame_guard(0), None);
+        code[6] = 2;
+        assert_eq!(sample(&code).deep_frame_guard(0), None);
+        code[6] = 3;
+        code[8] = 127;
+        assert_eq!(sample(&code).deep_frame_guard(0), None);
+    }
+
+    #[test]
+    fn deep_nonempty_string_skips_a_near_jump() {
+        let mut code = vec![0x80, 0xbe, 0, 0xff, 0, 0x75, 3, 0xe9, 128, 0];
+        code.resize(139, 0x90);
+        let sample = |bytes: &[u8]| {
+            let mut e = engine(bytes);
+            e.ctx.frame_locals.insert(256, ("Text".into(), "string".into()));
+            e
+        };
+        assert_eq!(engine(&code).deep_frame_guard(0), None);
+        let mut e = sample(&code);
+        assert_eq!(e.deep_frame_guard(0), Some(3));
+        assert_eq!(e.found.conds[&0], (138, "  if Text <> '' then".into(), 10));
+        let mut e = sample(&code);
+        e.jumpers.insert(7, vec![138]);
+        assert_eq!(e.deep_frame_guard(0), None);
+        code[8] = 127;
+        assert_eq!(sample(&code).deep_frame_guard(0), None);
     }
 
     #[test]
@@ -1009,6 +1201,39 @@ impl Engine {
         Some(stop)
     }
 
+    // The empty-string branch skips the entire literal comparison,
+    // including its conditional jump, and enters the same then arm.
+    pub(super) fn empty_or_literal_guard(&mut self, pos: i64) -> Option<i64> {
+        if !self.ctx.g_plus || self.insns.get(pos as usize)?.raw.first() != Some(&0x80) {
+            return None;
+        }
+        let (_, depth, 0, _, 0, branch, body, width) = crate::s1a::local_cmp_cond(&self.insns, pos)?
+            else { return None };
+        if branch != "je" || (depth <= 128) != (width == 6) { return None; }
+        let (_, name) = self.frame_string(depth)?;
+        let (other, literal, join, bytes, "=") =
+            crate::s1a::str_eq_cmp(&self.insns, pos + 2, &self.helper_names, true, None)?
+            else { return None };
+        let stop = self.take_rtl(pos, width + bytes)?;
+        let header = &self.insns[pos as usize..stop as usize];
+        let last = header.last()?;
+        if other != depth || last.end() != body || !matches!(last.raw.as_slice(), [0x75, 1..=127])
+            || last.reloc || (depth <= 128) != (header[2].raw.len() == 3)
+            || header.iter().any(|i| self.ctx.unlifted_sites.contains(&i.addr))
+            || header[1..].iter().any(|i| self.jumpers.contains_key(&i.addr))
+        {
+            return None;
+        }
+        let value = self.ctx.record_text.get(&literal)?;
+        if value.is_empty() { return None; }
+        let value = crate::s1b_help::pas_string_literal(value);
+        let text = format!("(Length({name}) = 0) or ({name} = {value})");
+        let got = ("frame".into(), depth, 0, false, 0, last.mnemonic.clone(), join, width + bytes);
+        let stop = self.commit_cond_scoped(Some(got), pos, Some(&text), true, false)?;
+        self.note_literal(literal);
+        Some(stop)
+    }
+
     // TPC uses a signed byte immediate even with a full BP displacement.
     // In a disjunction the first two branches enter the body directly.
     pub(crate) fn deep_frame_guard(&mut self, pos: i64) -> Option<i64> {
@@ -1043,11 +1268,35 @@ impl Engine {
             let (rel, _) = crate::s1b_help::jcc_skip(skip.id, &skip.raw)?;
             (2, format!("{name} {rel} {imm}"), false)
         } else if op == 0x80 {
-            if imm != 0 || !matches!(tail.get(1)?.raw.as_slice(), [0x75, 1..=127]) {
+            if imm != 0 || !matches!(skip.raw.as_slice(), [0x75 | 0x77, 1..=127]) {
                 return None;
             }
-            let (_, name) = self.frame_string(depth)?;
-            (2, format!("Length({name}) = 0"), false)
+            // TPC 7.0 inverts the short branch for a long then body.
+            // JA enters it for a positive Byte; JNE for a nonempty string.
+            let long = tail.get(2).is_some_and(|jump| {
+                matches!(jump.raw.as_slice(), [0xe9, _, _])
+                    && skip.branch_target == Some(jump.end())
+                    && jump.branch_target.is_some_and(|join| join - jump.end() > 127)
+            });
+            if skip.raw[0] == 0x77 {
+                let (name, kind) = self.ctx.frame_locals.get(&depth)?;
+                if !long || kind != "byte" { return None; }
+                (3, format!("{name} > 0"), false)
+            } else {
+                let (_, name) = self.frame_string(depth)?;
+                if long {
+                    (3, format!("{name} <> ''"), false)
+                } else {
+                    (2, format!("Length({name}) = 0"), false)
+                }
+            }
+        } else if imm == 0 && matches!(tail.get(1)?.raw.as_slice(), [0x7e, 1..=122]) {
+            // JLE skips the positive arm. A bare Word comparison emits JBE.
+            let (name, kind) = self.ctx.frame_locals.get(&depth)?;
+            if kind != "word" {
+                return None;
+            }
+            (2, format!("Integer({name}) > 0"), false)
         } else {
             let [first, a, lower, b, upper, skip] = tail.get(..6)? else { return None };
             let &[0x83, 0xbe, lo, hi, min] = lower.raw.as_slice() else { return None };
@@ -1082,6 +1331,18 @@ impl Engine {
         let last = header.last()?;
         let got = ("frame".into(), depth, 0, false, 1, last.mnemonic.clone(),
                    last.branch_target?, last.end() - header[0].addr);
+        // The equality chain can end its then arm with a jump over
+        // an else arm. Preserve an explicit Exit to the epilogue.
+        if past && self.by_addr.get(&got.6)
+            .and_then(|&idx| self.insns.get((idx - 1) as usize))
+            .is_some_and(|jump| jump.branch_target != Some(self.ctx.body_end)
+                && !self.label_addrs.contains(&jump.addr)
+                && !self.ctx.unlifted_sites.contains(&jump.addr))
+        {
+            if let Some(stop) = self.commit_cond_else(pos, &got, &text) {
+                return Some(stop);
+            }
+        }
         self.commit_cond_scoped(Some(got), pos, Some(&text), true, past)
     }
 
@@ -1108,6 +1369,11 @@ impl Engine {
             return None;
         }
         let start = pos as usize;
+        if self.insns[start].raw.starts_with(&[0x8a, 0x86]) {
+            if let Some(stop) = self.byte_pair_guard(pos, true) {
+                return Some(stop);
+            }
+        }
         if let Some(stop) = self.bounded_outer_copy(pos).or_else(|| self.bounded_var_copy(pos)) {
             return Some(stop);
         }

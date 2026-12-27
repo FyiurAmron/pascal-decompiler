@@ -3068,7 +3068,8 @@ impl Engine {
         if let Some(stop) = self.wide_integer_bound(pos) {
             return RowVerdict::Commit(stop);
         }
-        if let Some(stop) = self.deep_frame_guard(pos)
+        if let Some(stop) = self.empty_or_literal_guard(pos)
+            .or_else(|| self.deep_frame_guard(pos))
             .or_else(|| self.paired_word_zero_guards(pos))
             .or_else(|| self.deep_word_goto(pos))
             .or_else(|| self.positive_word_byte_call(pos))
@@ -3348,7 +3349,18 @@ impl Engine {
             && (depth <= 128) == (owned.7 == 6)
             && self.ctx.frame_locals.get(&depth).is_some_and(|v| v.1 == "string")
             && self.message_escape(pos, owned.6);
-        let stop = self.commit_cond_scoped(Some(owned), pos, cond.as_deref(), exit_ok || empty_exit, false);
+        // Nested unsigned bounds can share a join immediately after a
+        // near Exit. The scoped check still rejects outside entries.
+        let bound_exit = self.ctx.g_plus && byte_threshold && owned.5 == "jbe"
+            && self.by_addr.get(&owned.6).is_some_and(|&join| {
+                if join <= pos + 2 { return false; }
+                let jump = &self.insns[join as usize - 1];
+                !jump.reloc && matches!(jump.raw.as_slice(), [0xe9, _, _])
+                    && jump.branch_target == Some(self.ctx.body_end)
+                    && self.ctx.body_end - jump.end() > 127
+            });
+        let stop = self.commit_cond_scoped(Some(owned), pos, cond.as_deref(),
+            exit_ok || empty_exit || bound_exit, false);
         match stop {
             Some(stop) => RowVerdict::Commit(stop),
             None => RowVerdict::Next,
@@ -10359,6 +10371,15 @@ impl Engine {
             }
         }
         let entry = self.ctx.frame_locals.get(&-disp);
+        // A Word function can end with an explicit zero result after
+        // earlier guarded returns. Its slot is absent from frame_locals.
+        if entry.is_none() && self.ctx.g_plus && raw.as_slice() == [0x89, 0x46, 0xfe]
+            && second.end() == self.ctx.body_end && self.straight_group(pos, 2) == Some(pos + 2)
+        {
+            return self.unit_result_name(pos, "Word")
+                .and_then(|name| self.commit_line(pos, pos + 2, format!("  {name} := 0;")))
+                .map_or(RowVerdict::Skip, RowVerdict::Commit);
+        }
         if entry.is_none_or(|entry| {
             entry.1 != "word" && entry.1 != "integer"
         }) {
