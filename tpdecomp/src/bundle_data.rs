@@ -293,6 +293,7 @@ pub(crate) fn refine_bundle_cells(
         let body = &main.instructions[split.body];
         let program: Vec<_> = prefix.verified_instructions().chain(body).cloned().collect();
         kinds.add_code(&program, collect_votes);
+        kinds.unsigned.extend(crate::s5::random_word_refs(&program, helpers));
         merge(val_evidence(&program, helpers));
         pairs.extend(same_kind_pairs(body));
         if crate::config::active().layout_flags().runtime_evidence {
@@ -301,6 +302,7 @@ pub(crate) fn refine_bundle_cells(
     }
     propagate_eq_integers(items, &mut evidence, pairs);
     for code in full_unit_bodies(image, units) {
+        kinds.unsigned.extend(crate::s5::random_word_refs(&code, helpers));
         kinds.add_code(&code, collect_votes);
     }
     let unsigned_only = kinds.unsigned.difference(&kinds.signed).copied().collect();
@@ -445,6 +447,13 @@ pub fn measured_data_base(image: &Mz, data_paragraph: i64) -> Option<i64> {
     let after = image.image.get(base + range.end as usize..)?;
     let end = range.end + if after.starts_with(b"\r\n") { 2 } else { 0 };
     (range.start == 2 && matches!(end, 0x50 | 0x52)).then_some(end)
+}
+
+/// One gap for the variables of a program that addresses none directly.
+pub fn unreferenced_variables(image: &Mz, data_paragraph: i64, files: Option<(i64, i64)>) -> Option<DataItem> {
+    let base = measured_data_base(image, data_paragraph)?;
+    let (input, _) = files?;
+    (base < input).then(|| ("filler".into(), base, input - base))
 }
 
 /// Split layout cells around the compiler-owned System block.

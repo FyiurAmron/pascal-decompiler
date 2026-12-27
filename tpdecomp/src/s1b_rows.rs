@@ -3725,13 +3725,16 @@ impl Engine {
             return RowVerdict::Abort;
         }
         let stop = stop.unwrap();
-        let entry = self.ctx.variables.get(&dst_off);
-        if entry.is_none_or(|entry| entry.1 != "integer") {
-            return RowVerdict::Abort;
-        }
-        let name = format!("{}{}", self.ctx.prefix, entry.unwrap().0);
-        let statement =
-            format!("  {name} := {name} - Random({limit}) - {sub};");
+        let Some((variable, kind)) = self.ctx.variables.get(&dst_off) else { return RowVerdict::Abort };
+        let name = format!("{}{variable}", self.ctx.prefix);
+        // Two Words would subtract in AX alone. Preserve the high word
+        // when TPC zero-extended the load before SUB/SBB.
+        let left = match (kind.as_str(), self.insns[pos as usize + 7].raw.as_slice()) {
+            ("integer", [0x99]) => name.clone(),
+            ("word", [0x31, 0xd2]) => format!("LongInt({name})"),
+            _ => return RowVerdict::Abort,
+        };
+        let statement = format!("  {name} := {left} - Random({limit}) - {sub};");
         if statement.len() > crate::s1b::STATEMENT_CAP {
             return RowVerdict::Abort;
         }
@@ -6541,6 +6544,14 @@ impl Engine {
             return RowVerdict::Next;
         };
         if runs.iter().all(|run| run.len() == 1) {
+            return RowVerdict::Next;
+        }
+        // A condition reaches its exit with one branch if that is near
+        // enough. A branch over a jump to it is `if C then goto L`.
+        let direct = |pair: &[MInsn]| matches!(pair[0].raw.as_slice(), [0x70..=0x7f, 2])
+            && pair[1].raw.first() == Some(&0xeb)
+            && pair[1].branch_target.is_some_and(|target| (0..=127).contains(&(target - pair[0].end())));
+        if self.insns[pos as usize..].windows(2).take_while(|pair| pair[1].end() <= first_addr + byte_length).any(direct) {
             return RowVerdict::Next;
         }
         let stop = self.take_rtl(pos, byte_length);

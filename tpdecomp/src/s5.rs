@@ -980,6 +980,10 @@ pub fn var_core_at(
         signed.extend(integer_refs(&unit_list).into_iter());
         unsigned.extend(unsigned_word_refs(&unit_list).into_iter());
     }
+    if flags.runtime_evidence {
+        unsigned.extend(random_word_refs(code, helper_names));
+        unsigned.extend(random_word_refs(&unit_list, helper_names));
+    }
     let word_cells: HashSet<i64> =
         unsigned.difference(&signed).copied().collect();
     let mut short_cells = HashSet::new();
@@ -1004,6 +1008,13 @@ pub fn var_core_at(
         for (off, (signed_w, unsigned_w, widened)) in weights.iter() {
             if signed_w + widened >= *unsigned_w {
                 short_cells.insert(*off);
+            }
+        }
+        if flags.runtime_evidence {
+            for cell in zero_extended_bytes(code).chain(zero_extended_bytes(&unit_list)) {
+                if weights.get(&cell).is_none_or(|&(signed, _, widened)| signed + widened == 0) {
+                    short_cells.remove(&cell);
+                }
             }
         }
     }
@@ -1033,6 +1044,33 @@ pub fn var_core_at(
         flags,
     )?;
     Some(join_real_cells(items, &reals))
+}
+
+/// Words that TPC adds to or subtracts from a Random result in 16 bits.
+/// Random returns a Word, so an Integer operand would need 32 bits.
+pub fn random_word_refs(code: &[MInsn], helpers: &HashMap<i64, String>) -> HashSet<i64> {
+    let cell = |insn: &MInsn, opcodes: &[&[u8]]| {
+        let (opcode, operand) = insn.raw.split_last_chunk::<2>()?;
+        (!insn.reloc && opcodes.contains(&opcode)).then(|| word_at(operand[0], operand[1]))
+    };
+    code.iter().enumerate().filter(|(_, insn)| insn.far_call.is_some_and(|(_, offset)| {
+        helpers.get(&offset).is_some_and(|name| name == "random_limit")
+    })).filter_map(|(index, _)| {
+        let next = code.get(index + 1)?;
+        cell(next, &[b"\x03\x06", b"\x2b\x06"]).or_else(|| {
+            let [load, combine] = code.get(index + 2..index + 4)? else { return None };
+            (next.raw == b"\x8b\xd0" && matches!(combine.raw.as_slice(), b"\x03\xc2" | b"\x2b\xc2"))
+                .then(|| cell(load, &[b"\xa1"])).flatten()
+        })
+    }).collect()
+}
+
+/// Bytes that are only ever widened without a sign.
+fn zero_extended_bytes(code: &[MInsn]) -> impl Iterator<Item = i64> + '_ {
+    code.windows(2).filter_map(|pair| match pair[0].raw.as_slice() {
+        &[0xa0, low, high] if !pair[0].reloc && pair[1].raw == b"\x30\xe4" => Some(word_at(low, high)),
+        _ => None,
+    })
 }
 
 /// Globals that TPC moves as one six-byte Real: three consecutive words

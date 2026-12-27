@@ -3640,7 +3640,7 @@ pub fn random_sub_call(
     if load.id != X86_INS_MOV || load.raw.first() != Some(&0xa1) || load.raw.len() != 3 {
         return None;
     }
-    if cwd.raw.as_slice() != b"\x99" || cwd.raw.len() != 1 {
+    if !matches!(cwd.raw.as_slice(), b"\x99" | b"\x31\xd2") {
         return None;
     }
     if subax.raw.as_slice() != b"\x2b\xc1" || sbbdx.raw.as_slice() != b"\x1b\xd3" {

@@ -13289,6 +13289,19 @@ at (8, 0) and (25, 0) throughout and are omitted.
   default route retained its 84-difference ledger. The BOMBKI standalone
   splice trial still hit TPC error 124. The BOMBKI Python main smoke
   matched its baseline in 2.717 s wall.
+- 2026-12-27 Synthetic links: 36 more probe EXEs rebuild exactly. The
+  remaining 42 include nine without a build. Probe assembly fell from
+  5,735 instructions to 5,582. TPC drops an unused var section: measuring
+  its size from Input needs a symbolic operand too (P039). A named typed
+  constant restores initialized bytes before System (P135) or after the
+  method table (P150). Ten exact links now use the recovered SYSTEM.TPU
+  and empty SYSLINK.OBJ in place of a linked System object.
+  Zero extension favors Byte without competing signed evidence. Word
+  arithmetic with Random stays narrow in P009; P007 needs LongInt for
+  SUB/SBB. TPC 7.0 and 7.01 emitted a conditional branch over a short JMP
+  for a guarded goto, versus one direct branch for the corresponding
+  short-circuit test. Preserving that distinction fixed P036, P111, P147
+  and P148. OTCHLAN.EXE, DIGIWARR.EXE and BOMBKI.EXE rebuilt exactly.
 - 2026-12-27 Probe archive: the 678 scripts of `probes/py` that call the
   compiler were run once, and their 2,166 distinct programs (488 of them
   drivers for units that no program used) were decompiled and linked with

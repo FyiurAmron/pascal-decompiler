@@ -919,6 +919,10 @@ fn reconstruct_main_70_once(
     } else {
         Vec::new()
     };
+    // Variables without a direct reference still move the data of System.
+    if items.is_empty() && !unbound && bundle.globals.is_none() && crate::config::active().layout_flags().runtime_evidence {
+        items.extend(crate::bundle_data::unreferenced_variables(&exe, data_paragraph, files));
+    }
     let system_files = files
         .filter(|&files| items.is_empty() || crate::runtime_operands::place_system_files(&mut items, files));
     // After System's files, which end the gap before them.
@@ -1903,6 +1907,18 @@ fn reconstruct_main_70_once(
     if method_prefix > 0 {
         source = crate::system_recovery::trim_data_block(&source, 0x52 + method_prefix)
             .ok_or("implicit method table prefix")?;
+    }
+    if program_route && bundle.globals.is_none() && crate::config::active().layout_flags().runtime_evidence
+        && !source.contains("\nconst\n")
+        && crate::system_recovery::data_pointers(&exe, data_paragraph).iter().all(|&(at, _, _)| (at as i64) < 2 + method_prefix)
+    {
+        // Any typed constants that remain follow the method tables.
+        let start = 2 + method_prefix;
+        let prefix = crate::bundle_data::system_data_range(&exe, data_paragraph).filter(|range| range.start > start)
+            .and_then(|range| exe.image.get((data_paragraph * 16 + start) as usize..(data_paragraph * 16 + range.start) as usize));
+        if let Some(constant) = prefix.and_then(|bytes| crate::runtime_operands::declare_constants(&source, start, bytes)) {
+            source = constant;
+        }
     }
     if program_route {
         source = crate::main_procedures::unwrap_single_statements(&source);

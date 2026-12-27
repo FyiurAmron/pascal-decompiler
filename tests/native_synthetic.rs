@@ -291,7 +291,7 @@ fn ordinal_expressions_and_nested_loops_are_pascal() {
             assert!(text.contains(statement), "{build}: {statement}\n{text}");
         }
         if build.ends_with('r') {
-            assert!(text.contains("{$Q+} {$R+} Byte(B005A) := Byte(B005B) + 1; {$R-} {$Q-}"));
+            assert!(text.contains("{$Q+} {$R+} Byte(B005A) := B005B + 1; {$R-} {$Q-}"));
             assert!(text.contains("{$R+} G0050 := G005E; {$R-}"));
         }
     }

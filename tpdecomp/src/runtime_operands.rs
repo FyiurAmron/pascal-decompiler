@@ -283,7 +283,146 @@ pub fn anchor_data_blocks(sources: &mut IndexMap<String, String>) {
                 break;
             }
         }
+        if fields.iter().all(|(_, name, _)| source.matches(name.as_str()).count() < 2) {
+            let cells: Vec<_> = fields.iter().map(|(offset, name, _)| (*offset, name.as_str())).collect();
+            for line in &mut lines {
+                if let Some(text) = indexed_operand(line, &cells) {
+                    *line = text;
+                }
+            }
+            *source = lines.join("\n");
+        }
     }
+}
+
+/// Declare the initialized bytes at `start` as a typed constant of the
+/// program and name them in its assembler operands. TPC keeps a typed
+/// constant only when a statement names it, so None without an operand.
+pub(crate) fn declare_constants(source: &str, start: i64, bytes: &[u8]) -> Option<String> {
+    static DIRECT: OnceLock<Regex> = OnceLock::new();
+    static PUSHED: OnceLock<Regex> = OnceLock::new();
+    let direct = DIRECT.get_or_init(|| Regex::new(r"^(\s*\S.* (?:byte|word) ptr )\[([0-9A-F]+h|[0-9])\](.*)$").expect("re"));
+    let pushed = PUSHED.get_or_init(|| Regex::new(r"^(\s*mov di, )([0-9A-F]+h|[0-9])$").expect("re"));
+    let end = start + bytes.len() as i64;
+    let name = format!("C{start:04X}");
+    let cells = [(start, name.as_str())];
+    let inside = |digits: &str| {
+        let address = i64::from_str_radix(digits.trim_end_matches('h'), 16).ok()?;
+        (start..end).contains(&address).then(|| match address - start {
+            0 => name.clone(),
+            delta => format!("{name} + {delta}"),
+        })
+    };
+    let mut lines: Vec<_> = source.split('\n').map(str::to_owned).collect();
+    let mut named = false;
+    for index in 0..lines.len() {
+        let line = &lines[index];
+        let text = if let Some(found) = direct.captures(line) {
+            inside(&found[2]).map(|cell| format!("{}{cell}{}", &found[1], &found[3]))
+        } else if let Some(found) = pushed.captures(line) {
+            let pair = lines.get(index + 1..index + 3)
+                .is_some_and(|next| next[0].trim() == "push ds" && next[1].trim() == "push di");
+            inside(&found[2]).filter(|_| pair).map(|cell| format!("{}offset {cell}", &found[1]))
+        } else {
+            // An array that starts at 1 has its virtual base below the data.
+            operand_address(line).filter(|&address| (0..end).contains(&address))
+                .and_then(|_| indexed_operand(line, &cells))
+        };
+        if let Some(text) = text {
+            lines[index] = text;
+            named = true;
+        }
+    }
+    if !named {
+        return None;
+    }
+    let source = lines.join("\n");
+    let values = bytes.iter().map(u8::to_string).collect::<Vec<_>>();
+    let mut declaration = format!("const\n  {name}: array[0..{}] of Byte = (", bytes.len() - 1);
+    for (index, row) in values.chunks(20).enumerate() {
+        if index > 0 {
+            declaration.push(',');
+        }
+        if values.len() > 20 {
+            declaration.push_str("\n    ");
+        }
+        declaration.push_str(&row.join(", "));
+    }
+    declaration.push_str(if values.len() > 20 { "\n  );" } else { ");" });
+    let variables = source.lines().position(|line| line == "var" || line == "begin" || line == "{$S-}"
+        || ["procedure ", "function ", "constructor ", "destructor "].iter().any(|head| line.starts_with(head)))?;
+    // The first gap stood for these bytes.
+    let first = source.lines().filter_map(|line| line.strip_prefix("  F")?.split_once(": ")?.0.get(..4))
+        .find_map(|digits| i64::from_str_radix(digits, 16).ok());
+    // A variable among them is a typed constant of its own.
+    let source = match first {
+        Some(base) => crate::system_recovery::trim_data_block(&source, base + bytes.len() as i64)?,
+        None => source,
+    };
+    let mut lines: Vec<_> = source.split('\n').map(str::to_owned).collect();
+    lines.insert(variables, declaration);
+    Some(lines.join("\n"))
+}
+
+/// The instruction of a data line with a reason that a symbol removes.
+fn shortened_operand(line: &str) -> Option<(String, String)> {
+    static DATA: OnceLock<Regex> = OnceLock::new();
+    let data = DATA.get_or_init(|| Regex::new(r"^(\s*)db ((?:\$|0)?[0-9A-F]+h?(?:, (?:\$|0)?[0-9A-F]+h?)*) \{ .* -- (?:displacement|word immediate) TPC would shorten").expect("re"));
+    let found = data.captures(line)?;
+    let bytes: Vec<_> = found[2].split(", ")
+        .map(|byte| u8::from_str_radix(byte.trim_start_matches('$').trim_end_matches('h'), 16))
+        .collect::<Result<_, _>>().ok()?;
+    let code = crate::s6::disassemble_rs(&bytes, 0, &HashSet::new());
+    let [insn] = code.as_slice() else { return None };
+    Some((found[1].to_owned(), insn.text()))
+}
+
+fn number(text: &str) -> Option<i64> {
+    text.strip_prefix("0x").map_or_else(|| text.parse().ok(), |digits| i64::from_str_radix(digits, 16).ok())
+}
+
+fn indexed_address(text: &str) -> Option<i64> {
+    static ADDRESS: OnceLock<Regex> = OnceLock::new();
+    let address = ADDRESS.get_or_init(|| Regex::new(r"(?:\[(?:di|si|bx) ([+-]) |^add (?:di|si|bx), )(0x[0-9a-f]+|[0-9]+)").expect("re"));
+    let found = address.captures(text)?;
+    let value = number(&found[2])?;
+    // The virtual base of an array can lie below the data segment.
+    Some(i64::from(if found.get(1).is_some_and(|sign| sign.as_str() == "-") { -value } else { value } as i16))
+}
+
+fn operand_address(line: &str) -> Option<i64> {
+    indexed_address(&shortened_operand(line)?.1)
+}
+
+/// Spell an operand that TPC accepts only with a symbol, or a far pointer
+/// load, by the variable at or before its address.
+fn indexed_operand(line: &str, cells: &[(i64, &str)]) -> Option<String> {
+    static INDEXED: OnceLock<Regex> = OnceLock::new();
+    static ADDED: OnceLock<Regex> = OnceLock::new();
+    static LOADED: OnceLock<Regex> = OnceLock::new();
+    let indexed = INDEXED.get_or_init(|| Regex::new(r"^(\w+ (?:\w+, )?)((?:byte |word )?ptr )\[(di|si|bx) [+-] \w+\](.*)$").expect("re"));
+    let added = ADDED.get_or_init(|| Regex::new(r"^add (di|si|bx), \w+$").expect("re"));
+    let loaded = LOADED.get_or_init(|| Regex::new(r"^(\s*l[ed]s \w+, )\[([0-9A-F]+)h\]$").expect("re"));
+    let locate = |address: i64| {
+        let (offset, name) = cells[cells.partition_point(|cell| cell.0 <= address).saturating_sub(1)];
+        (name, match address - offset {
+            0 => String::new(),
+            delta if delta < 0 => format!(" - {}", -delta),
+            delta => format!(" + {delta}"),
+        })
+    };
+    if let Some(found) = loaded.captures(line) {
+        let (name, delta) = locate(i64::from_str_radix(&found[2], 16).ok()?);
+        return Some(format!("{}dword ptr {name}{delta}", &found[1]));
+    }
+    let (indent, text) = shortened_operand(line)?;
+    let (name, delta) = locate(indexed_address(&text)?);
+    if let Some(found) = added.captures(&text) {
+        return Some(format!("{indent}add {}, offset {name}{delta}", &found[1]));
+    }
+    let found = indexed.captures(&text)?;
+    let width = if &found[2] == "ptr " { "dword ptr " } else { &found[2] };
+    Some(format!("{indent}{}{width}{name}[{}{delta}]{}", &found[1], &found[3], &found[4]))
 }
 
 #[cfg(test)]
@@ -364,6 +503,35 @@ mod tests {
         for kept in ["    mov di, 58h\n    push cs\n    push di", "    mov ax, word ptr [50h]",
                      "  G0058 := 1;\n    mov ax, word ptr [58h]"] {
             assert_eq!(anchored(kept), kept);
+        }
+    }
+
+    #[test]
+    fn names_indexed_operands_by_a_symbol() {
+        let cells = [(0x50, "F0050"), (0x60, "G0060")];
+        for (line, expected) in [
+            ("    db $C6, $85, $50, $00, $00 { mov byte ptr [di + 0x50], 0 -- displacement TPC would shorten, emitted as data }",
+             "    mov byte ptr F0050[di], 0"),
+            ("      db 8Bh, 85h, 4Ch, 00h { mov ax, word ptr [di + 0x4c] -- displacement TPC would shorten, emitted as data }",
+             "      mov ax, word ptr F0050[di - 4]"),
+            ("    db $81, $C7, $E8, $FF { add di, 0xffe8 -- word immediate TPC would shorten, emitted as data }",
+             "    add di, offset F0050 - 104"),
+            ("    db $C4, $BD, $64, $00 { les di, ptr [di + 0x64] -- displacement TPC would shorten, emitted as data }",
+             "    les di, dword ptr G0060[di + 4]"),
+            ("    les di, [60h]", "    les di, dword ptr G0060"),
+        ] {
+            assert_eq!(indexed_operand(line, &cells).as_deref(), Some(expected));
+        }
+        assert!(indexed_operand("    db $8B, $F8 { mov di, ax -- non-canonical direction, emitted as data }", &cells).is_none());
+    }
+
+    #[test]
+    fn declares_constants_only_for_an_operand() {
+        let program = |operand: &str| format!("program P;\nvar\n  F0050: LongInt;\n  B0054: Byte;\nbegin\n  asm\n    {operand}\n  end;\nend.\n");
+        assert_eq!(declare_constants(&program("mov al, byte ptr [3]"), 2, &[9, 8, 7, 6]).unwrap(),
+            "program P;\nconst\n  C0002: array[0..3] of Byte = (9, 8, 7, 6);\nvar\n  B0054: Byte;\nbegin\n  asm\n    mov al, byte ptr C0002 + 1\n  end;\nend.\n");
+        for operand in ["mov al, byte ptr [6]", "mov di, 2", "mov ax, 2"] {
+            assert!(declare_constants(&program(operand), 2, &[9, 8, 7, 6]).is_none());
         }
     }
 

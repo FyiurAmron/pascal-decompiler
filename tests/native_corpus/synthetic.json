@@ -222,6 +222,7 @@
  ],
  "large/7.01r/A5.EXE": [
   "A5.PAS: <head>: declaration P0050: Word -> None",
+  "A5.PAS: <head>: declaration B005B: ShortInt -> Byte",
   "A5.PAS: <head>: lost statement 'if G0056 > 10 then begin'",
   "A5.PAS: <head>: lost statement 'end else'",
   "A5.PAS: <head>: lost statement 'if G0052 <= 0 then begin'",
@@ -628,6 +629,7 @@
  ],
  "large/7.0r/A5.EXE": [
   "A5.PAS: <head>: declaration P0050: Word -> None",
+  "A5.PAS: <head>: declaration B005B: ShortInt -> Byte",
   "A5.PAS: <head>: lost statement 'if G0056 > 10 then begin'",
   "A5.PAS: <head>: lost statement 'end else'",
   "A5.PAS: <head>: lost statement 'if G0052 <= 0 then begin'",
