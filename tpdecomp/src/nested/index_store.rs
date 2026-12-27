@@ -520,6 +520,25 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn constant_word_grid_store_rebases_a_complete_filler_cell() {
+        let mut e = fixture(vec![0x8b, 0x0e, 46, 0], true, false, false);
+        for (start, size) in [(40, 7), (41, 9)] {
+            e.ctx.program_gaps.clear();
+            e.ctx.program_gaps.insert(start, size);
+            assert_eq!(e.unit_array_copy(0), None);
+            assert!(e.ctx.index_views.is_empty() && e.found.array_refs.is_empty());
+        }
+        e.ctx.program_gaps.clear();
+        e.ctx.program_gaps.insert(40, 8);
+        assert_eq!(e.unit_array_copy(0), Some(e.insns.len() as i64));
+        assert!(e.found.flats[&4].1.join(" ").ends_with(":= W002E[0];"));
+        let mut line = format!("W002E: {};", e.ctx.index_views["W002E"]);
+        assert_eq!(line, "W002E: array[-3..0] of Word absolute F0028;");
+        super::super::rebase_lookups(&mut line, 40, 8, 48).unwrap();
+        assert_eq!(line, "W002E: array[-22..0] of Word absolute LinkedDataPrefix;");
+    }
+
+    #[test]
     fn constant_word_read_requires_the_complete_initialized_cell() {
         let mut e = fixture(vec![0x8b, 0x0e, 46, 0], true, false, false);
         e.ctx.program_gaps.insert(82, 790);

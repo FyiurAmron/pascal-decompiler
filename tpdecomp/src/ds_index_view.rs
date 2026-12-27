@@ -388,6 +388,25 @@ impl Engine {
         self.checked_ds_view(anchor, access, name, view)
     }
 
+    // Literal zero must select a complete Word. Before initialized data
+    // is restored, rebase_lookups can move a flat array to DS:2 by
+    // changing its lower bound, preserving every signed subscript.
+    pub(crate) fn prefix_word_view(&self, base: i64) -> Option<(String, String, String)> {
+        if base < 2 || self.ctx.linked_prefix_end.is_some_and(|end| base + 2 > end) {
+            return None;
+        }
+        let view = self.ds_index_view(base, 2, 1, "0", "Word", true)?;
+        if self.ctx.linked_prefix_end.is_none() {
+            let rows = ByteRows::gap(&self.ctx, base, 2)?;
+            if base % 2 != 0 || rows.field != 0 || rows.low < -128
+                || !view.2.ends_with(&format!(" absolute F{:04X}", rows.base))
+            {
+                return None;
+            }
+        }
+        Some(view)
+    }
+
     // A one-based Word array generates a displacement two bytes before
     // its anchor. Keep the lower bound in the declaration to reproduce
     // the G+ Move sequence (tests/native_indexed_buffers.rs).

@@ -164,8 +164,7 @@ impl Engine {
         let count = tail + usize::from(reload) + 4;
         let [seg, off, cs, call] = code.get(count - 4..count)? else { return None };
         let base = i64::from(u16::from_le_bytes([lo, hi]));
-        if base < 2 || self.ctx.linked_prefix_end.is_some_and(|end| base + 2 > end)
-            || !self.has_link()
+        if !self.has_link()
             || cs.raw != [0x0e] || !matches!(call.raw.as_slice(), [0xe8, _, _])
         {
             return None;
@@ -188,19 +187,7 @@ impl Engine {
             return None;
         }
         let stop = self.straight_group(pos, count)?;
-        let (cell, name, decl) = self.ds_index_view(base, 2, 1, "0", "Word", true)?;
-        // Before initialized data is restored, only use a complete Word
-        // in a visible filler. rebase_lookups can move a flat array to
-        // DS:2 by changing its lower bound. This preserves the displacement
-        // for every signed matrix subscript as well as for literal zero.
-        if self.ctx.linked_prefix_end.is_none() {
-            let rows = crate::s1b_matrix::ByteRows::gap(&self.ctx, base, 2)?;
-            if base % 2 != 0 || rows.field != 0 || rows.low < -128
-                || !decl.ends_with(&format!(" absolute F{:04X}", rows.base))
-            {
-                return None;
-            }
-        }
+        let (cell, name, decl) = self.prefix_word_view(base)?;
         let cell = match &matrix {
             Some((index, _)) => format!("{}[ShortInt({index})]", cell.strip_suffix("[0]")?),
             None => cell,

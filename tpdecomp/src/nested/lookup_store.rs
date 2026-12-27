@@ -181,9 +181,8 @@ impl Engine {
         if !self.ctx.g_plus || self.ctx.unit_arrays.is_empty() { return None; }
         if let [0x8b, 0x0e, lo, hi] = *code.first()?.raw.as_slice() {
             let base = i64::from(u16::from_le_bytes([lo, hi]));
-            if base < 2 || base + 2 > self.ctx.linked_prefix_end? { return None; }
             let (stop, target, key) = self.unit_cell_store(pos + 1, 2)?;
-            let (access, name, decl) = self.ds_index_view(base, 2, 1, "0", "Word", true)?;
+            let (access, name, decl) = self.prefix_word_view(base)?;
             self.commit_cell_store(pos, stop, &target, key, &access)?;
             self.ctx.index_views.insert(name, decl);
             return Some(stop);
