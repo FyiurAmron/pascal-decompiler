@@ -239,6 +239,7 @@ impl Engine {
                 .or_else(|| self.last_char_test(pos))
                 .or_else(|| self.captured_limit_test(pos))
                 .or_else(|| self.local_word_exit(pos))
+                .or_else(|| self.signed_byte_limit(pos))
             {
                 return self.commit_while_body(pos, &text, exit, length);
             }
@@ -248,6 +249,19 @@ impl Engine {
         }
         let (text, exit, length) = self.while_test(pos)?;
         self.commit_while_body(pos, &text, exit, length)
+    }
+
+    fn signed_byte_limit(&self, pos: i64) -> Option<Test> {
+        let [load, cmp, skip, ..] = self.insns.get(pos as usize..)? else { return None };
+        let &[0x3a, 6, lo, hi] = cmp.raw.as_slice() else { return None };
+        if load.reloc || cmp.reloc || skip.reloc || !matches!(skip.raw.as_slice(), [0x7f, 1..=127]) {
+            return None;
+        }
+        let depth = self.frame_disp(pos, 0x8a, 0)?;
+        let local = self.scalar_local_text(-depth, &["byte"])?;
+        let address = i64::from(u16::from_le_bytes([lo, hi]));
+        let limit = s1b_help::signed_global_byte(&self.ctx, address)?;
+        Some((format!("ShortInt({local}) <= {limit}"), skip.branch_target?, skip.end() - load.addr))
     }
 
     // A scan between two local Word offsets needs no expression composition.

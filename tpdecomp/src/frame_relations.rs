@@ -1011,7 +1011,7 @@ impl Engine {
 
     // TPC uses a signed byte immediate even with a full BP displacement.
     // In a disjunction the first two branches enter the body directly.
-    pub(super) fn deep_frame_guard(&mut self, pos: i64) -> Option<i64> {
+    pub(crate) fn deep_frame_guard(&mut self, pos: i64) -> Option<i64> {
         let tail = self.insns.get(pos as usize..)?;
         let &[op @ (0x80 | 0x83), 0xbe, lo, hi, imm] = tail.first()?.raw.as_slice()
             else { return None };
@@ -1027,7 +1027,22 @@ impl Engine {
                 return self.frame_byte_selection(pos, pos + 2, &text);
             }
         }
-        let (count, text, past) = if op == 0x80 {
+        let skip = tail.get(1)?;
+        let (count, text, past) = if op == 0x83 && imm < 128
+            && matches!(skip.raw.as_slice(), [0x72 | 0x73 | 0x76 | 0x77, 1..=127])
+        {
+            // An unsigned threshold can guard the last statements of
+            // a counted loop. The skip joins the loop's closing test.
+            let (name, kind) = self.ctx.frame_locals.get(&depth)?;
+            let target = skip.branch_target?;
+            if kind != "word" || !self.found.fors.values().any(|row| {
+                row.0 <= tail[0].addr && row.1 == target
+            }) {
+                return None;
+            }
+            let (rel, _) = crate::s1b_help::jcc_skip(skip.id, &skip.raw)?;
+            (2, format!("{name} {rel} {imm}"), false)
+        } else if op == 0x80 {
             if imm != 0 || !matches!(tail.get(1)?.raw.as_slice(), [0x75, 1..=127]) {
                 return None;
             }

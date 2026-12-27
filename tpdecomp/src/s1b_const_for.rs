@@ -6,23 +6,28 @@ impl Engine {
     // expressions and static links to the ordinary call recognizers.
     pub(super) fn byte_call_for(&mut self, pos: i64) -> Option<i64> {
         let head = pos as usize;
-        let (start, disp, guard) = match self.insns.get(head)?.raw.as_slice() {
-            &[0xc6, 0x46, disp @ 128..=255, _] => (head, disp, None),
+        let (start, depth, guard) = match self.insns.get(head)?.raw.as_slice() {
+            [0xc6, ..] => (head, crate::s1a::frame_byte_const(&self.insns[head])?.0, None),
             _ => {
                 let (start, text, limit, exit) = self.row_length_start(pos)?;
                 let &[0x88, 0x46, disp @ 128..=255] = self.insns.get(start)?.raw.as_slice() else { return None };
                 if self.insns[head + 1..=start].iter().any(|i| self.label_addrs.contains(&i.addr)) {
                     return None;
                 }
-                (start, disp, Some((text, limit, exit)))
+                (start, 256 - i64::from(disp), Some((text, limit, exit)))
             }
         };
         let [init, skip, step] = self.insns.get(start..start + 3)? else { return None };
         let entry = self.insns[head].addr;
-        let depth = 256 - i64::from(disp);
+        let operand = if guard.is_some() {
+            &init.raw[1..]
+        } else {
+            &init.raw[1..init.raw.len() - 1]
+        };
         let (counter, kind) = self.ctx.frame_locals.get(&depth)?;
-        if !self.ctx.g_plus || kind != "byte" || skip.raw != [0xeb, 3]
-            || step.raw != [0xfe, 0x46, disp] || skip.branch_target != Some(step.end())
+        if !self.ctx.g_plus || kind != "byte" || (depth <= 128) != (operand.len() == 2)
+            || skip.raw != [0xeb, step.raw.len() as u8]
+            || step.raw.strip_prefix(&[0xfe])? != operand || skip.branch_target != Some(step.end())
             || self.label_addrs.contains(&skip.addr)
         {
             return None;
@@ -31,13 +36,18 @@ impl Engine {
         let back = *self.by_addr.get(&origin)? as usize;
         if back <= start + 4 { return None }
         let [call, cmp, jump] = self.insns.get(back - 2..=back)? else { return None };
-        let &[0x80, 0x7e, d, limit] = cmp.raw.as_slice() else { return None };
+        let [0x80, mode, rest @ ..] = cmp.raw.as_slice() else { return None };
+        let &[limit] = rest.strip_prefix(&operand[1..])? else { return None };
         let first = match &guard {
             Some((text, expected, exit)) if *expected == limit && *exit == jump.end() => text.clone(),
-            None if init.raw[3] <= limit => init.raw[3].to_string(),
+            None => {
+                let initial = *init.raw.last()?;
+                if initial > limit { return None }
+                initial.to_string()
+            }
             _ => return None,
         };
-        if d != disp
+        if *mode != (operand[0] | 0x38)
             || !matches!(jump.raw.as_slice(), [0x75, _]) || jump.branch_target != Some(step.addr)
             || self.take(pos, jump.end() - entry)? != back as i64 + 1
             || self.insns[head..=back].windows(2).any(|p| p[0].end() != p[1].addr)
@@ -48,6 +58,10 @@ impl Engine {
         }
         let header = format!("  for {counter} := {first} to {limit} do");
         if header.len() > crate::s1b::STATEMENT_CAP { return None }
+        if guard.is_none() && call.raw.first() == Some(&0xe9) {
+            return self.nested_exit_for(pos, back, depth, header);
+        }
+        let &[0x46, disp] = operand else { return None };
         if call.raw.first() == Some(&0x75) && guard.is_none() && init.raw[3] > 0 {
             return self.counted_rows(pos, back, depth, header);
         }
@@ -78,6 +92,37 @@ impl Engine {
         Some(body)
     }
 
+    // The child can read the counter through the static link. TPC emits
+    // JNE over a near Exit, then compares the counter on the success path.
+    fn nested_exit_for(&mut self, pos: i64, back: usize, depth: i64, header: String) -> Option<i64> {
+        let body = pos as usize + 3;
+        let [push, _, test, ok, exit, cmp, jump] = self.insns.get(body..=back)? else { return None };
+        if push.raw != [0x55] || test.raw != [0x08, 0xc0] || ok.raw != [0x75, 3]
+            || ok.branch_target != Some(cmp.addr) || self.jumpers.get(&cmp.addr)?.as_slice() != [ok.addr]
+            || !matches!(exit.raw.as_slice(), [0xe9, _, _]) || crate::s1a::shortenable_jump(exit)
+            || exit.branch_target != Some(self.ctx.body_end) || self.ctx.body_end <= jump.end()
+            || self.insns[body + 1..=back].iter().any(|i| i.addr != cmp.addr && self.label_addrs.contains(&i.addr))
+        {
+            return None;
+        }
+        let (target, _) = self.scalar_link_target(body)?;
+        let [link] = self.ctx.params.get(&target)?.as_slice() else { return None };
+        if !link.is_link || link.offset != 4 || link.size != 2 || link.is_result || link.is_var
+            || self.ctx.results.get(&target)? != "Boolean" || self.ctx.constructors.contains(&target)
+            || self.ctx.declined_calls.contains_key(&target)
+        {
+            return None;
+        }
+        let name = crate::s1b_help::own_name(&self.ctx, target);
+        let line = format!("  if not {name} then Exit;");
+        if line.len() > crate::s1b::STATEMENT_CAP { return None }
+        self.found.flats.insert(push.addr, (cmp.addr, vec![line]));
+        self.found.fors.insert(self.insns[pos as usize].addr, (push.addr, cmp.addr, jump.end(),
+            header, Some(depth), false, None));
+        self.consumed.extend(pos..=back as i64);
+        Some(back as i64 + 1)
+    }
+
     pub(super) fn constant_word_for(&mut self, pos: i64) -> Option<i64> {
         let start = pos as usize;
         let init = self.insns.get(start)?;
@@ -98,24 +143,28 @@ impl Engine {
         };
         let body = start + head;
         let [skip, step] = self.insns.get(body - 2..body)? else { return None };
-        // MOV and INC share the complete ModR/M and displacement. CMP
-        // changes only the opcode extension, from /0 to /7.
+        // MOV, INC/DEC and CMP share the BP displacement. Only their
+        // opcode extensions differ: /0, /0 or /1, and /7 respectively.
         let (counter, kind) = self.ctx.frame_locals.get(&depth)?;
+        let [0xff, mode, disp @ ..] = step.raw.as_slice() else { return None };
+        let down = *mode == operand[0] | 8;
         if depth < 2 || (depth <= 128) != (operand.len() == 2)
             || !(kind == "word" || kind == "integer" && (depth > 128 || self.ctx.g_plus) && first == 1)
-            || step.raw.strip_prefix(&[0xff])? != operand || skip.raw != [0xeb, step.raw.len() as u8]
+            || (!down && *mode != operand[0]) || disp != &operand[1..]
+            || down && (!self.ctx.g_plus || kind != "word" || first == 0)
+            || skip.raw != [0xeb, step.raw.len() as u8]
             || skip.branch_target != Some(step.end()) || self.label_addrs.contains(&skip.addr)
         {
             return None;
         }
-        // Only the near back edge may enter the increment. TPC emits
+        // Only the near back edge may enter the step. TPC emits
         // JE +3 around it, leaving any subsequent transfer independent.
         let &[origin] = self.jumpers.get(&step.addr)?.as_slice() else { return None };
         let back = *self.by_addr.get(&origin)? as usize;
         if back <= body + 2 { return None; }
         let tail = back - 2;
         let [cmp, done, jump] = self.insns.get(tail..=back)? else { return None };
-        if first == 0 && (crate::s1a::shortenable_jump(jump)
+        if (first == 0 || down) && (crate::s1a::shortenable_jump(jump)
             || self.insns[start..=back].windows(2).any(|p| p[0].end() != p[1].addr))
         {
             return None;
@@ -123,6 +172,7 @@ impl Engine {
         let [opcode, mode, rest @ ..] = cmp.raw.as_slice() else { return None };
         if *mode != (operand[0] | 0x38) { return None; }
         let limit = match (*opcode, rest.strip_prefix(&operand[1..])?) {
+            (0x83, &[0]) if down => 0,
             (0x83, &[n @ 1..=127]) => i64::from(n),
             (0x81, &[l, h]) => {
                 let n = i64::from(u16::from_le_bytes([l, h]));
@@ -131,7 +181,8 @@ impl Engine {
             }
             _ => return None,
         };
-        if first > limit || done.raw != [0x74, 3] || done.branch_target != Some(jump.end())
+        if down != (first > limit)
+            || done.raw != [0x74, 3] || done.branch_target != Some(jump.end())
             || !matches!(jump.raw.as_slice(), [0xe9, _, _])
             || done.end() - step.addr <= 128
             || self.label_addrs.contains(&done.addr) || self.label_addrs.contains(&jump.addr)
@@ -146,10 +197,15 @@ impl Engine {
         // Allow internal continues to the comparison. Reject external
         // entries, direct counter stores and extra increments/decrements.
         for i in &self.insns[body..=tail] {
-            if first == 0 {
+            if first == 0 || down {
                 let reads = matches!(i.raw.first(), Some(0x8b | 0x03 | 0x69 | 0x6b))
                     || matches!(i.raw.as_slice(), [0x81 | 0x83, mode, ..] if mode & 0x38 == 0x38);
-                if i.branch_target.is_some_and(|target| !(step.end()..=cmp.addr).contains(&target))
+                let escape = i.branch_target.is_some_and(|target| {
+                    !(step.end()..=cmp.addr).contains(&target)
+                        && !(down && (matches!(i.raw.first(), Some(0xe8 | 0x9a))
+                            || target == self.ctx.body_end))
+                });
+                if escape
                     || !reads && crate::s1a::bp_operands(i.id, &i.op_str).iter().any(|&(off, width)| {
                         off < 2 - depth && off + width.max(1) > -depth
                     })
@@ -167,7 +223,8 @@ impl Engine {
                 return None;
             }
         }
-        let header = format!("  for {counter} := {first} to {limit} do");
+        let direction = if down { "downto" } else { "to" };
+        let header = format!("  for {counter} := {first} {direction} {limit} do");
         if header.len() > crate::s1b::STATEMENT_CAP { return None; }
         self.found.fors.insert(init.addr, (step.end(), cmp.addr, jump.end(), header,
             Some(depth), kind == "integer", None));
@@ -229,6 +286,44 @@ mod tests {
     }
 
     #[test]
+    fn deep_counter_exit_requires_boolean_child_and_private_latch() {
+        let code = [
+            0xc6, 0x86, 0xff, 0xfe, 2, 0xeb, 4, 0xfe, 0x86, 0xff, 0xfe,
+            0x55, 0xe8, 0xb1, 0xff, 0x08, 0xc0, 0x75, 3, 0xe9, 160, 0,
+            0x80, 0xbe, 0xff, 0xfe, 100, 0x75, 0xea,
+        ];
+        let mut ctx = SpanCtx {
+            body_start: 64, body_end: 246, spans: vec![0, 64], sub_sp: 257,
+            allow_for: true, g_plus: true, ..Default::default()
+        };
+        ctx.frame_locals.insert(257, ("I".into(), "byte".into()));
+        ctx.nested_owners.insert(0, 64);
+        ctx.results.insert(0, "Boolean".into());
+        ctx.params.insert(0, vec![crate::model::ParamSlotMirror {
+            offset: 4, size: 2, typename: "Word".into(), is_link: true,
+            is_var: false, is_result: false, capacity: None,
+        }]);
+        let example = || Engine::new(disassemble_rs(&code, 64, &Default::default()), ctx.clone(), false);
+        let mut e = example();
+        assert_eq!(e.byte_call_for(0), Some(10));
+        assert_eq!(e.found.fors[&64].3, "  for I := 2 to 100 do");
+        assert_eq!(e.found.flats[&75].1, ["  if not P0000 then Exit;"]);
+        for change in 0..6 {
+            let mut bad = example();
+            match change {
+                0 => { bad.ctx.results.insert(0, "Byte".into()); }
+                1 => bad.ctx.nested_owners.clear(),
+                2 => bad.ctx.body_end += 1,
+                3 => bad.jumpers.get_mut(&86).unwrap().push(120),
+                4 => bad.insns[8].raw[2] ^= 1,
+                _ => bad.insns[6].raw[0] = 0x74,
+            }
+            assert_eq!(bad.byte_call_for(0), None);
+            assert!(bad.consumed.is_empty());
+        }
+    }
+
+    #[test]
     fn byte_call_loop_keeps_arguments_for_the_body_scan() {
         let example = |op, latch| {
             let code = [0xc6, 0x46, 0xff, 1, 0xeb, 3, 0xfe, 0x46, 0xff,
@@ -262,6 +357,34 @@ mod tests {
         ctx.body_end = code.len() as i64;
         ctx.frame_locals.insert(258, ("I".into(), "word".into()));
         Engine::new(disassemble_rs(&code, 0, &Default::default()), ctx, false)
+    }
+
+    #[test]
+    fn descending_word_loop_shares_its_test_with_a_guard() {
+        let scan = |step, limit, write| {
+            let mut code = vec![0xc7, 0x86, 0xfe, 0xfe, 9, 0, 0xeb, 4, 0xff, step, 0xfe, 0xfe];
+            code.extend([0xfe, 0x86, 0xfd, 0xfe].repeat(36));
+            code.extend([0x83, 0xbe, 0xfa, 0xfe, 3, 0x76, 4, write, 0x86, 0xfe, 0xfe]);
+            code.extend([0x83, 0xbe, 0xfe, 0xfe, limit, 0x74, 3, 0xe9]);
+            code.extend((8 - (code.len() as i16 + 2)).to_le_bytes());
+            let mut ctx = SpanCtx::default();
+            ctx.g_plus = true;
+            ctx.allow_for = true;
+            ctx.body_end = code.len() as i64;
+            ctx.frame_locals.insert(258, ("I".into(), "word".into()));
+            ctx.frame_locals.insert(262, ("J".into(), "word".into()));
+            Engine::new(disassemble_rs(&code, 0, &Default::default()), ctx, false)
+        };
+        let mut e = scan(0x8e, 0, 0x8b);
+        assert_eq!(e.deep_frame_guard(39), None);
+        assert_eq!(e.constant_word_for(0), Some(3));
+        assert_eq!(e.found.fors[&0].3, "  for I := 9 downto 0 do");
+        assert_eq!(e.deep_frame_guard(39), Some(41));
+        assert_eq!(e.found.conds[&156].1, "  if J > 3 then");
+        assert_eq!(e.found.conds[&156].0, e.found.fors[&0].1);
+        assert_eq!(scan(0x86, 0, 0x8b).constant_word_for(0), None);
+        assert_eq!(scan(0x8e, 10, 0x8b).constant_word_for(0), None);
+        assert_eq!(scan(0x8e, 0, 0x89).constant_word_for(0), None);
     }
 
     #[test]

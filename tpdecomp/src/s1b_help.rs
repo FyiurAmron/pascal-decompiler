@@ -1678,6 +1678,15 @@ pub fn word_ref_entry(
     Some((name, kind.to_string()))
 }
 
+pub(crate) fn signed_global_byte(ctx: &SpanCtx, addr: i64) -> Option<String> {
+    let (name, kind) = word_ref_entry(ctx, "mem", addr)?;
+    match kind.as_str() {
+        "shortint" => Some(name),
+        "byte" => Some(format!("ShortInt({name})")),
+        _ => None,
+    }
+}
+
 /// Resolve a word reference whose tag has not yet been validated.
 #[cfg(any(test, feature = "python"))]
 pub fn word_ref_entry_with_tag(

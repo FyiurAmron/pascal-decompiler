@@ -486,6 +486,31 @@ mod signed_frame_guards {
     }
 
     #[test]
+    fn signed_global_bytes_keep_the_compare_in_al() {
+        let sample = |branch, kind: &str| {
+            let code = [0xa0, 0, 1, 0x3a, 6, 1, 1, branch, 1, 0x90];
+            let mut ctx = SpanCtx::default();
+            ctx.g_plus = true;
+            ctx.body_end = code.len() as i64;
+            ctx.variables.insert(256, ("Count".into(), "byte".into()));
+            ctx.variables.insert(257, ("Limit".into(), kind.into()));
+            Engine::new(crate::s6::disassemble_rs(&code, 0, &Default::default()), ctx, false)
+        };
+        let mut e = sample(0x7e, "shortint");
+        assert!(matches!(e.attempt_num_if(0), RowVerdict::Commit(3)));
+        assert_eq!(e.found.conds[&0].1, "  if ShortInt(Count) > Limit then");
+        let mut e = sample(0x7d, "byte");
+        assert_eq!(e.signed_global_byte_guard(0), Some(3));
+        assert_eq!(e.found.conds[&0].1, "  if ShortInt(Count) < ShortInt(Limit) then");
+        assert_eq!(sample(0x76, "byte").signed_global_byte_guard(0), None);
+        assert_eq!(sample(0x7e, "word").signed_global_byte_guard(0), None);
+        let mut e = sample(0x7e, "shortint");
+        e.jumpers.insert(3, vec![9]);
+        assert_eq!(e.signed_global_byte_guard(0), None);
+        assert!(e.consumed.is_empty());
+    }
+
+    #[test]
     fn signed_local_against_global() {
         let mut ctx = SpanCtx::default();
         ctx.frame_locals.insert(2, ("Count".into(), "word".into()));
@@ -1387,6 +1412,27 @@ impl Engine {
         Some(stop)
     }
 
+    // TPC compares two ShortInts directly in AL. A Byte operand needs
+    // a cast to avoid widening the comparison to word width.
+    fn signed_global_byte_guard(&mut self, pos: i64) -> Option<i64> {
+        let [load, cmp, skip, ..] = self.insns.get(pos as usize..)? else { return None };
+        let &[0xa0, a, b] = load.raw.as_slice() else { return None };
+        let &[0x3a, 6, c, d] = cmp.raw.as_slice() else { return None };
+        if !self.ctx.g_plus || !matches!(skip.raw.as_slice(), [0x7c..=0x7f, 1..=127])
+            || self.straight_group(pos, 3)? != pos + 3
+        {
+            return None;
+        }
+        let (op, Some("s")) = s1b_help::jcc_skip(skip.id, &skip.raw)? else { return None };
+        let left = i64::from(u16::from_le_bytes([a, b]));
+        let right = i64::from(u16::from_le_bytes([c, d]));
+        let lhs = s1b_help::signed_global_byte(&self.ctx, left)?;
+        let rhs = s1b_help::signed_global_byte(&self.ctx, right)?;
+        let head = ("reg".into(), left, right, false, 0, skip.mnemonic.clone(),
+            skip.branch_target?, skip.end() - load.addr);
+        self.commit_cond(Some(head), pos, Some(&format!("{lhs} {op} {rhs}")))
+    }
+
     /// Twin of `attempt_num_if`: weak numeric if header.
     pub fn attempt_num_if(&mut self, pos: i64) -> RowVerdict {
         if let Some(stop) = self.bounded_boolean_result(pos) {
@@ -1395,7 +1441,7 @@ impl Engine {
         if let Some(stop) = self.captured_counter_tail(pos) {
             return RowVerdict::Commit(stop);
         }
-        if let Some(stop) = self.signed_global_flag_guard(pos) {
+        if let Some(stop) = self.signed_global_flag_guard(pos).or_else(|| self.signed_global_byte_guard(pos)) {
             return RowVerdict::Commit(stop);
         }
         if let Some(stop) = self.guarded_word_add(pos) {
