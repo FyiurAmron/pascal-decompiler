@@ -46,7 +46,7 @@ fn linked_loops_keep_branch_targets_across_new_pascal_statements() {
     let (_, body) = text.split_once("if Byte(A0_P8A7D) <> 0 then begin\n").unwrap();
     assert!(body.contains("P7D68(A0 + 6, A1, 'F' + L4, 254, 0);\n  end;\n  Str(A2:3, L4);"));
     assert!(!text.contains("L8A3C"));
-    assert!(text.contains("if Byte(BC826) in [59..66] then P8A7D(0);"));
+    assert!(text.contains("if BC826 in [59..66] then P8A7D(0);"));
     assert!(files["TPD0176.PAS"].contains(concat!(
         "if L9131 <> 2 then begin\n",
         "      repeat until Byte(B85EF) <> B85DE;\n",

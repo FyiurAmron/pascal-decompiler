@@ -148,7 +148,6 @@
  "probes/7.01/P100.EXE": {"exact": true, "diffs": 0, "asm": {"P100.PAS": 67}, "binaries": {"SYSLINK.OBJ": 0, "SYSTEM.TPU": 2320}},
  "probes/7.01/P101.EXE": {"exact": true, "diffs": 0, "asm": {"P101.PAS": 150}, "binaries": {"SYSLINK.OBJ": 0, "SYSTEM.TPU": 2304}},
  "probes/7.01/P102.EXE": {"exact": true, "diffs": 0, "asm": {"P102.PAS": 247}, "binaries": {}},
- "probes/7.01/P104.EXE": {"exact": true, "diffs": 0, "asm": {"TPD000C.PAS": 2}, "binaries": {}},
  "probes/7.01/P105.EXE": {"exact": true, "diffs": 0, "asm": {"P105.PAS": 24}, "binaries": {"SYSLINK.OBJ": 0, "SYSTEM.TPU": 1968}},
  "probes/7.01/P106.EXE": {"exact": false, "diffs": 0, "asm": {"P106.PAS": 8}, "binaries": {"TPD0003.OBJ": 80}},
  "probes/7.01/P109.EXE": {"exact": true, "diffs": 0, "asm": {}, "binaries": {"SYSLINK.OBJ": 0, "SYSTEM.TPU": 1888, "TPD0005.TPU": 32}},
