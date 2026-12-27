@@ -252,6 +252,8 @@ impl Engine {
 
     pub(super) fn outer_string_assignment(&mut self, pos: i64) -> Option<i64> {
         if !self.ctx.g_plus { return None; }
+        if let Some(stop) = self.local_string_result(pos) { return Some(stop); }
+        if let Some(stop) = self.row_string_result(pos) { return Some(stop); }
         if matches!(self.insns.get(pos as usize)?.raw.first(), Some(0x8d | 0xbf)) {
             if let Some(stop) = self.local_global_string(pos) { return Some(stop); }
         }

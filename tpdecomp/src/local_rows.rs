@@ -2,7 +2,7 @@
 //! displacement selects the length byte, character base and var argument.
 
 use super::{Engine, MInsn, SpanCtx, STATEMENT_CAP};
-use crate::frame_layout::{outer_strings::Evidence, LocalDeclarations, LocalNames};
+use crate::frame_layout::{LocalDeclarations, LocalNames};
 use crate::s1b_help::{frame_array_element, imul_immediate, push_immediate, ImulSource};
 
 pub(super) struct Row {
@@ -50,8 +50,12 @@ pub(super) fn io(code: &[MInsn], ctx: &SpanCtx) -> Option<(i64, Row, bool)> {
 pub(crate) fn declare_rows(code: &[MInsn], ctx: &SpanCtx, decls: &mut LocalDeclarations, locals: &mut LocalNames) {
     // Reapply this on repartition: a filename workspace can disappear
     // after the first pass, leaving the same row storage above it.
-    if !ctx.g_plus || !locals.values().any(|entry| entry.1 == "text") { return }
-    let mut evidence = Evidence::default();
+    if !ctx.g_plus { return }
+    let captured = if ctx.result_rows.is_empty() { None } else {
+        ctx.spans.iter().filter(|&&s| s <= ctx.body_start).max().and_then(|s| ctx.result_rows.get(s))
+    };
+    if captured.is_none() && !locals.values().any(|entry| entry.1 == "text") { return }
+    let mut evidence = captured.cloned().unwrap_or_default();
     for window in code.windows(11) {
         let Some((file, row, read)) = io(window, ctx) else { continue };
         if locals.get(&file).is_some_and(|v| v.1 == "text")

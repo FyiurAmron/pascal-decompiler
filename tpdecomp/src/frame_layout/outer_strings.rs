@@ -7,15 +7,15 @@ use crate::s1b_help::{imul_immediate, push_immediate, ImulSource};
 use crate::s6::MInsn;
 use std::collections::{BTreeMap, HashSet};
 
-#[derive(Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Uses {
     count: usize,
     assigned: bool,
     conflict: bool,
 }
 
-#[derive(Default)]
-pub(crate) struct Evidence(BTreeMap<(i64, i64), Uses>);
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Evidence(BTreeMap<(i64, i64), Uses>);
 
 const LINK: [u8; 3] = [0x8b, 0x7e, 4];
 
@@ -67,6 +67,10 @@ fn address(code: &[MInsn], at: usize, hops: usize) -> Option<(usize, usize, i64,
 }
 
 impl Evidence {
+    pub(crate) fn confirms(&self, folded: i64, stride: i64) -> bool {
+        self.0.get(&(folded, stride)).is_some_and(|u| u.count >= 2 && u.assigned && !u.conflict)
+    }
+
     // A Text read supplies the capacity, and an independent output or
     // second read confirms the row pitch. Use the same complete-pad
     // checks as for strings referenced by a nested procedure.
@@ -144,21 +148,21 @@ impl Evidence {
             }
             // Only a complete pad, possibly with one alignment byte,
             // establishes an extent without a separate loop bound.
-            let mut candidates = self.0.iter().filter_map(|(&(folded, stride), uses)| {
+            let mut candidates = self.0.keys().filter_map(|&(folded, stride)| {
                 let delta = folded - end;
                 if delta != 0 && delta != stride || size % stride > 1 || size / stride < 2 {
                     return None;
                 }
-                Some((delta / stride, stride, uses))
+                Some((delta / stride, stride))
             });
-            let Some((lo, stride, uses)) = candidates.next() else { continue };
+            let Some((lo, stride)) = candidates.next() else { continue };
             // A second plausible row base inside the pad could split it
             // into distinct arrays even if only one reaches its end.
             let competing = self.0.keys().any(|&(d, pitch)| {
                 (d, pitch) != (end + lo * stride, stride)
                     && [d, d - pitch].iter().any(|&depth| end - size < depth && depth <= end)
             });
-            if candidates.next().is_none() && uses.count >= 2 && uses.assigned && !uses.conflict && !competing {
+            if candidates.next().is_none() && self.confirms(end + lo * stride, stride) && !competing {
                 cuts.push((index, end, lo, lo + size / stride, stride));
             }
         }

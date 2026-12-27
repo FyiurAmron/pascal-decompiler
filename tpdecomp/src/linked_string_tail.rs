@@ -332,8 +332,8 @@ impl Engine {
             }
             args.push(match actual {
                 Actual::StringRef(name, cap) if slot.size == 4 && slot.typename == "string"
-                    && slot.capacity.unwrap_or(255) == 255 => {
-                    relax = cap != 255;
+                    && (slot.capacity.unwrap_or(255) == 255 || slot.capacity == Some(cap)) => {
+                    relax |= cap != slot.capacity.unwrap_or(255);
                     name
                 }
                 Actual::ByteRef(name) if slot.size == 4 && slot.typename == "Byte" => format!("Byte({name}^)"),
@@ -515,6 +515,12 @@ mod tests {
         assert_eq!(e.linked_string_tail(0), None);
         assert!(e.ctx.vrelax.is_empty() && e.found.order.is_empty() && e.consumed.is_empty());
         e.ctx.params[&0][0].capacity = None;
+        let mut bounded = Engine::new(e.insns.clone(), e.ctx.clone(), false);
+        bounded.ctx.params[&0][1].capacity = Some(7);
+        assert_eq!(bounded.linked_string_tail(0), None);
+        bounded.ctx.params[&0][1].capacity = Some(8);
+        assert_eq!(bounded.linked_string_tail(0), Some(8));
+        assert!(bounded.ctx.vrelax.is_empty());
         assert_eq!(e.linked_string_tail(0), Some(8));
         assert_eq!(e.found.flats[&32].1, ["  P0000('Test', Dest);"]);
         assert_eq!(e.found.order, [16]);

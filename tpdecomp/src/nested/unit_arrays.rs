@@ -24,6 +24,7 @@ pub(crate) mod triple_store;
 pub(crate) mod fixed_strings;
 #[path = "string_rows.rs"]
 mod string_rows;
+mod string_result;
 #[path = "record_append.rs"]
 mod record_append;
 #[path = "record_string.rs"]

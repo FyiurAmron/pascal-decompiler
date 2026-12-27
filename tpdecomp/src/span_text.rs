@@ -378,7 +378,7 @@ pub(crate) fn convert_span(
     crate::nested::string_output::recover(
         &insns, &context, frame.start, &mut declarations, &mut locals, &mut evidence,
     );
-    if partitioned && context.g_plus && !evidence.files.is_empty() {
+    if partitioned && context.g_plus && (!evidence.files.is_empty() || !context.result_rows.is_empty()) {
         crate::s1b_rows::frame_readln::declare_rows(&insns, &context, &mut declarations, &mut locals);
     }
     for (depth, kind, size) in &records {

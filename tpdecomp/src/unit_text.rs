@@ -244,6 +244,8 @@ pub(crate) fn render_linked_procedures_with_relay(
         }
         (!body.needs_recovery).then_some((body.start, 0))
     }).collect();
+    let mut arrays = crate::nested::unit_arrays::Layout::observe(&bodies.procedures, &context);
+    arrays.result_capacities(&bodies.procedures, &mut context, options.string_aliases);
     if let Some(cache) = cache.as_deref_mut() {
         cache.begin(&context, &returns);
     }
@@ -280,7 +282,6 @@ pub(crate) fn render_linked_procedures_with_relay(
     } else {
         Default::default()
     };
-    let mut arrays = crate::nested::unit_arrays::Layout::observe(&bodies.procedures, &context);
     let mut ordered = bodies.procedures;
     if owners_first {
         ordered.reverse();
@@ -534,7 +535,10 @@ fn procedure_text(
     ProcedureText {
         start, name, stack_check, recorded_line,
         header: parameter_declarations(&span.slots, false, aliases),
-        result: span.function_type.map(str::to_owned),
+        result: span.function_type.map(|kind| {
+            span.slots.iter().find(|s| s.is_result && kind == "string")
+                .and_then(|s| aliases.get(&s.capacity?)).cloned().unwrap_or_else(|| kind.to_owned())
+        }),
         locals: span.declarations,
         statements,
         labels: span.labels.into_iter().collect(),
