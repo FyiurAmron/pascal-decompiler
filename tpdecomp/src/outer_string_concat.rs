@@ -41,8 +41,40 @@ impl Engine {
         }
         let index = self.scalar_local_text(crate::frame_layout::displacement(disp)?, &["byte"])?;
         let stride = super::outer_string::row_stride(mul)?;
-        let name = self.outer_string_array(1 + links.len(), folded, stride)?;
+        let hops = 1 + links.len();
+        let name = self.outer_string_array(hops, folded, stride).or_else(|| {
+            // ReadLn can already have committed a one-based view over
+            // a byte buffer. Only reuse a declaration retained by that lift.
+            let key = self.unit_string_row_key(hops, (folded - stride, stride))?;
+            self.found.array_refs.contains(&key).then_some(key.1)
+        })?;
         Some((format!("{name}[{index}]"), stride))
+    }
+
+    // A later copy from a captured row overwrites the same temporary
+    // used for a filename. Check the write independently of whether
+    // ReadLn has already committed the row declaration.
+    pub(super) fn row_copy_redefines(&self, pos: i64, depth: i64) -> Option<()> {
+        let all = self.insns.get(pos as usize..)?;
+        if !self.ctx.g_plus || !self.has_link() || crate::m1::lea_str_arm(all, 0)?.0 != depth {
+            return None;
+        }
+        let code = &all[3..];
+        let hops = crate::nested::row::links(code.get(3..)?)?;
+        let [add, base, ss, di, copy, ..] = code.get(3 + hops..)? else { return None };
+        let &[0x81, 0xc7, lo, hi] = base.raw.as_slice() else { return None };
+        let stride = super::outer_string::row_stride(&code[2])?;
+        let folded = -i64::from(i16::from_le_bytes([lo, hi]));
+        if !matches!(crate::s1a::index_counter_load(&code[0]), Some(("local", _, 1)))
+            || code[1].raw != [0x30, 0xe4] || add.raw != [3, 0xf8]
+            || ss.raw != [0x16] || di.raw != [0x57] || !self.ctx.system_call(copy, "str_copy")
+            || all[..11 + hops].windows(2).any(|p| p[0].reloc || p[0].end() != p[1].addr
+                || self.label_addrs.contains(&p[1].addr) || self.jumpers.contains_key(&p[1].addr))
+        {
+            return None;
+        }
+        self.unit_string_row_key(hops, (folded - stride, stride))?;
+        Some(())
     }
 
     // Delete(Rows[I], J - 1, count). The row lives two links up;
@@ -322,6 +354,15 @@ mod tests {
         assert_eq!(e.found.conds[&0].1, "  while Length(L200[I]) < 28 do");
         assert!(e.outer_string_concat(8).is_some());
         assert_eq!(e.found.flats[&(body as i64)].1, ["  L200[I] := L200[I] + 'ab';"]);
+        let mut e = make();
+        e.ctx.outer_frames.get_mut(&1).unwrap().shift_remove(&512);
+        e.ctx.unit_arrays.entry(2).or_default().3.insert((512, 29), "Rows".into());
+        assert_eq!(e.outer_string_concat(8), None);
+        e.found.array_refs.insert((2, "Rows".into()));
+        assert_eq!(e.attempt_while(0), RowVerdict::Commit(8));
+        assert_eq!(e.found.conds[&0].1, "  while Length(Rows[I]) < 28 do");
+        assert!(e.outer_string_concat(8).is_some());
+        assert_eq!(e.found.flats[&(body as i64)].1, ["  Rows[I] := Rows[I] + 'ab';"]);
         let mut e = make();
         e.insns[6].raw[3] ^= 1;
         assert!(matches!(e.attempt_while(0), RowVerdict::Next));

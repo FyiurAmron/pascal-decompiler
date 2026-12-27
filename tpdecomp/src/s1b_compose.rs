@@ -304,15 +304,15 @@ fn compose_product(m: &mut Machine, factor: Scalar) -> Option<()> {
 impl Engine {
     /// Commit one statement that has an evaluated string operand.
     pub fn attempt_compose(&mut self, pos: i64) -> RowVerdict {
-        self.compose_statement(pos, false)
+        self.compose_statement(pos, false, None)
     }
 
     /// Commit one statement at a position where no row matched.
     pub fn attempt_compose_after_rows(&mut self, pos: i64) -> RowVerdict {
-        self.compose_statement(pos, true)
+        self.compose_statement(pos, true, None)
     }
 
-    fn compose_statement(&mut self, pos: i64, after_rows: bool) -> RowVerdict {
+    pub(super) fn compose_statement(&mut self, pos: i64, after_rows: bool, mut outer_path: Option<String>) -> RowVerdict {
         if !self.ctx.allow_temps {
             return RowVerdict::Next;
         }
@@ -329,6 +329,16 @@ impl Engine {
                 return RowVerdict::Next;
             }
             if at < machine.skip { continue; }
+            // assign_concat checked the four-instruction static-link arm.
+            // Visit each skipped instruction for labels and prior claims.
+            if at == pos + 6 {
+                if let Some(name) = outer_path.take() {
+                    machine.stack.push(Slot::Address(Address::Text(name)));
+                    machine.di = None;
+                    machine.skip = at + 4;
+                    continue;
+                }
+            }
             if self.ctx.main_body && ins.raw.first() == Some(&0xb8) && !self.ctx.table_layouts.is_empty()
                 && crate::config::active().layout_flags().runtime_evidence
             {
@@ -1796,7 +1806,7 @@ mod copied_string_tests {
         e.ctx.slots[0].is_var = true;
         assert_eq!(e.compose_target(&Address::Frame(10), 8), None);
         e.ctx.slots[0].is_var = false;
-        assert!(matches!(e.compose_statement(0, false), RowVerdict::Commit(16)));
+        assert!(matches!(e.compose_statement(0, false, None), RowVerdict::Commit(16)));
         assert_eq!(e.found.flats[&0].1, ["  A0 := A0 + ':';"]);
         assert_eq!(e.ctx.chain_temps, [(266, 1)]);
     }

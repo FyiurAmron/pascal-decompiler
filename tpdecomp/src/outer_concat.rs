@@ -56,6 +56,7 @@ impl Engine {
     // shape independently of ownership when proving workspace reuse.
     pub(crate) fn outer_concat_redefines(&self, pos: i64, depth: i64) -> bool {
         self.outer_concat_shape(pos).is_some_and(|chain| chain.0 == depth)
+            || self.row_copy_redefines(pos, depth).is_some()
     }
 
     fn outer_concat_shape(&self, pos: i64) -> Option<(i64, Vec<ChainPart>, TailDst, i64, i64)> {

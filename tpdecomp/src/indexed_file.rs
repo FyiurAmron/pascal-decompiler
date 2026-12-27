@@ -1,4 +1,4 @@
-//! G+ file arguments selected from a record array by a Byte counter.
+//! G+ file arguments selected from indexed buffers.
 use super::{Engine, RowVerdict, s1a, s1b_help};
 
 impl Engine {
@@ -9,25 +9,78 @@ impl Engine {
         if !self.ctx.g_plus || !self.ctx.allow_temps {
             return None;
         }
-        let v = self.insns.get(pos as usize..pos as usize + 15)?;
+        let v = self.insns.get(pos as usize..)?;
         let (file, _) = crate::m1::text_file_arm(v, 0)?;
+        if v.get(6)?.raw == [0x8b, 0x7e, 4] {
+            if let Some(hit) = self.captured_filename(pos, file) {
+                return Some(hit);
+            }
+        }
+        let v = &self.insns[pos as usize..];
         let assign = if s1b_help::text_file_name(&self.ctx, file).is_some() {
             "file_assign"
         } else {
             s1b_help::untyped_file_name(&self.ctx, file)?;
             "file_assign_untyped"
         };
+        let outer = if self.has_link() && self.outer_address_disp(pos + 6).is_some() {
+            Some(self.outer_string_arm(pos + 6)?.1)
+        } else {
+            None
+        };
+        let copy = 9 + usize::from(outer.is_some());
+        let last = v.get(copy + 5)?;
         if s1a::string_ptr_arm(v, 3)?.0 != "ss"
-            || !matches!(s1a::string_ptr_arm(v, 6)?.0, "ds" | "ss")
-            || !self.is_helper(&v[9], "str_copy")
-            || s1a::string_ptr_arm(v, 10)?.0 != "cs"
-            || !self.is_helper(&v[13], "str_append")
-            || !self.is_helper(&v[14], assign)
-            || self.take_rtl(pos, v[14].end() - v[0].addr)? != pos + 15
+            || (outer.is_none() && !matches!(s1a::string_ptr_arm(v, 6)?.0, "ds" | "ss"))
+            || !self.is_helper(&v[copy], "str_copy")
+            || s1a::string_ptr_arm(v, (copy + 1) as i64)?.0 != "cs"
+            || !self.is_helper(&v[copy + 4], "str_append")
+            || !self.is_helper(last, assign)
+            || self.take_rtl(pos, last.end() - v[0].addr)? != pos + copy as i64 + 6
         {
             return None;
         }
-        Some(self.attempt_compose(pos))
+        Some(self.compose_statement(pos, false, outer))
+    }
+
+    // Assign(F, Stem + literal + Extension). TPC walks the static links
+    // for Stem, then reloads the parent for a copied value parameter.
+    fn captured_filename(&mut self, pos: i64, file: i64) -> Option<RowVerdict> {
+        let file = s1b_help::text_file_name(&self.ctx, file)?;
+        let code = self.insns.get(pos as usize..)?;
+        let (temp, _) = crate::m1::lea_str_arm(code, 3)?;
+        let hops = crate::nested::row::links(&code[6..])?;
+        let at = 6 + hops;
+        let [base, ss, di, copy, _, _, _, append, _, _, _, _, suffix, assign] = code.get(at..at + 14)?
+            else { return None };
+        let &[0x81, 0xc7, lo, hi] = base.raw.as_slice() else { return None };
+        if !self.has_link() || temp < 256 || temp != self.ctx.sub_sp
+            || self.ctx.frame_locals.keys().chain(self.ctx.param_temps.keys()).any(|&d| d > temp - 256)
+            || ss.raw != [0x16] || di.raw != [0x57]
+            || !self.ctx.system_call(copy, "str_copy") || !self.ctx.system_call(append, "str_append")
+            || !self.ctx.system_call(suffix, "str_append") || !self.ctx.system_call(assign, "file_assign")
+        {
+            return None;
+        }
+        let (stem, _) = self.ancestor_string_slot(hops, i64::from(i16::from_le_bytes([lo, hi])))?;
+        let ("lit", literal, _) = crate::m1::str_chain_arm(code, at as i64 + 4)? else { return None };
+        let text = s1b_help::pas_string_literal(self.ctx.record_text.get(&literal)?);
+        let disp = self.outer_address_disp(pos + at as i64 + 8)?;
+        let (extension, kind) = self.outer_storage(disp)?;
+        let line = format!("  Assign({file}, {stem} + {text} + {extension});");
+        let stop = self.take_rtl(pos, assign.end() - code[0].addr)?;
+        if kind != "string_copy" || self.ctx.slots.iter().enumerate().any(|(i, slot)| {
+            !slot.is_link && !slot.is_result && s1b_help::param_slot_name(i as i64) == extension
+        }) || line.len() > crate::s1b::STATEMENT_CAP || self.straight_group(pos, at + 14)? != stop
+            || code[..at + 14].windows(2).any(|p| p[0].end() != p[1].addr || self.label_addrs.contains(&p[1].addr))
+            || !self.temp_dead_slot(temp, pos, stop) || !self.note_literal(literal)
+        {
+            return None;
+        }
+        self.ctx.frame_ws[0] = self.ctx.frame_ws[0].max(1);
+        self.ctx.chain_temps.push((temp, 1));
+        self.commit_flat(pos, stop, line);
+        Some(RowVerdict::Commit(stop))
     }
 
     pub(super) fn indexed_file(&mut self, pos: i64, seek: bool) -> Option<RowVerdict> {
@@ -52,6 +105,9 @@ impl Engine {
             self.check_indexed_file(pos, stop, &line)?;
             self.found.array_refs.insert(field.key);
             return Some(self.commit_file_io(pos, stop, line));
+        }
+        if !seek && matches!(v.first()?.raw.first(), Some(0x6b | 0x69)) {
+            return self.gap_block_read(pos, at, &file);
         }
         let (index, stride) = self.buffer_index(v)?;
         let (line, stop, view) = if seek {
@@ -105,6 +161,33 @@ impl Engine {
         if let Some((name, decl)) = view {
             self.ctx.index_views.insert(name, decl);
         }
+        Some(self.commit_file_io(pos, stop, line))
+    }
+
+    // TPC multiplies a memory Word into AX before taking the address
+    // of a byte element in DI. The counter follows the complete rows.
+    fn gap_block_read(&mut self, pos: i64, at: usize, file: &str) -> Option<RowVerdict> {
+        let v = self.insns.get(at..at + 6)?;
+        let (0, s1b_help::ImulSource::Global(counter), stride @ 5..=32767) =
+            s1b_help::imul_immediate(&v[0])? else { return None };
+        let &[0x81, 0xc7, lo, hi] = v[2].raw.as_slice() else { return None };
+        let base = i64::from(u16::from_le_bytes([lo, hi]));
+        let size = *self.ctx.program_gaps.get(&base)?;
+        let count = s1b_help::push_immediate(&v[5])?;
+        if self.ctx.main_body || (stride as u64).is_power_of_two()
+            || i8::try_from(base as i16).is_ok() || !(1..=stride).contains(&count)
+            || counter < base + stride || (counter - base) % stride != 0
+            || counter + 2 > base + size || v[1].raw != [0x8b, 0xf8]
+            || v[3].raw != [0x1e] || v[4].raw != [0x57]
+        {
+            return None;
+        }
+        let index = self.move_gap_byte(counter, 2)?;
+        let buffer = format!("F{base:04X}[Word((@{index})^) * {stride}]");
+        let (false, kind, result, stop) =
+            s1a::block_result_call(&self.insns, at as i64 + 6, &self.helper_names)? else { return None };
+        let line = self.block_statement("BlockRead", file, &buffer, &count.to_string(), kind, result)?;
+        self.check_indexed_file(pos, stop, &line)?;
         Some(self.commit_file_io(pos, stop, line))
     }
 
@@ -189,6 +272,21 @@ mod tests {
     }
 
     #[test]
+    fn read_rows_requires_a_complete_counter_in_the_same_gap() {
+        let mut e = scan(&[&[0x6b, 6, 60, 3, 15, 0x8b, 0xf8, 0x81, 0xc7, 0, 3,
+            0x1e, 0x57, 0x6a, 10, 0x31, 0xc0, 0x50, 0x50, 0x9a, 2, 0, 1, 0]]);
+        e.ctx.io_bare = true;
+        e.ctx.program_gaps.insert(0x300, 61);
+        assert_eq!(e.attempt_blockrw(0), RowVerdict::Next);
+        e.ctx.program_gaps.insert(0x300, 62);
+        e.insns[6].raw[0] = 0x06;
+        assert_eq!(e.attempt_blockrw(0), RowVerdict::Next);
+        e.insns[6].raw[0] = 0x1e;
+        assert_eq!(e.attempt_blockrw(0), RowVerdict::Commit(13));
+        assert_eq!(e.found.flats[&0].1, ["  BlockRead(F, F0300[Word((@F0300[60])^) * 15], 10);"]);
+    }
+
+    #[test]
     fn indexed_read_with_nil_or_word_result() {
         let buffer = &[0xc4, 0xbd, 0, 2, 6, 0x57];
         let call = &[0x9a, 2, 0, 1, 0];
@@ -217,6 +315,42 @@ mod tests {
     }
 
     #[test]
+    fn captured_filename_shares_scratch_only_with_a_proven_row_copy() {
+        let temp = [0x8d, 0xbe, 0x7c, 0xfe, 0x16, 0x57];
+        let links = [0x8b, 0x7e, 4, 0x36, 0x8b, 0x7d, 4];
+        let copy = [0x9a, 3, 0, 1, 0];
+        let append = [0x9a, 4, 0, 1, 0];
+        let mut e = scan(&[
+            &temp, &links, &[0x81, 0xc7, 0x80, 0xfe, 0x16, 0x57], &copy,
+            &[0xbf, 0, 4, 0x0e, 0x57], &append,
+            &[0x8b, 0x7e, 4, 0x81, 0xc7, 0xf0, 0xff, 0x16, 0x57], &append,
+            &[0x9a, 6, 0, 1, 0], &temp,
+            &[0x8a, 0x86, 0x7f, 0xff, 0x30, 0xe4, 0x6b, 0xc0, 13],
+            &links, &[3, 0xf8, 0x81, 0xc7, 0xf3, 0xfe, 0x16, 0x57], &copy,
+        ]);
+        e.ctx.spans = vec![0];
+        e.ctx.sub_sp = 388;
+        e.ctx.slots.push(crate::model::ParamSlotMirror {
+            offset: 4, size: 2, is_var: false, typename: "Word".into(),
+            capacity: None, is_link: true, is_result: false,
+        });
+        e.ctx.nested_owners.extend([(0, 100), (100, 200)]);
+        e.ctx.frame_locals.insert(128, ("F".into(), "text".into()));
+        e.ctx.outer_frames.insert(0, [(16, ("A0".into(), "string_copy".into()))].into());
+        e.ctx.outer_frames.insert(100, [(384, ("Stem".into(), "string[12]".into()))].into());
+        e.ctx.record_text.insert(0x400, b".".to_vec());
+        assert_eq!(e.attempt_assign(0), RowVerdict::Next);
+        e.ctx.unit_arrays.entry(200).or_default().3.insert((256, 13), "Rows".into());
+        e.insns[16].raw[2] = 6;
+        assert_eq!(e.attempt_assign(0), RowVerdict::Next);
+        e.insns[16].raw[2] = 4;
+        assert!(e.found.order.is_empty() && e.ctx.chain_temps.is_empty());
+        assert_eq!(e.attempt_assign(0), RowVerdict::Commit(22));
+        assert_eq!(e.found.flats[&0].1, ["  Assign(F, Stem + '.' + A0);"]);
+        assert_eq!(e.ctx.chain_temps, [(388, 1)]);
+    }
+
+    #[test]
     fn text_assign_requires_text_helper_and_local_string() {
         let mut e = scan(&[&[0x8d, 0xbe, 0x70, 0xfe, 0x16, 0x57, 0x8d, 0xbe, 0x70, 0xff, 0x16, 0x57,
             0x9a, 3, 0, 1, 0, 0xbf, 0, 4, 0x0e, 0x57, 0x9a, 4, 0, 1, 0, 0x9a, 6, 0, 1, 0]]);
@@ -229,6 +363,31 @@ mod tests {
         assert_eq!(e.attempt_assign(0), RowVerdict::Commit(15));
         assert_eq!(e.found.flats[&0].1, ["  Assign(F, Stem + '.txt');"]);
         assert_eq!(e.ctx.chain_temps, [(400, 1)]);
+    }
+
+    #[test]
+    fn incomplete_filename_declines() {
+        let mut e = scan(&[&[0x8d, 0xbe, 0x7c, 0xfe, 0x16, 0x57]]);
+        assert_eq!(e.attempt_assign(0), RowVerdict::Next);
+    }
+
+    #[test]
+    fn assign_from_parent_requires_a_visible_string() {
+        let mut e = scan(&[&[0x8d, 0xbe, 0x7c, 0xfe, 0x16, 0x57,
+            0x8b, 0x7e, 4, 0x81, 0xc7, 0x00, 0xff, 0x16, 0x57,
+            0x9a, 3, 0, 1, 0, 0xbf, 0, 4, 0x0e, 0x57, 0x9a, 4, 0, 1, 0, 0x9a, 5, 0, 1, 0]]);
+        e.ctx.spans = vec![0];
+        e.ctx.record_text.insert(0x400, b".bin".to_vec());
+        e.ctx.slots.push(crate::model::ParamSlotMirror {
+            offset: 4, size: 2, is_var: false, typename: "Word".into(), capacity: None,
+            is_link: true, is_result: false,
+        });
+        assert_eq!(e.attempt_assign(0), RowVerdict::Next);
+        assert!(e.ctx.chain_temps.is_empty());
+        e.ctx.outer_frames.insert(0, crate::nested::frame_of(&[("L256".into(), "string[8]".into(), 9)]));
+        assert_eq!(e.attempt_assign(0), RowVerdict::Commit(16));
+        assert_eq!(e.found.flats[&0].1, ["  Assign(F, L256 + '.bin');"]);
+        assert_eq!(e.ctx.chain_temps, [(388, 1)]);
     }
 
     #[test]

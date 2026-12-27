@@ -221,7 +221,11 @@ impl Engine {
 
     /// Resolve a declared short string and its maximum length.
     pub(crate) fn outer_string_slot(&self, disp: i64) -> Option<(String, i64)> {
-        let (name, kind) = self.ancestor_local(1, disp)?;
+        self.ancestor_string_slot(1, disp)
+    }
+
+    pub(crate) fn ancestor_string_slot(&self, hops: usize, disp: i64) -> Option<(String, i64)> {
+        let (name, kind) = self.ancestor_local(hops, disp)?;
         let capacity = match kind.as_str() {
             "string" => 255,
             other => other.strip_prefix("string[")?.strip_suffix(']')?.parse::<u8>().ok()?,

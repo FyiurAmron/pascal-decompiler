@@ -112,18 +112,22 @@ pub(crate) fn collect(code: &[MInsn], ctx: &SpanCtx, evidence: &mut FrameEvidenc
 }
 
 impl Engine {
+    pub(super) fn unit_string_row_key(&self, hops: usize, key: (i64, i64)) -> Option<(i64, String)> {
+        let mut owner = self.own_start()?;
+        for _ in 0..hops {
+            owner = *self.ctx.nested_owners.get(&owner)?;
+        }
+        let name = self.ctx.unit_arrays.get(&owner)?.3.get(&key)?;
+        self.unit_array_key(hops, name)
+    }
+
     pub(super) fn frame_readln(&mut self, pos: i64) -> Option<i64> {
         let code = self.insns.get(pos as usize..)?;
         let (file, string, count, alias) = if let Some(row) = row_read(code, &self.ctx) {
             let (index, kind) = self.ctx.frame_locals.get(&row.index)?;
             if kind != "byte" || !self.has_link() { return None }
-            let mut owner = self.own_start()?;
-            for _ in 0..row.hops {
-                owner = *self.ctx.nested_owners.get(&owner)?;
-            }
-            let name = self.ctx.unit_arrays.get(&owner)?.3.get(&row.key)?;
-            let key = self.unit_array_key(row.hops, name)?;
-            (row.file, format!("{name}[{index}]"), row.count, Some(key))
+            let key = self.unit_string_row_key(row.hops, row.key)?;
+            (row.file, format!("{}[{index}]", key.1), row.count, Some(key))
         } else {
             let (file, dest, cap) = operands(code, &self.ctx)?;
             let (string, kind) = self.ctx.frame_locals.get(&dest)?;
