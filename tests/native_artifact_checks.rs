@@ -964,7 +964,13 @@ fn project_55_reports_unverified_source_and_near_procedures() {
     assert!(unit.contains("Graph.Line(A000C, A000A div G0706, A0008, A0006 div G0706);"));
     assert!(unit.contains("FreeMem(G0888, 518);"));
     assert!(unit.contains("Graph.PutImage(A0008, A0006 div G0706, Ptr0804[A000A]^, 0);"));
-    assert!(unit.contains("Graph.OutTextXY(A0010 + 1, A000E + 1, L0100);"));
+    assert!(unit.contains("Graph.OutTextXY(A0010 + 1, A000E + 1, A0006);"));
+    assert!(unit.contains("Ptr0804: array[1..32] of PBlock0804;"));
+    assert!(unit.contains("L0180: file of T0804;"));
+    assert!(!unit.contains("inline("));
+    assert!(source.contains("case Random(21) of"));
+    assert!(source.contains("case B067F of"));
+    assert!(source.contains("Graph.SetViewPort(0, 0, Graph.GetMaxX, Graph.GetMaxY, True);"));
     let map = fs::read_to_string(dir.join("segments.txt")).unwrap();
     assert_eq!(map.matches("body instructions=").count(), 35);
     assert_eq!(map.matches("U0449.P").count(), 10);

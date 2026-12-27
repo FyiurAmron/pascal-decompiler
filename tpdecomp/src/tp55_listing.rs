@@ -16,6 +16,7 @@ struct Context {
     facts: Facts,
     graph: BTreeSet<i64>,
     unit: Option<i64>,
+    table: Option<crate::tp55_pointer_table::Table>,
 }
 
 // A four-byte slot alone could be any pointer. Require the callee to
@@ -61,7 +62,11 @@ impl Context {
             if Some(start) == main.system_segment {
                 ctx.facts.helpers = crate::tp55_helpers::helper_names(bytes);
                 for (off, shape) in crate::helpers::runtime_shape_offsets(bytes) {
-                    if let Some(name) = ["real_add", "real_sub", "real_mul", "real_div", "real_trunc",
+                    if shape.name == "real_mul" && matches!(bytes.get(off as usize + 16..),
+                        Some([0xe8, _, _, 0xcb, 0xe8, _, _, 0xcb, ..])) {
+                        ctx.facts.helpers.insert(off + 16, "real_compare");
+                    }
+                    if let Some(name) = ["real_add", "real_sub", "real_mul", "real_div", "real_trunc", "text_write_close",
                         "random_limit", "randomize", "halt", "str_of_long", "str_of_char", "str_copy", "str_append", "str_delete"]
                         .into_iter().find(|&n| n == shape.name)
                     {
@@ -146,6 +151,13 @@ impl Context {
 
     fn condition(&self, code: &[MInsn]) -> Option<(usize, String, i64)> {
         crate::tp55_if_test::condition(code)
+            .or_else(|| crate::tp55_graph_args::condition(code, &self.facts))
+            .or_else(|| crate::tp55_grid_test::condition(code, &self.facts))
+            .or_else(|| crate::tp55_divmod::condition(code, &self.facts))
+            .or_else(|| crate::tp55_byte_array::condition(code, &self.facts))
+            .or_else(|| crate::tp55_indexed_test::condition(code, &self.facts))
+            .or_else(|| crate::tp55_functions::condition(code, &self.facts))
+            .or_else(|| crate::tp55_real_ops::condition(code, &self.facts))
             .or_else(|| crate::tp55_byte_test::condition(code, &self.facts))
             .or_else(|| crate::tp55_file_result::condition(code, &self.facts))
             .or_else(|| crate::tp55_char_set::condition(code, &self.facts))
@@ -156,6 +168,22 @@ impl Context {
     // short-circuit conjunction.
     fn guard(&self, code: &[MInsn]) -> Option<(usize, String, usize)> {
         let (mut first, condition, skip) = self.condition(code)?;
+        // (a and b) or (c and d): the first failure reaches c,
+        // the second success enters the body and both final tests
+        // share a single failure edge.
+        if let Some((b, inverse, yes)) = self.condition(&code[first..]) {
+            if code[first + b - 1].end() == skip && yes > skip {
+                let third = first + b;
+                let (c, left, no) = self.condition(&code[third..])?;
+                let (d, right, exit) = self.condition(&code[third + c..])?;
+                let body = third + c + d;
+                if no == exit && code[body - 1].end() == yes {
+                    let end = code.binary_search_by_key(&exit, MInsn::end).ok()? + 1;
+                    let expr = format!("(({condition}) and not ({inverse})) or (({left}) and ({right}))");
+                    return Some((body, expr, end));
+                }
+            }
+        }
         let mut terms = vec![condition];
         let end = code.binary_search_by_key(&skip, MInsn::end).ok()? + 1;
         while terms.len() < 8 {
@@ -222,6 +250,13 @@ impl Context {
         let code = &code[..code.len().min(128)];
         let facts = &self.facts;
         let matchers: &[fn(&[MInsn], &Facts) -> Option<(usize, String)>] = &[
+            crate::tp55_graph_args::statement,
+            crate::tp55_ptr_store::statement,
+            crate::tp55_real_array::statement,
+            crate::tp55_char_edit::statement,
+            crate::tp55_byte_array::statement,
+            crate::tp55_text_io::statement,
+            crate::tp55_str_concat::statement,
             crate::tp55_keyboard::statement,
             crate::tp55_graph_init::statement,
             crate::tp55_put_image::statement,
@@ -308,6 +343,50 @@ fn result_statement(statement: String, result: Option<&str>, name: &str) -> Stri
     format!("{name} := {value}")
 }
 
+fn string_copy(ctx: &Context, p: &Procedure) -> bool {
+    let Some(prefix) = p.code.get(..9) else { return false };
+    if p.locals < 256 || p.pop < 4 || !ctx.unit.is_some_and(|s| ctx.facts.strings.contains(&(s, p.start))) {
+        return false;
+    }
+    let Some((seg, off)) = prefix[8].far_call else { return false };
+    prefix[8].reloc && Some(seg) == ctx.facts.system
+        && ctx.facts.helpers.get(&off) == Some(&"str_insert")
+        && prefix[..8].iter().flat_map(|i| i.raw.iter().copied()).eq(
+            [0xc4, 0x7e, 6, 6, 0x57, 0x8d, 0xbe, 0, 0xff, 0x16, 0x57, 0xb8, 0xff, 0, 0x50])
+        && !p.code[9..].iter().any(|i| {
+            i.branch_target.is_some_and(|t| t < prefix[8].end() && t >= prefix[0].addr)
+                || matches!(i.raw.as_slice(), [0x88..=0x8f | 0xc4..=0xc7 | 0xff, m, 6..=9, ..] if m & 0xc7 == 0x46)
+        })
+}
+
+fn complete_arm(ctx: &Context, mut code: &[MInsn], result: Option<&str>, name: &str, depth: usize)
+    -> Option<Vec<String>>
+{
+    if depth > 8 { return None; }
+    let mut out = Vec::new();
+    while !code.is_empty() {
+        if let Some((slot, low, high, first, last, end)) = crate::tp55_dyn_for::for_loop(code) {
+            out.push(format!("for L{:04X} := {low} to {high} do begin", -slot));
+            let inner = complete_arm(ctx, &code[first..last], result, name, depth + 1)?;
+            out.extend(inner.iter().map(|s| format!("  {s}")));
+            out.push("end;".into());
+            code = &code[end..];
+        } else if let Some((slot, low, high, first, last, end)) = crate::tp55_for_loop::for_loop(code) {
+            let direction = if low > high { "downto" } else { "to" };
+            out.push(format!("for L{:04X} := {low} {direction} {high} do begin", -slot));
+            let inner = complete_arm(ctx, &code[first..last], result, name, depth + 1)?;
+            out.extend(inner.iter().map(|s| format!("  {s}")));
+            out.push("end;".into());
+            code = &code[end..];
+        } else {
+            let (n, statement) = ctx.statement(code)?;
+            out.push(result_statement(statement, result, name));
+            code = code.get(n..)?;
+        }
+    }
+    Some(out)
+}
+
 fn emit_body(ctx: &Context, p: &Procedure, lines: &mut Vec<String>) -> usize {
     let result = result_type(&p.code);
     let name = format!("P{:04X}", p.start);
@@ -327,13 +406,31 @@ fn emit_body(ctx: &Context, p: &Procedure, lines: &mut Vec<String>) -> usize {
         Some(ty) => format!("function {name}{params}: {ty};"),
         None => format!("procedure {name}{params};"),
     });
-    let vars = crate::tp55_frame_vars::declarations(&p.code, p.locals, result);
+    let copy = string && result.is_none() && string_copy(ctx, p);
+    let skip = if copy { 9 } else { 0 };
+    let hidden = if copy { 256 } else { 0 };
+    let vars = match ctx.table.as_ref().filter(|t| t.owner == p.start
+        && (p.locals == hidden + 130 || (copy && p.locals == hidden + 386
+            && p.code.iter().enumerate().any(|(i, _)| crate::tp55_str_concat::statement(&p.code[i..], &ctx.facts).is_some())))) {
+        Some(t) => t.locals.clone(),
+        None => {
+            let mut vars = crate::tp55_frame_vars::declarations(&p.code[skip..], p.locals,
+                if copy { Some("String") } else { result });
+            let size = crate::tp55_dyn_for::explicit_size(&p.code, p.locals);
+            for depth in (size + 1..=p.locals).rev().step_by(2) {
+                if !vars.last().is_some_and(|s| *s == format!("L{depth:04X}: Integer;")) { break; }
+                vars.pop();
+            }
+            vars
+        }
+    };
     if !vars.is_empty() {
         lines.push("var".into());
         lines.extend(vars.into_iter().map(|s| format!("  {s}")));
     }
     lines.push("begin".into());
-    let body = &p.code[..p.code.len() - result_load_width(&p.code)];
+    let first_line = lines.len();
+    let body = &p.code[skip..p.code.len() - result_load_width(&p.code)];
     let targets: BTreeSet<_> = p.code.iter().filter(|i| i.mnemonic != "call")
         .filter_map(|i| i.branch_target).collect();
     let mut pos = 0;
@@ -378,7 +475,14 @@ fn emit_body(ctx: &Context, p: &Procedure, lines: &mut Vec<String>) -> usize {
                 .any(|i| i.branch_target.is_some_and(|t| inside.contains(&t)))
         };
         if loops.len() < 32 && targets.contains(&code[0].addr) {
-            if let Some((last, expr, end)) = crate::tp55_repeat::repeat_loop(code).filter(|x| closed(x.2)) {
+            let post = crate::tp55_repeat::repeat_loop(code)
+                .or_else(|| crate::tp55_repeat::keyboard_loop(code, &ctx.facts))
+                .or_else(|| code.iter().take(4096).enumerate().skip(1).find_map(|(i, ins)| {
+                    if ins.far_call.is_none() { return None; }
+                    let (n, expr, target) = crate::tp55_keyboard::until(&code[i..], &ctx.facts)?;
+                    (target == code[0].addr && !targets.contains(&ins.addr)).then_some((i, expr, i + n))
+                }));
+            if let Some((last, expr, end)) = post.filter(|x| closed(x.2)) {
                 lines.extend(crate::main_text::render_data_inline(&pending, &indent));
                 pending.clear();
                 lines.push(format!("{indent}repeat"));
@@ -387,16 +491,13 @@ fn emit_body(ctx: &Context, p: &Procedure, lines: &mut Vec<String>) -> usize {
                 continue;
             }
         }
-        let arm = |mut rest: &[MInsn]| -> Option<Vec<String>> {
-                let mut out = Vec::new();
-                while !rest.is_empty() {
-                    let (n, statement) = ctx.statement(rest)?;
-                    out.push(result_statement(statement, result, &name));
-                    rest = rest.get(n..)?;
-                }
-                Some(out)
-        };
-        if let Some((selector, arms, end)) = crate::tp55_case_arms::case_arms(code).filter(|x| closed(x.2)) {
+        let arm = |rest: &[MInsn]| complete_arm(ctx, rest, result, &name, 0);
+        let switch = crate::tp55_case_arms::case_arms(code).or_else(|| {
+            let (n, selector) = crate::tp55_random::expression(code, &ctx.facts)?;
+            let (arms, end) = crate::tp55_case_arms::arms(code, n)?;
+            Some((selector, arms, end))
+        });
+        if let Some((selector, arms, end)) = switch.filter(|x| closed(x.2)) {
             let rendered = arms.iter().map(|(label, first, last)| {
                 Some((label, arm(&code[*first..*last])?))
             }).collect::<Option<Vec<_>>>();
@@ -421,7 +522,17 @@ fn emit_body(ctx: &Context, p: &Procedure, lines: &mut Vec<String>) -> usize {
                 continue;
             }
         }
-        if let Some((first, expr, last, other, end)) = crate::tp55_if_else::branches(code) {
+        let branches = crate::tp55_if_else::branches(code).or_else(||
+            crate::tp55_if_else::from_condition(code, ctx.condition(code)?)).or_else(|| {
+                let (first, expr, other) = ctx.guard(code)?;
+                let jump = code.get(other.checked_sub(1)?)?;
+                if first >= other - 1 || jump.reloc || !matches!(jump.raw.first(), Some(0xeb | 0xe9)) {
+                    return None;
+                }
+                let end = code.binary_search_by_key(&jump.branch_target?, MInsn::end).ok()? + 1;
+                (end > other).then_some((first, expr, other - 1, other, end))
+            });
+        if let Some((first, expr, last, other, end)) = branches {
             if closed(end) {
                 if let (Some(yes), Some(no)) = (arm(&code[first..last]), arm(&code[other..end])) {
                     lines.extend(crate::main_text::render_data_inline(&pending, &indent));
@@ -499,6 +610,16 @@ fn emit_body(ctx: &Context, p: &Procedure, lines: &mut Vec<String>) -> usize {
     while let Some((_, _, _, close)) = loops.pop() {
         lines.push(format!("{}{close}", "  ".repeat(loops.len() + 1)));
     }
+    if copy {
+        for line in &mut lines[first_line..] {
+            // Generated identifiers outside quoted Pascal strings only.
+            if line.contains("L0100") {
+                *line = line.split('\'').enumerate().map(|(i, s)| {
+                    if i % 2 == 0 { s.replace("L0100", "A0006") } else { s.to_owned() }
+                }).collect::<Vec<_>>().join("'");
+            }
+        }
+    }
     lines.push("end;".into());
     lifted
 }
@@ -568,22 +689,31 @@ fn unit_sources(exe: &Mz, main: &MainCode, procs: &[Procedure], ctx: &mut Contex
         let mut lines = vec!["{ Partial TP 5.5 unit listing. Unresolved declarations and relocations. }".into(),
             format!("unit U{seg:04X};"), "interface".into()];
         let mut bodies = vec!["implementation".into()];
+        if routines.iter().flat_map(|p| &p.code).any(|i| i.far_call.is_some_and(|(s, _)| ctx.graph.contains(&s))) {
+            bodies.push("uses Graph;".into());
+        }
+        ctx.table = crate::tp55_pointer_table::infer(&routines, &ctx.facts);
+        if let Some(table) = &ctx.table { bodies.extend(table.globals.iter().cloned()); }
         let mut cursor = 0;
         for p in &routines {
             ctx.facts.pool = crate::tp55_strings::string_literals(data, cursor, p.start, &p.code)
                 .unwrap_or_default();
-            if cursor < p.start {
+            if cursor < p.start && ctx.facts.pool.is_empty() {
                 bodies.push(format!("{{ CS:{cursor:04X} pre-procedure bytes }}"));
                 bodies.extend(crate::main_text::render_data_inline(&data[cursor as usize..p.start as usize], "  "));
             }
             let header = bodies.len();
             let count = emit_body(ctx, p, &mut bodies);
             lines.push(bodies[header].clone());
-            map.push_str(&format!("U{seg:04X}.P{:04X} matched={count} total={}\n", p.start, p.code.len()));
+            let implicit = if string_copy(ctx, p) && result_type(&p.code).is_none() { 9 } else { 0 };
+            map.push_str(&format!("U{seg:04X}.P{:04X} matched={count} total={} implicit={implicit}\n", p.start, p.code.len()));
             cursor = p.end;
         }
         lines.extend(bodies);
-        lines.extend(crate::main_text::render_data_inline(&data[cursor as usize..], "  "));
+        let padding = &data[cursor as usize..];
+        if padding.len() >= 16 || padding.iter().any(|&b| b != 0) {
+            lines.extend(crate::main_text::render_data_inline(padding, "  "));
+        }
         lines.push("end.".into());
         files.insert(format!("U{seg:04X}.PAS"), lines.join("\n") + "\n");
     }

@@ -148,6 +148,7 @@ pub fn declarations(code: &[MInsn], locals: i64, result: Option<&str>) -> Vec<St
         Some("Integer" | "Word") => 2,
         Some("LongInt" | "Pointer") => 4,
         Some("Real") => 6,
+        Some("String") => 256,
         _ => return Vec::new(),
     };
     if !(2..=0x8000).contains(&locals) || locals % 2 != 0 || locals as usize <= implicit {

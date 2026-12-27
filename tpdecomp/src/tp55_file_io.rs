@@ -30,7 +30,13 @@ fn file_statement(
     let (index, literal) = match tail {
         [load, cs, di, ..] if cs.raw == [0x0e] && di.raw == [0x57] => {
             let &[0xbf, lo, hi] = load.raw.as_slice() else { return None };
-            (6, Some(pool.get(&i64::from(u16::from_le_bytes([lo, hi])))?))
+            (6, Some(pool.get(&i64::from(u16::from_le_bytes([lo, hi])))?.clone()))
+        }
+        [load, ss, di, ..] if ss.raw == [0x16] && di.raw == [0x57] => {
+            let &[0x8d, 0xbe, lo, hi] = load.raw.as_slice() else { return None };
+            let offset = i16::from_le_bytes([lo, hi]);
+            if offset > -256 { return None; }
+            (6, Some(format!("L{:04X}", offset.unsigned_abs())))
         }
         [load, ax, ..] if ax.raw == [0x50] => {
             let &[0xb8, lo, hi] = load.raw.as_slice() else { return None };
@@ -59,7 +65,7 @@ fn file_statement(
     };
     let mut count = index + 1;
     let text = match (index, name) {
-        (6, "file_assign" | "file_assign_untyped") => format!("Assign({file}, {})", literal?),
+        (6, "file_assign" | "file_assign_untyped") => format!("Assign({file}, {})", literal.as_ref()?),
         (3, "file_open_reset") | (5, "file_open_reset_untyped") => format!("Reset({file})"),
         (3, "file_open_rewrite") | (5, "file_open_rewrite_untyped") => format!("Rewrite({file})"),
         (3, "file_close" | "file_close_untyped") => format!("Close({file})"),

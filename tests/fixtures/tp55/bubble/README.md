@@ -10,15 +10,18 @@ Use the TP 5.5 compiler, TURBO.TPL and GRAPH.TPU from
 `tools/fetch_tp55.sh`. In a fresh directory containing those files and
 the two sources, compile with `TPC /B /GD BUBBLE.PAS`. The opt-in
 `native_bubble` tests run the corresponding make build. The second
-test replaces `EvaluateTrialBoard` and `ClearAndScoreMatches` with
-automatically generated procedures. It binds external names and the
-Boolean assignment to `AllSameType` to match this control. The CLI
-output supplies their local declarations, expressions and control flow.
+test replaces 13 main routines and the entire sprite unit with generated
+Pascal. It binds external names, maps the Boolean representation of
+`AllSameType`, and inserts the control's reserved word before the first
+sprite global. The CLI supplies the procedure bodies, local declarations
+and sprite pointer table. The other main routines and global declarations
+still come from this control.
 
 `targets.txt` gives original and linked far-call destinations, unit
 and inferred routine. `ds-words.txt` lists CS offsets of the 341
 memory displacements and 23 pointer operands shifted by the compiler's
-two reserved data bytes. The test compares the entire main segment
-through its final call after applying these address changes. It does
-not validate the sprite unit or the stock libraries. The reconstructed
-EXE differs in the heap calling convention and linked runtime code.
+two reserved data bytes. The tests compare the entire main segment
+through its final call after applying these address changes. They also
+pin the SHA-256 of the full stock link, including the sprite unit.
+The stock EXE differs from the corpus in the heap calling convention
+and linked runtime code.

@@ -11,25 +11,37 @@ const SPRITES: &str = include_str!("fixtures/tp55/bubble/ANMSPRT.PAS");
 #[test]
 #[ignore = "requires TPC 5.5 with GRAPH.TPU"]
 fn bubble_pascal_control_matches_main_after_link_address_changes() {
-    check_main(MAIN);
+    check_main(MAIN, SPRITES);
 }
 
 #[test]
 #[ignore = "requires TPC 5.5 with GRAPH.TPU"]
-fn generated_match_scans_recompile_in_the_control() {
-    let (source, _) = tpdecomp_rs::main_text::project_55(
+fn generated_procedures_and_sprite_unit_recompile_in_the_control() {
+    let (source, _, units) = tpdecomp_rs::main_text::project_files_55(
         include_bytes!("../corpus/BUBBLE.EXE"), Path::new("BUBBLE.EXE"), false,
     ).unwrap();
     let mut program = MAIN.to_owned();
     // Bind only external symbols and the control's Boolean representation.
     // All local declarations, control flow and calculations come from the EXE.
     for (start, end, original, next) in [
-        ("procedure P2CB3;", "procedure P3203;", "procedure ClearAndScoreMatches;", "procedure PlayRound;"),
-        ("function P1BFB:", "procedure P2365;", "function EvaluateTrialBoard:", "procedure SimulateBubbleEffects;"),
+        ("procedure P0696;", "procedure P06B6;", "procedure ShowIntro;", "procedure UpdateScoreboard;"),
+        ("function P13BE(", "procedure P1465(", "function MatchOwner(", "procedure RemoveBubble("),
+        ("procedure P19B9(", "procedure P1B35(", "procedure ResolveSpecialBubbles(", "procedure CrushOverloadedBubbles("),
+        ("function P1BCA(", "function P2381:", "function ApplyMatchBonus(", "function ChooseComputerColumn:"),
+        ("procedure P2C19(", "procedure P3203;", "procedure AwardPlayer1Points(", "procedure PlayRound;"),
+        ("procedure P431C;", "procedure P4354;", "procedure WaitForPageOrKey;", "procedure ResetRoundAndShowPages;"),
     ] {
         let mut scan = source[source.find(start).unwrap()..source.find(end).unwrap()].to_owned();
         assert!(!scan.contains("inline("));
         for (from, to) in [
+            ("P0696", "ShowIntro"), ("U0449.P0040", "LoadSprites"),
+            ("P024C", "AnimateIntroAndReadOptions"), ("U0449.P0202", "FreeLast"),
+            ("P1914", "ApplySpecialBubble"), ("P19B9", "ResolveSpecialBubbles"),
+            ("P1A63", "BubbleWeight"), ("P1AD2", "BubbleStrength"),
+            ("P2365", "SimulateBubbleEffects"), ("P1B35", "CrushOverloadedBubbles"),
+            ("G02A0", "Player1Points"), ("G02A2", "Player2Points"), ("G02A4", "SpeedOption"),
+            ("P431C", "WaitForPageOrKey"), ("B0680 = 1", "AllSameType = True"),
+            ("B0680 := 0;", "AllSameType := False;"),
             ("P2CB3", "ClearAndScoreMatches"), ("P06B6", "UpdateScoreboard"),
             ("P1BFB", "EvaluateTrialBoard"), ("P1BCA", "ApplyMatchBonus"),
             ("P13BE", "MatchOwner"), ("P13FD", "CellMatchValue"), ("P1465", "RemoveBubble"),
@@ -41,13 +53,22 @@ fn generated_match_scans_recompile_in_the_control() {
         }
         program.replace_range(program.find(original).unwrap()..program.find(next).unwrap(), &scan);
     }
-    check_main(&program);
+    let mut sprites = units["U0449.PAS"].replace("unit U0449;", "unit AnmSprt;")
+        .replace("  G0706: Integer;", "  Reserved0704: Word;\n  G0706: Integer;");
+    assert!(!sprites.contains("inline("));
+    for row in include_str!("fixtures/tp55/bubble/targets.txt").lines() {
+        let fields = row.split_whitespace().collect::<Vec<_>>();
+        if let Some(off) = fields[0].strip_prefix("0449:") {
+            sprites = sprites.replace(&format!("P{off}"), fields[3]);
+        }
+    }
+    check_main(&program, &sprites);
 }
 
-fn check_main(program: &str) {
+fn check_main(program: &str, sprites: &str) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let compiler = verified_compiler_at(root, "5.5").unwrap();
-    let sources = [("BUBBLE".into(), program.into()), ("ANMSPRT".into(), SPRITES.into())].into();
+    let sources = [("BUBBLE".into(), program.into()), ("ANMSPRT".into(), sprites.into())].into();
     let files = compile_make(&CompilerBuild {
         compiler: &compiler, units: None, sources: &sources,
         work_root: &root.join("build/tmp"), timeout: Some(30),
@@ -55,6 +76,10 @@ fn check_main(program: &str) {
     }, "BUBBLE").unwrap();
     let original = parse_mz_bytes(include_bytes!("../corpus/BUBBLE.EXE")).unwrap();
     let linked = parse_mz_bytes(&files["BUBBLE.EXE"]).unwrap();
+    // Pin the full stock link, including the sprite code beyond the main segment.
+    use sha2::{Digest, Sha256};
+    assert_eq!(format!("{:x}", Sha256::digest(&files["BUBBLE.EXE"])),
+        "5cfb00d554ab741c0b80377a69aef1085151a69c0e288c3db638b824bb15f7a0");
     assert_eq!((linked.cs, linked.ip), (original.cs, original.ip));
     let end = 0x448D;
     let sites = |mz: &tpdecomp_rs::mz::Mz| mz.reloc_linear().into_iter()
