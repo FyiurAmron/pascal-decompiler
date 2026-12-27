@@ -11,6 +11,19 @@ struct Store {
     stride: i64,
 }
 
+// TPC uses the same BP+DI displacement for LEA before str_insert
+// and for the direct length-byte store when the literal is empty.
+fn frame_target(mul: &MInsn, dest: &MInsn) -> Option<(i64, i64, i64)> {
+    let (7, s1b_help::ImulSource::Frame(disp), stride @ 3..=256) = s1b_help::imul_immediate(mul)?
+        else { return None };
+    let folded = match dest.raw.as_slice() {
+        [0x8d, 0x7b, d] | [0xc6, 0x43, d, 0] => -i_le(&[*d]),
+        [0x8d, 0xbb, lo, hi] | [0xc6, 0x83, lo, hi, 0] if i_le(&[*lo, *hi]) < -128 => -i_le(&[*lo, *hi]),
+        _ => return None,
+    };
+    (disp < 0 && folded > 0).then_some((-disp, folded, stride))
+}
+
 fn store(code: &[MInsn]) -> Option<Store> {
     let ("lit", literal, _) = crate::m1::str_chain_arm(code, 0)? else { return None };
     let [mul, lea, ss, di, limit, call] = code.get(3..9)? else { return None };
@@ -19,18 +32,11 @@ fn store(code: &[MInsn]) -> Option<Store> {
     {
         return None;
     }
-    // IMUL DI,[BP-index],sizeof(element); LEA DI,[BP+DI-folded].
-    let (7, s1b_help::ImulSource::Frame(disp), stride) = s1b_help::imul_immediate(mul)?
-        else { return None };
-    if disp >= 0 || !(3..=256).contains(&stride) || s1b_help::push_immediate(limit)? != stride - 1 {
+    let (index, folded, stride) = frame_target(mul, lea)?;
+    if lea.raw.first() != Some(&0x8d) || s1b_help::push_immediate(limit)? != stride - 1 {
         return None;
     }
-    let folded = match lea.raw.as_slice() {
-        [0x8d, 0x7b, d] => -i_le(&[*d]),
-        [0x8d, 0xbb, lo, hi] if i_le(&[*lo, *hi]) < -128 => -i_le(&[*lo, *hi]),
-        _ => return None,
-    };
-    (folded > 0).then_some(Store { literal, index: -disp, folded, stride })
+    Some(Store { literal, index, folded, stride })
 }
 
 pub(crate) fn collect_arrays(
@@ -124,25 +130,39 @@ impl Engine {
 
     pub(super) fn frame_literal_store(&mut self, pos: i64) -> Option<i64> {
         let code = self.insns.get(pos as usize..)?;
-        let hit = store(code)?;
-        if !self.is_helper(&code[8], "str_insert")
-            || !matches!(self.ctx.frame_locals.get(&hit.index)?.1.as_str(), "word" | "integer")
+        let [first, second, ..] = code else { return None };
+        let (index, folded, stride, literal, stop) = if second.raw.first() == Some(&0xc6) {
+            let (index, folded, stride) = frame_target(first, second)?;
+            if second.reloc || self.take(pos, second.end() - first.addr)? != pos + 2 {
+                return None;
+            }
+            (index, folded, stride, None, pos + 2)
+        } else {
+            let hit = store(code)?;
+            if !self.is_helper(&code[8], "str_insert")
+                || self.take_rtl(pos, code[8].end() - first.addr)? != pos + 9
+            {
+                return None;
+            }
+            (hit.index, hit.folded, hit.stride, Some(hit.literal), pos + 9)
+        };
+        if !matches!(self.ctx.frame_locals.get(&index)?.1.as_str(), "word" | "integer")
+            || code[1..(stop - pos) as usize].iter().any(|m| self.label_addrs.contains(&m.addr))
         {
             return None;
         }
-        let stop = self.take_rtl(pos, code[8].end() - code[0].addr)?;
-        if stop != pos + 9 || code[1..9].iter().any(|m| self.label_addrs.contains(&m.addr)) {
-            return None;
-        }
-        let target = s1b_help::frame_array_element(
-            &self.ctx, hit.folded, hit.stride, "local", hit.index,
-        )?;
-        let text = self.ctx.record_text.get(&hit.literal)?;
-        if text.is_empty() || text.len() as i64 >= hit.stride {
-            return None;
-        }
-        let line = format!("  {target} := {};", s1b_help::pas_string_literal(text));
-        if line.len() > crate::s1b::STATEMENT_CAP || !self.note_literal(hit.literal) {
+        let target = s1b_help::frame_array_element(&self.ctx, folded, stride, "local", index)?;
+        let value = if let Some(offset) = literal {
+            let text = self.ctx.record_text.get(&offset)?;
+            if text.is_empty() || text.len() as i64 >= stride {
+                return None;
+            }
+            s1b_help::pas_string_literal(text)
+        } else {
+            "''".into()
+        };
+        let line = format!("  {target} := {value};");
+        if line.len() > crate::s1b::STATEMENT_CAP || literal.is_some_and(|off| !self.note_literal(off)) {
             return None;
         }
         self.commit_flat(pos, stop, line);
@@ -220,6 +240,26 @@ mod tests {
             name: "str_insert".into(), pops: 10, framed: false, note: String::new(),
         });
         Engine::new(body, ctx, false)
+    }
+
+    #[test]
+    fn empty_literal_requires_a_zero_length_store_to_a_known_string_element() {
+        let clear = || {
+            let code = disassemble_rs(b"\x6b\xbe\x16\xfa\x15\xc6\x83\x03\xfa\x00", 0, &Default::default());
+            Engine::new(code, example().ctx, false)
+        };
+        let mut engine = clear();
+        assert!(matches!(engine.attempt_lea_assign(0), RowVerdict::Commit(2)));
+        assert_eq!(engine.found.flats[&0].1[0], "  L5E8[L1514] := '';");
+        assert!(engine.found.order.is_empty());
+        for (pos, byte) in [(0, 4), (1, 2), (1, 4)] {
+            let mut bad = clear();
+            bad.insns[pos].raw[byte] ^= 1;
+            assert_eq!(bad.frame_literal_store(0), None);
+        }
+        let mut bad = clear();
+        bad.label_addrs.insert(5);
+        assert_eq!(bad.frame_literal_store(0), None);
     }
 
     #[test]
