@@ -1,10 +1,9 @@
-//! A captured Byte matrix indexed by two sums of captured bytes.
-//! CX saves the column while AX and DX evaluate the row.
+//! A captured Byte matrix indexed by captured sums or local bytes.
 use crate::ancestor_arrays::{absolute_view, byte_buffers, field_access, Arrays};
 use crate::frame_layout::LocalDeclarations;
 use crate::index_expr::{parse, Expr, LiveDi, Source, Widen};
 use crate::s1b::Engine;
-use crate::s1b_help::{imul_immediate, ImulSource};
+use crate::s1b_help::{imul_immediate, index_operand, ImulSource};
 use crate::s6::MInsn;
 use std::collections::BTreeSet;
 
@@ -31,7 +30,30 @@ fn address(code: &[MInsn]) -> Option<((i64, i64), Expr, Expr)> {
     Some(((-disp, pitch), *inner, col.expr))
 }
 
+// With CL holding the value, TPC saves the zero-extended column in DX
+// and fetches the static link only after scaling the row in AX.
+fn local_store(code: &[MInsn]) -> Option<((i64, i64), [i64; 3])> {
+    let [value, col, widen, save, row, extend, mul, link, ax, dx, store] = code.get(..11)?
+        else { return None };
+    if widen.raw != [0x30, 0xe4] || save.raw != [0x8b, 0xd0] || extend.raw != widen.raw
+        || link.raw != LINK || ax.raw != [3, 0xf8] || dx.raw != [3, 0xfa]
+        || !matches!(store.raw.as_slice(), [0x36, 0x88, 0x4d | 0x8d, ..])
+    { return None; }
+    let (0, ImulSource::Register(0), pitch) = imul_immediate(mul)? else { return None };
+    let (disp, 1) = field_access(store)? else { return None };
+    if pitch < 3 || (pitch as u64).is_power_of_two()
+        || (store.raw[2] == 0x4d) != i8::try_from(disp).is_ok()
+    { return None; }
+    let load = |i: &MInsn, reg: u8| {
+        let [0x8a, operand @ ..] = i.raw.as_slice() else { return None };
+        let (r, ImulSource::Frame(d)) = index_operand(None, operand)? else { return None };
+        (!i.reloc && r == reg && d < 0).then_some(-d)
+    };
+    Some(((-disp, pitch), [load(row, 0)?, load(col, 0)?, load(value, 1)?]))
+}
+
 pub(super) fn shape(code: &[MInsn]) -> Option<(i64, i64)> {
+    if code.first()?.raw.first() == Some(&0x8a) { return Some(local_store(code)?.0); }
     if code.first()?.raw != LINK { return None; }
     let start = if matches!(code.get(1)?.raw.as_slice(), [0x36, 0x8a, 0x5d | 0x9d, ..]) { 2 } else { 1 };
     Some(address(&code[start..])?.0)
@@ -47,6 +69,36 @@ pub(super) fn cell_shape(code: &[MInsn], hops: usize) -> Option<(i64, i64)> {
     let (0, ImulSource::Outer(_), pitch) = imul_immediate(mul)? else { return None };
     let (disp, 1) = field_access(store)? else { return None };
     (pitch > 2 && !(pitch as u64).is_power_of_two()).then_some((-disp, pitch))
+}
+
+#[cfg(test)]
+#[test]
+fn local_matrix_store_preserves_cl_and_indexes_row_first() {
+    let bytes = [
+        0x8a, 0x4e, 0xfd, 0x8a, 0x46, 0xfe, 0x30, 0xe4, 0x8b, 0xd0,
+        0x8a, 0x46, 0xff, 0x30, 0xe4, 0x6b, 0xc0, 15, 0x8b, 0x7e, 4,
+        3, 0xf8, 3, 0xfa, 0x36, 0x88, 0x8d, 0xa8, 0xfd,
+    ];
+    for case in 0..5 {
+        let mut e = super::index_store::tests::engine(&bytes, false, 600);
+        assert_eq!(shape(&e.insns), Some((600, 15)));
+        e.ctx.frame_locals.insert(3, ("Value".into(), "byte".into()));
+        e.ctx.unit_arrays.entry(128).or_default().2.insert((600, 15), "Grid".into());
+        match case {
+            0 => e.insns[3].raw[1] = 0xc8, // CX would overwrite CL
+            1 => e.insns[6].raw[2] = 16,
+            2 => e.ctx.frame_locals.get_mut(&1).unwrap().1 = "shortint".into(),
+            3 => { e.label_addrs.insert(e.insns[7].addr); }
+            _ => {
+                assert_eq!(e.unit_array_copy(0), Some(11));
+                assert_eq!(e.found.flats[&4].1, ["  Grid[I, J] := Value;"]);
+                assert!(e.found.array_refs.contains(&(128, "Grid".into())));
+                continue;
+            }
+        }
+        assert_eq!(e.unit_matrix_store(0), None);
+        assert!(e.found.array_refs.is_empty() && e.consumed.is_empty());
+    }
 }
 
 #[cfg(test)]
@@ -185,6 +237,17 @@ impl Engine {
 
     pub(super) fn unit_matrix_store(&mut self, pos: i64) -> Option<i64> {
         let code = self.insns.get(pos as usize..)?;
+        if code.first()?.raw.first() == Some(&0x8a) {
+            let (dims, [row, col, value]) = local_store(code)?;
+            let key = self.unit_matrix_key(1, dims)?;
+            let byte = |depth| {
+                let (name, kind) = self.ctx.frame_locals.get(&depth)?;
+                (kind == "byte").then_some(name)
+            };
+            let target = format!("{}[{}, {}]", key.1, byte(row)?, byte(col)?);
+            let src = byte(value)?.clone();
+            return self.commit_cell_store(pos, pos + 11, &target, key, &src);
+        }
         let (start, value) = if code.first()?.raw != LINK {
             // Only the first arm falls through with the selector's DI.
             let selector = pos.checked_sub(4)?;
