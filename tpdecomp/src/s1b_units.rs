@@ -67,6 +67,7 @@ impl Engine {
     pub fn attempt_bundle_rows(&mut self, pos: i64, tests: bool) -> RowVerdict {
         if !tests {
             if self.ctx.g_plus {
+                if let Some(stop) = self.frame_stock_call(pos) { return RowVerdict::Commit(stop); }
                 if let Some(stop) = self.buffer_step(pos) { return RowVerdict::Commit(stop); }
                 if let Some(stop) = self.gap_word_store(pos) { return RowVerdict::Commit(stop); }
                 if let Some(stop) = self.scaled_bytes(pos).or_else(|| self.add_word_parameter(pos))

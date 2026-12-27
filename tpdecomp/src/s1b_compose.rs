@@ -13,6 +13,7 @@ mod linked_concat;
 mod byte_grid;
 mod outer_copy;
 mod frame_bound;
+mod frame_stock_call;
 
 #[derive(Clone, Debug, PartialEq)]
 enum Address {
