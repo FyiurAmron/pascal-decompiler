@@ -301,13 +301,26 @@ impl Engine {
         if args.is_empty() {
             return None;
         }
-        let (target, end) = self.scalar_link_target(at as usize)?;
+        let (target, mut end) = self.scalar_link_target(at as usize)?;
         let (link, slots) = self.ctx.params.get(&target)?.split_last()?;
         if !link.is_link || link.offset != 4 || link.size != 2 || link.is_result || link.is_var
-            || slots.len() != args.len() || self.ctx.results.contains_key(&target)
+            || slots.len() != args.len()
             || self.ctx.constructors.contains(&target)
         {
             return None;
+        }
+        let mut destination = String::new();
+        if let Some(result) = self.ctx.results.get(&target) {
+            if result != "Byte" || !matches!(args.as_slice(), [Argument::Immediate(_)])
+                || slots[0].typename != "Byte" || self.insns[at as usize].raw != [0x55]
+            {
+                return None;
+            }
+            let tail = self.insns.get(at as usize + 2..)?;
+            let depth = crate::nested::unit::widened_store(tail)?;
+            let name = crate::s1b_help::widen_name(&self.ctx, "local", depth, &["word", "integer"])?;
+            destination = format!("{name} := ");
+            end = tail[1].end();
         }
         let start = self.insns[pos as usize].addr;
         let stop = self.take(pos, end - start)?;
@@ -352,7 +365,7 @@ impl Engine {
             });
         }
         items.reverse();
-        let line = format!("  {}({});", own_name(&self.ctx, target), items.join(", "));
+        let line = format!("  {destination}{}({});", own_name(&self.ctx, target), items.join(", "));
         (line.len() <= STATEMENT_CAP).then_some((stop, line))
     }
 }

@@ -385,11 +385,31 @@ impl Engine {
             return Some(stop);
         }
         let (_, at) = path(code)?;
-        let (target, args) = self.linked_procedure(code, depth, at)?;
+        let (target, args) = self.linked_routine(code, depth, at)?;
         if target >= self.own_start()? {
             return None;
         }
         let call = own_name(&self.ctx, target);
+        // A sibling function takes just the common frame in DI. TPC
+        // stores its byte result directly from AL into the caller's local.
+        if let Some(result) = self.ctx.results.get(&target) {
+            if depth != 1 || at != 2 || !args.is_empty() || result != "Byte"
+                || !self.span_set.contains(&target) || self.ret_of.get(&target) != Some(&2)
+                || self.ctx.declined_calls.contains_key(&code[at].addr)
+            {
+                return None;
+            }
+            let write = code.get(at + 1)?;
+            let offset = self.frame_disp(pos + 3, 0x88, 0)?;
+            let (local, kind) = self.ctx.frame_locals.get(&offset)?;
+            if kind != "byte" || (offset <= 128) != (write.raw.len() == 3)
+                || write.addr != code[at].end() || self.label_addrs.contains(&write.addr)
+            {
+                return None;
+            }
+            let stop = self.straight_group(pos, 4)?;
+            return self.commit_line(pos, stop, format!("  {local} := {call};"));
+        }
         // A Byte value parameter uses only AL. TPC pushes AX without
         // widening, then pushes the same DI used to read the argument.
         if let [arg] = args {
@@ -552,6 +572,35 @@ mod tests {
             e.insns[2].raw[0] ^= 1;
             assert_eq!(e.unit_link_updates(0), Some(2));
             assert_eq!(e.found.flats[&68].1, [line]);
+        }
+    }
+
+    #[test]
+    fn sibling_result_needs_a_matching_local_and_link() {
+        for case in 0..8 {
+            let mut e = scan(&[]);
+            let store = [0x88, 0x46, 0xfa];
+            e.insns.extend(disassemble_rs(&store, e.ctx.body_end, &Default::default()));
+            e.ctx.body_end += store.len() as i64;
+            e.ctx.frame_locals.insert(6, ("Key".into(), "byte".into()));
+            e.ctx.results.insert(0, "Byte".into());
+            e.ret_of.insert(0, 2);
+            match case {
+                0 => { e.ctx.results.insert(0, "Word".into()); }
+                1 => { e.ctx.nested_owners.insert(0, 64); }
+                2 => e.ctx.params.get_mut(&0).unwrap()[0].is_link = false,
+                3 => e.ctx.frame_locals.get_mut(&6).unwrap().1 = "word".into(),
+                4 => { e.label_addrs.insert(e.insns[3].addr); }
+                5 => e.insns[3].raw[1] = 0x66,
+                6 => { e.ret_of.insert(0, 4); }
+                _ => {
+                    assert_eq!(e.attempt_near_call(0), RowVerdict::Commit(4));
+                    assert_eq!(e.found.flats[&68].1, ["  Key := P0000;"]);
+                    continue;
+                }
+            }
+            assert_eq!(e.unit_link_updates(0), None);
+            assert!(e.consumed.is_empty());
         }
     }
 

@@ -153,6 +153,87 @@ fn single_call(caller: &LinkedProcedureBody, child: &LinkedProcedureBody, ctx: &
     })
 }
 
+/// TPC widens a Byte result in AL before assigning it to a word local.
+pub(crate) fn widened_store(code: &[MInsn]) -> Option<i64> {
+    let [clear, store, ..] = code else { return None };
+    if clear.raw != [0x30, 0xe4] || !matches!(store.raw.as_slice(),
+        [0x89, 0x46, _] | [0x89, 0x86, _, _])
+    {
+        return None;
+    }
+    let depth = -crate::frame_layout::displacement(&store.raw[2..])?;
+    (depth >= 2 && (depth <= 128) == (store.raw.len() == 3)).then_some(depth)
+}
+
+/// A leaf need never read its static link. Require repeated direct calls
+/// with distinct visible arguments and distinct widened destinations.
+fn widened_calls(owner: &LinkedProcedureBody, child: &LinkedProcedureBody, ctx: &SpanCtx) -> bool {
+    let Some([arg, _]) = ctx.params.get(&child.start).map(Vec::as_slice) else { return false };
+    if arg.offset != 6 || arg.typename != "Byte" || child.return_bytes != 4
+        || !ctx.results.get(&child.start).is_some_and(|r| matches!(r.as_str(), "Boolean" | "Byte"))
+        || !child.instructions.last().is_some_and(|i| i.raw == [0x8a, 0x46, 0xff])
+    {
+        return false;
+    }
+    let code = &owner.instructions;
+    let labels: HashSet<_> = code.iter().filter_map(|i| i.branch_target).collect();
+    let mut args = HashSet::new();
+    let mut locals = HashSet::new();
+    for (at, call) in code.iter().enumerate() {
+        if call.branch_target != Some(child.start) || call.raw.first() != Some(&0xe8) {
+            continue;
+        }
+        let Some(seq) = at.checked_sub(2).and_then(|n| code.get(n..at + 3)) else { return false };
+        let Some(value) = crate::s1b_help::push_immediate(&seq[0]) else { return false };
+        let Some(depth) = widened_store(&seq[3..]) else { return false };
+        if depth > owner.sub_sp || crate::s1b_help::immediate_argument(value, arg).is_none()
+            || seq.iter().any(|i| i.reloc || ctx.unlifted_sites.contains(&i.addr))
+            || seq.windows(2).any(|p| p[0].end() != p[1].addr || labels.contains(&p[1].addr))
+        {
+            return false;
+        }
+        args.insert(value);
+        locals.insert(depth);
+    }
+    args.len() > 1 && locals.len() > 1
+}
+
+/// A wrapper can do nothing but call its private helper with constants.
+/// TPC still passes BP on every call even when the helper never reads it.
+/// Require the entire body to agree on the signature and the link.
+fn constant_wrapper(owner: &LinkedProcedureBody, child: &LinkedProcedureBody, ctx: &SpanCtx) -> bool {
+    let Some((link, args)) = ctx.params.get(&child.start).and_then(|s| s.split_last()) else { return false };
+    if !ctx.g_plus || args.is_empty() || link.offset != 4 || ctx.results.contains_key(&child.start)
+        || ctx.constructors.contains(&child.start)
+        || args.iter().rev().enumerate().any(|(i, slot)| slot.offset != 6 + 2 * i as i64)
+    {
+        return false;
+    }
+    let code = &owner.instructions;
+    if code.iter().any(|i| i.reloc || ctx.unlifted_sites.contains(&i.addr))
+        || code.windows(2).any(|p| p[0].end() != p[1].addr)
+    {
+        return false;
+    }
+    let mut distinct = false;
+    for group in code.chunks(args.len() + 2) {
+        let [values @ .., bp, call] = group else { return false };
+        if values.len() != args.len() || bp.raw != [0x55] || call.branch_target != Some(child.start)
+            || !matches!(call.raw.as_slice(), [0xe8, _, _])
+        {
+            return false;
+        }
+        for (i, (push, slot)) in values.iter().zip(args).enumerate() {
+            let Some(value) = crate::s1b_help::push_immediate(push) else { return false };
+            if crate::s1b_help::immediate_argument(value, slot).is_none() {
+                return false;
+            }
+            distinct |= push.raw != code[i].raw;
+        }
+    }
+    distinct
+}
+
 /// TPC emits children immediately before their parent. Accept the longest
 /// closed suffix, committing mutually recursive siblings together.
 pub(crate) fn recover(
@@ -240,6 +321,19 @@ pub(crate) fn recover(
             candidate.siblings.sort_unstable();
             candidate.siblings.dedup();
             if usage == Usage::Unused {
+                if group.is_empty() && candidate.direct && candidate.siblings.is_empty()
+                    && calls.len() >= 2
+                {
+                    let widened = widened_calls(owner, child, ctx);
+                    if widened {
+                        ctx.results.insert(start, "Byte".into());
+                    }
+                    if widened || (child_index + 1 == index && constant_wrapper(owner, child, ctx)) {
+                        group.push(candidate);
+                        accepted = 1;
+                        break;
+                    }
+                }
                 if candidate.direct && calls.len() == 1 && group.is_empty() {
                     // A single adjacent BP call is not a standalone proof.
                     // Reserve this child only if its owner itself becomes
@@ -418,6 +512,100 @@ mod tests {
     }
 
     #[test]
+    fn constant_wrapper_needs_distinct_complete_calls_and_an_unused_link() {
+        let mut bodies = [body(0, &[]), body(64, &[])];
+        bodies[0].return_bytes = 6;
+        bodies[0].instructions = crate::s6::disassemble_rs(
+            b"\x8a\x46\x08\x8a\x46\x06", 4, &Default::default(),
+        );
+        bodies[1].instructions = crate::s6::disassemble_rs(
+            b"\x6a\x01\x6a\x03\x55\xe8\xb4\xff\x6a\xfe\x6a\x03\x55\xe8\xac\xff",
+            68, &Default::default(),
+        );
+        bodies[1].body_end = 84;
+        let mut base = context(&bodies);
+        base.body_start = 68;
+        base.body_end = 84;
+        let link = base.params[&0][0].clone();
+        let byte = |offset| ParamSlotMirror { offset, typename: "Byte".into(), ..link.clone() };
+        base.params.insert(0, vec![byte(8), byte(6), link]);
+        let mut ctx = base.clone();
+        recover(&bodies, &mut ctx, &HashSet::new(), None);
+        assert_eq!(ctx.nested_owners[&0], 64);
+        let mut e = Engine::new(bodies[1].instructions.clone(), ctx, false);
+        assert_eq!(e.attempt_param_call(0), RowVerdict::Commit(4));
+        assert_eq!(e.attempt_param_call(4), RowVerdict::Commit(8));
+        assert_eq!(e.found.flats[&76].1, ["  P0000(254, 3);"]);
+
+        for change in 0..5 {
+            let mut bad = bodies.clone();
+            match change {
+                0 => bad[1].instructions[4].raw[1] = 1,
+                1 => bad[1].instructions[5].reloc = true,
+                2 => bad[1].instructions[6].raw[0] = 0x57,
+                3 => bad[0].instructions = crate::s6::disassemble_rs(
+                    b"\x8a\x46\x04", 4, &Default::default(),
+                ),
+                _ => { bad[1].instructions.remove(0); }
+            }
+            let mut weak = base.clone();
+            recover(&bad, &mut weak, &HashSet::new(), None);
+            assert!(weak.nested_owners.is_empty());
+        }
+    }
+
+    #[test]
+    fn unused_link_requires_consistent_widened_byte_calls() {
+        let mut bodies = [body(0, &[]), body(64, &[])];
+        bodies[0].return_bytes = 4;
+        bodies[0].instructions = crate::s6::disassemble_rs(
+            b"\x8a\x46\x06\x88\x46\xff\x8a\x46\xff", 4, &Default::default(),
+        );
+        bodies[1].sub_sp = 4;
+        bodies[1].instructions = crate::s6::disassemble_rs(
+            b"\x6a\x0b\x55\xe8\xb6\xff\x30\xe4\x89\x46\xfe\
+              \x6a\x0c\x55\xe8\xab\xff\x30\xe4\x89\x46\xfc", 68, &Default::default(),
+        );
+        bodies[1].body_end = 90;
+        let mut base = context(&bodies);
+        base.body_start = 68;
+        base.body_end = 90;
+        base.results.insert(0, "Boolean".into());
+        let arg = ParamSlotMirror { offset: 6, typename: "Byte".into(), ..base.params[&0][0].clone() };
+        base.params.get_mut(&0).unwrap().insert(0, arg);
+        base.frame_locals.insert(2, ("First".into(), "word".into()));
+        base.frame_locals.insert(4, ("Second".into(), "word".into()));
+        let mut ctx = base.clone();
+        recover(&bodies, &mut ctx, &HashSet::new(), None);
+        assert_eq!(ctx.results[&0], "Byte");
+        assert_eq!(ctx.nested_owners[&0], 64);
+        let mut e = Engine::new(bodies[1].instructions.clone(), ctx, false);
+        assert_eq!(e.attempt_param_call(0), RowVerdict::Commit(5));
+        assert_eq!(e.attempt_param_call(5), RowVerdict::Commit(10));
+        assert_eq!(e.found.flats[&68].1, ["  First := P0000(11);"]);
+        assert_eq!(e.found.flats[&79].1, ["  Second := P0000(12);"]);
+
+        for change in 0..4 {
+            let mut bad = bodies.clone();
+            let code = &mut bad[1].instructions;
+            match change {
+                0 => code[5].raw[1] = 11,
+                1 => code[8].raw[1] = 0xc0,
+                2 => code[9].raw[2] = 0xfe,
+                _ => {
+                    let mut jump = MInsn::from_text(90, vec![0xeb, 0xfb], "jmp", "87", None);
+                    jump.branch_target = Some(87);
+                    code.push(jump);
+                }
+            }
+            let mut weak = base.clone();
+            recover(&bad, &mut weak, &HashSet::new(), None);
+            assert!(weak.nested_owners.is_empty());
+            assert_eq!(weak.results[&0], "Boolean");
+        }
+    }
+
+    #[test]
     fn nested_byte_result_requires_a_matching_constant_and_caller_store() {
         let mut bodies = [body(0, &[]), body(64, &[]), body(128, &[(0, 64)]),
             body(192, &[(0, 0), (0, 128)])];
@@ -587,6 +775,36 @@ mod tests {
     }
 
     #[test]
+    fn byte_guard_requires_a_link_only_child_function() {
+        let code = b"\x55\xe8\xb8\xff\x08\xc0\x75\x03\xa2\x34\x12";
+        let mut ctx = SpanCtx {
+            g_plus: true, spans: vec![0, 64], body_start: 68, body_end: 79,
+            ..Default::default()
+        };
+        ctx.nested_owners.insert(0, 64);
+        ctx.results.insert(0, "Byte".into());
+        ctx.params.insert(0, vec![ParamSlotMirror {
+            offset: 4, size: 2, typename: "Word".into(), capacity: None,
+            is_var: false, is_link: true, is_result: false,
+        }]);
+        for case in 0..4 {
+            let mut e = Engine::new(crate::s6::disassemble_rs(code, 68, &Default::default()), ctx.clone(), true);
+            match case {
+                0 => { e.ctx.nested_owners.insert(0, 32); }
+                1 => { e.ctx.results.insert(0, "Word".into()); }
+                2 => e.ctx.params.get_mut(&0).unwrap()[0].is_link = false,
+                _ => {
+                    assert_eq!(e.attempt_near_call(0), RowVerdict::Commit(4));
+                    assert_eq!(e.found.conds[&68], (79, "  if P0000 = 0 then".into(), 76));
+                    continue;
+                }
+            }
+            assert_eq!(e.child_byte_guard(0), None);
+            assert!(e.consumed.is_empty());
+        }
+    }
+
+    #[test]
     fn nested_unit_calls_require_matching_ancestor_and_link_only_signature() {
         let mut bodies = [
             body(0, &[]), body(64, &[(3, 0)]), body(128, &[(0, 64)]),
@@ -617,6 +835,27 @@ mod tests {
 }
 
 impl Engine {
+    // PUSH BP is the only argument. TPC tests the child's Byte in AL.
+    pub(crate) fn child_byte_guard(&mut self, pos: i64) -> Option<i64> {
+        let code = self.insns.get(pos as usize..)?.get(..4)?;
+        let jump = &code[3];
+        if code[0].raw != [0x55] || code[2].raw != [0x08, 0xc0]
+            || !matches!(jump.raw.as_slice(), [0x75, 1..=127])
+            || pos > 0 && !self.consumed.contains(&(pos - 1))
+                && self.insns[pos as usize - 1].id == crate::x86_ids::X86_INS_PUSH
+        {
+            return None;
+        }
+        let (depth, at) = path(code)?;
+        let (target, args) = self.linked_routine(code, depth, at)?;
+        if !args.is_empty() || self.ctx.results.get(&target)? != "Byte" { return None; }
+        self.far_span(pos, pos + 4)?;
+        let cond = format!("{} = 0", crate::s1b_help::own_name(&self.ctx, target));
+        let got = ("reg".into(), 0, 1, false, 0, jump.mnemonic.clone(),
+            jump.branch_target?, jump.end() - code[0].addr);
+        self.commit_cond_scoped(Some(got), pos, Some(&cond), false, false)
+    }
+
     pub(crate) fn unit_link_call(&self, pos: i64) -> Option<(i64, i64)> {
         if !self.ctx.g_plus || self.ctx.nested_owners.is_empty() {
             return None;
@@ -637,17 +876,17 @@ impl Engine {
     }
 
     fn link_only_target(&self, code: &[MInsn], depth: usize, at: usize) -> Option<i64> {
-        let (target, args) = self.linked_procedure(code, depth, at)?;
-        args.is_empty().then_some(target)
+        let (target, args) = self.linked_routine(code, depth, at)?;
+        (args.is_empty() && !self.ctx.results.contains_key(&target)).then_some(target)
     }
 
-    fn linked_procedure(&self, code: &[MInsn], depth: usize, at: usize)
+    fn linked_routine(&self, code: &[MInsn], depth: usize, at: usize)
         -> Option<(i64, &[crate::model::ParamSlotMirror])>
     {
         let target = code[at].branch_target?;
         let (link, args) = self.ctx.params.get(&target)?.split_last()?;
         if !link.is_link || link.offset != 4 || link.size != 2 || link.is_result || link.is_var
-            || self.ctx.results.contains_key(&target) || self.ctx.constructors.contains(&target)
+            || self.ctx.constructors.contains(&target)
             || ancestor(&self.ctx.nested_owners, self.own_start()?, depth)? != *self.ctx.nested_owners.get(&target)?
             || code[1..=at].iter().any(|insn| self.label_addrs.contains(&insn.addr))
         {

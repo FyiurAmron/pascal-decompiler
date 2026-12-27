@@ -4482,6 +4482,7 @@ impl Engine {
         }
         if self.ctx.g_plus && !self.ctx.nested_owners.is_empty() {
             if let Some(stop) = self.self_index_call(pos).or_else(|| self.linked_buffer_call(pos))
+                .or_else(|| self.child_byte_guard(pos))
                 .or_else(|| self.unit_link_updates(pos)) {
                 return RowVerdict::Commit(stop);
             }
