@@ -426,7 +426,7 @@ pub(crate) fn trim_data_block(source: &str, base: i64) -> Option<String> {
 }
 
 /// Declare initialized data with far pointers, such as the method tables
-/// of objects, as one typed constant (`probes/py/farconst_probe.py`).
+/// of objects, as one typed constant.
 fn restore_pointer_prefix(
     image: &Mz, sources: &mut IndexMap<String, String>, main_file: &str, system: &RecoveredSystem<'_>, base: i64,
 ) -> Option<()> {

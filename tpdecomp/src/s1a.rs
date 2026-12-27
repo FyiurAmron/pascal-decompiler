@@ -1676,7 +1676,6 @@ pub fn case_test(
     let first = at(v, index);
     let second = at(v, index + 1);
     // Large interior Char arm after the preceding arm's exit jump
-    // (ARRAY in probes/py/case_empty_keys.py).
     if index > 0 && at(v, index - 1).id == X86_INS_JMP
         && matches!(first.raw.as_slice(), [0x3c, _])
         && second.raw.as_slice() == [0x74, 3]
@@ -1711,7 +1710,7 @@ pub fn case_test(
     if second.id == X86_INS_JNE && !has_pfx(&second.raw, &[0xF2]) {
         return Some((value, char_form, index + 2, second.end(), second.branch_target?));
     }
-    // probes/py/case_probe.py C6..C9: skip a near jump on a hit.
+    // Skip a near jump on a hit.
     if second.raw.as_slice() != [0x74, 3] || index + 2 >= v.len() as i64 {
         return None;
     }
@@ -2504,7 +2503,7 @@ fn frame_cmp_cond(
     } else if first.raw.len() == 5 && first.raw.starts_with(b"\x83\xbe")
         && second.branch_target? < first.addr
     {
-        // Deep counter back edge (probes/py/deep_counter_probe.py).
+        // Deep counter back edge.
         let disp = i_le(&first.raw[2..4]);
         if disp >= -128 || first.raw[4] >= 128 {
             return None;
@@ -3670,7 +3669,7 @@ pub fn random_sub_call(
     Some((dst_off, limit, sub, length))
 }
 
-/// BP slot and DS word for X := X - G (probes/py/param_global_sub.py).
+/// BP slot and DS word for X := X - G.
 pub fn param_global_sub(v: &[MInsn], index: i64) -> Option<(i64, i64)> {
     let [load, sub, store] = v.get(index as usize..index as usize + 3)? else {
         return None;
@@ -4880,7 +4879,7 @@ pub fn far_field_dest(
     Some(((counter, factor, base, field), end))
 }
 
-/// Twin of `disasm.frame_char_store` (probes/py/frame_idx_store.py).
+/// Twin of `disasm.frame_char_store`.
 pub fn frame_char_store(
     v: &[MInsn],
     index: i64,
@@ -8900,7 +8899,7 @@ pub(crate) fn table_enclosing_bound(
     })
 }
 
-/// BCMPWA in probes/py/bytetable_probe.py, with a long counted-loop tail.
+/// BCMPWA, with a long counted-loop tail.
 pub(crate) fn biased_byte_bound(
     body: &[MInsn], pos: usize, load: usize, offset: i64, adjust: i64,
 ) -> Option<i64> {
@@ -10902,7 +10901,7 @@ pub struct FunccallCtx {
 }
 
 /// Manual far Word call with a frame word and a byte literal. The unit
-/// interface covers forward private spans (probes/py/wordselector_probe.py).
+/// interface covers forward private spans.
 pub fn local_word_call(v: &[MInsn], pos: i64, ctx: &FunccallCtx) -> Option<(i64, i64, u8)> {
     let (target, depth, value) = word_byte_call(v, pos, ctx)?;
     Some((target, depth?, value))
@@ -11364,7 +11363,7 @@ pub enum IdxVal {
     Var(&'static str, i64),
 }
 
-/// Same-position character equality (probes/py/same_idx_cmp.py).
+/// Same-position character equality.
 pub fn same_idx_char_cmp(
     v: &[MInsn], index: i64,
 ) -> Option<(i64, i64, &'static str, i64, i64)> {
@@ -11455,7 +11454,7 @@ pub fn str_idx_char_cmp(
             return str_idx_tail(v, index, total, temp, idxtype, idxval, pos);
         }
     }
-    // A frame Word goes straight to DI (probes/py/frame_idx_cmp.py).
+    // A frame Word goes straight to DI.
     if let Some(((_, _, depth), widened, next)) = byte_counter_load(v, index, None) {
         let kind = if widened { "var" } else { "word" };
         return str_idx_tail(v, index, total, None, kind, IdxVal::Var("frame", depth), next);
@@ -11532,7 +11531,7 @@ fn str_idx_tail(
         return None;
     }
     let cond = if jcc.id == X86_INS_JNE { "=" } else { "<>" };
-    // probes/py/frame_idx_if.py: the direct branch skips a block.
+    // The direct branch skips a block.
     if jump.id != X86_INS_JMP && basekind == "frame" && baseval > 128
         && matches!(&idxval, IdxVal::Var("frame", depth)
             if *depth > 128 || at(v, index).raw.len() == 3)
@@ -12963,7 +12962,7 @@ pub fn long_cond(
         return None;
     }
     let (hi, hiv) = long_cmp(first)?;
-    // probes/py/long_eq_near.py: the low word is unsigned even
+    // The low word is unsigned even
     // when its immediate is encoded as a sign-extended byte.
     if hiv == 0 && first.raw.len() == 5 && index + 4 <= total {
         let high_skip = at(v, index + 1);

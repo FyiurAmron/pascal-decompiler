@@ -2,7 +2,7 @@
 //!
 //! The program's OMF is linked at the end of its code segment. Move it
 //! before entry after linking, retaining the segment-relative operands in
-//! the raw main. See `probes/py/large_prefix_probe.py`.
+//! the raw main.
 
 use indexmap::IndexMap;
 

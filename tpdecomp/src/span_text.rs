@@ -855,8 +855,8 @@ struct Emitter<'a> {
 
 impl Emitter<'_> {
     // A flat Pascal lift can split a previously local loop across two
-    // assembler statements. A Pascal label can prefix the target run
-    // (probes/py/label_probe.py), but must not sever another local edge.
+    // assembler statements. A Pascal label can prefix the target run,
+    // but must not sever another local edge.
     fn cross_run_labels(&self) -> Vec<i64> {
         let mut runs = HashMap::new();
         let mut region = 0;

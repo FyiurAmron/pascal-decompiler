@@ -1,4 +1,4 @@
-//! G+ sized heap calls (probes/py/alloc_probe.py). The byte count says
+//! G+ sized heap calls. The byte count says
 //! nothing about the pointee. Leave initialization and uses to other rows.
 use super::address;
 use crate::s1b::Engine;

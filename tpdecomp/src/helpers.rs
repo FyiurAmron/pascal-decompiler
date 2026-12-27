@@ -147,8 +147,8 @@ fn decode_hex(hex: &str) -> Vec<u8> {
 
 // (fingerprint hex, name, pops, framed, note)
 static SHAPES: &[(&str, &str, i64, bool, &str)] = &[
-    ("558bec8b4606e8c0005d7203ca0200b8", "getmem", 2, true, "GetMem allocator core: one word size argument, far pointer returned in dx:ax, retf 2 (probe probes/py/alloc_probe.py: same bytes in both TPL builds and a linked RTL variant)."),
-    ("558bec8b4606c44e088cc3e871015d72", "freemem", 6, true, "FreeMem core: size word plus far pointer, retf 6 (probe probes/py/alloc_probe.py: same bytes in both TPL builds and a linked RTL variant)."),
+    ("558bec8b4606e8c0005d7203ca0200b8", "getmem", 2, true, "GetMem allocator core: one word size argument, far pointer returned in dx:ax, retf 2 (same bytes in both TPL builds and a linked RTL variant)."),
+    ("558bec8b4606c44e088cc3e871015d72", "freemem", 6, true, "FreeMem core: size word plus far pointer, retf 6 (same bytes in both TPL builds and a linked RTL variant)."),
     ("fc8bdc8cda36c5770836c47f04ac268a", "str_eq", 8, false, "string equality: two far pointers, flags result, bare jne follows"),
     ("fc8bdc8cda36c5770a36c47f06368b4f", "str_insert", 10, false, "bounded string copy core: S := const and S := var (probes ASGSTR/MIXU); Insert/Delete use the separate cores below"),
     ("558bec81ec0002837e06017d05c74606", "str_insert_stmt", 12, true, "Insert(Source, Dest, Index): far source, far destination, destination maxlen, index (probe insertdelete_probe.py)"),
@@ -162,17 +162,17 @@ static SHAPES: &[(&str, &str, i64, bool, &str)] = &[
     ("558becc45e0a8b56064a7e03e86dfe83", "text_write_char", 4, true, "Write(f, char) arm: ax value plus a width word (probe W5)"),
     ("558becc45e0626837f1a00740a833e3c", "text_write_close", 4, true, "Write(f, ...) closer: pops the file pointer (probe W5)"),
     ("b001558becc47e0626817d02b1d77418", "file_close", 4, true, "Close(f): validates the text magic, DOS-closes, marks closed (probe RD701)"),
-    ("803e4c0002721b66c1e010660facd010", "long_mul", 0, false, "LongInt multiply core: dx:ax times cx:bx (probe RD701; Test8086 check plus 386 path shown, 286 loop follows; operator-special by proof (probe SIGMUL in probes/py/sigmul_probe.py: a user (LongInt, LongInt) function takes stack args while the core takes registers, so the lmul shape keys on the operator convention, not the signature)"),
+    ("803e4c0002721b66c1e010660facd010", "long_mul", 0, false, "LongInt multiply core: dx:ax times cx:bx (probe RD701; Test8086 check plus 386 path shown, 286 loop follows; operator-special by proof (probe SIGMUL: a user (LongInt, LongInt) function takes stack args while the core takes registers, so the lmul shape keys on the operator convention, not the signature)"),
     ("803e4c0002722766c1e010660facd010", "long_div", 0, false, "LongInt divide core: dx:ax by cx:bx (probe RD701)"),
     ("fc8bdc8cda36c47f0836c57704acaa8a", "str_copy", 4, false, "Short-string assign worker: dest := src full copy (probes SASTR/SYSS on stock 7.01, same bytes in a linked RTL variant). Frameless stack-arg convention: dest and src ride [bx+8]/[bx+4] but only `retf 4` pops - the dest stays for chained appends, and the chain balances through its final core or the frame teardown, so pops counts the nominal 4 only"),
     ("fc8bdc8cda36c47f0836c57704268a0d", "str_append", 4, false, "Short-string append worker: dest += src with 255-cap (probes SASTR/SYSS on stock 7.01, same bytes in a linked RTL variant). Same frameless chaining convention as str_copy: dest rides beneath the caller's own args until the chain's final core."),
     ("fc8bdc8cda36c47f0c36c577088a0432", "str_copy_fn", 8, false, "Copy(s, index, count) string-function core: result through a hidden pointer pushed first (probe SYSS2 on stock 7.01, same bytes in a linked RTL variant), src plus index/count after it; `retf 8` pops the user args while the frame teardown reclaims the result (the FS2 rule in recover_params). Index clamps below to 1, count below to 0, overruns to empty."),
     ("fc8bdc36c47f06b001aa368a4704aaca", "str_of_char", 2, false, "Char-to-string core: S := c stores [1][byte] through a hidden dest pointer (probe CHSTR on stock 7.01, same bytes in both analyzed builds). Frameless stack-arg convention like str_copy: `retf 2` pops the byte while the dest persists for chains, so pops counts the nominal 2 only"),
-    ("558bec83ec208b460e8b56108d7e0016", "str_of_long", 12, true, "LongInt-to-string core: Str(v, s) takes dx:ax value, a width word (0 default), dest pointer and maxlen (probes S1/S2 in probes/py/str124e_probe.py: same bytes in one analyzed build; the other links no Str). Framed convention: `retf 0xc` pops value, width, dest and maxlen alike."),
-    ("558becc47e0a268a0d32ed47e3092680", "val_core", 8, true, "Val(s, v, code) core: takes the source string and the code pointer, parses the number into dx:ax and stores the 1-based error position through the code pointer (probe probes/py/val_probe.py: identical bytes in both TPL builds and the game link; the compiler stores the returned value itself right after the call)."),
-    ("b8003cba0100558becc47e0826817d02", "file_open_rewrite_untyped", 6, true, "Rewrite(f[, size]) untyped/typed-file entry: DOS-create plus the shared open tail (probe U2 in probes/py/ufio_probe.py: same bytes in 7.0 and 7.01 links); the callee pops file plus record size"),
-    ("b33fb96400eb05b340b96500558becc4", "file_block_read", 14, false, "BlockRead(f, buf, count[, got]) entry: DOS-read times the record size (probe U1/U2 in probes/py/ufio_probe.py: same bytes in 7.0 and 7.01 links); the callee pops file, buffer, count and the result pointer (nil for the 3-form)"),
-    ("8bdc36c47f08368b4f06368a4704fcf3", "fill_char", 8, false, "FillChar(dst, count, value) entry: rep stosb (probe F1..F5 in probes/py/movefill_probe.py: same bytes in 7.0 and 7.01 links); the callee pops destination, count and value"),
+    ("558bec83ec208b460e8b56108d7e0016", "str_of_long", 12, true, "LongInt-to-string core: Str(v, s) takes dx:ax value, a width word (0 default), dest pointer and maxlen (probes S1/S2: same bytes in one analyzed build; the other links no Str). Framed convention: `retf 0xc` pops value, width, dest and maxlen alike."),
+    ("558becc47e0a268a0d32ed47e3092680", "val_core", 8, true, "Val(s, v, code) core: takes the source string and the code pointer, parses the number into dx:ax and stores the 1-based error position through the code pointer (identical bytes in both TPL builds and the game link; the compiler stores the returned value itself right after the call)."),
+    ("b8003cba0100558becc47e0826817d02", "file_open_rewrite_untyped", 6, true, "Rewrite(f[, size]) untyped/typed-file entry: DOS-create plus the shared open tail (probe U2: same bytes in 7.0 and 7.01 links); the callee pops file plus record size"),
+    ("b33fb96400eb05b340b96500558becc4", "file_block_read", 14, false, "BlockRead(f, buf, count[, got]) entry: DOS-read times the record size (probe U1/U2: same bytes in 7.0 and 7.01 links); the callee pops file, buffer, count and the result pointer (nil for the 3-form)"),
+    ("8bdc36c47f08368b4f06368a4704fcf3", "fill_char", 8, false, "FillChar(dst, count, value) entry: rep stosb (probe F1..F5: same bytes in 7.0 and 7.01 links); the callee pops destination, count and value"),
 ];
 
 #[cfg(all(test, not(feature = "python")))]
@@ -222,9 +222,9 @@ static SHAPES_MASKED: &[(&str, &str, &str, i64, bool, &str)] = &[
     ("558becc45e06b80200bed6008cdae858", "ffffffffffffffffffff0000ffffffff", "text_writeln", 4, true, "WriteLn terminator, linked-RTL spelling: file pointer only; the data word moves per link"),
     ("833ec200007501cba1c200e90dfc8bf4", "ffff0000ffffffff0000ff0000ff0000", "io_check", 0, false, "InOutRes check after I/O, linked-RTL spelling"),
     ("33c087060000cb000000000000000000", "ffffffff0000ff000000000000000000", "ioresult", 0, false, "IOResult read-and-clear core: returns InOutRes, resets it"),
-    ("8bdc36c47f04e800007517268b1d83fb", "ffffffffffffff0000ffffffffffffff", "file_close_untyped", 4, true, "Close(f) untyped/typed-file core: checks the open magic, DOS-closes, marks closed (probe CLS1/CLS2 in probes/py/close_probe.py: the same skeleton in 7.0 and 7.01 links)"),
+    ("8bdc36c47f04e800007517268b1d83fb", "ffffffffffffff0000ffffffffffffff", "file_close_untyped", 4, true, "Close(f) untyped/typed-file core: checks the open magic, DOS-closes, marks closed (probe CLS1/CLS2: the same skeleton in 7.0 and 7.01 links)"),
     ("558becc45e0626837f1a00740a833ec2", "ffffffffffffffffffffffffffffff00", "text_write_close", 4, true, "Write(f, ...) closer, linked-RTL spelling: pops the file pointer"),
-    ("b90100558becc45e06b8460a33d2e8bc", "ffffffffffffffffffff0000ffffff00", "eof", 4, true, "Eof(f) scan: file pointer in, 1Ah/terminator probe, retf 4 (probe probes/py/eof_probe.py: the Eof arm at block19+0Fh; Eoln/SeekEoln stay separate dispatch entries)."),
+    ("b90100558becc45e06b8460a33d2e8bc", "ffffffffffffffffffff0000ffffff00", "eof", 4, true, "Eof(f) scan: file pointer in, 1Ah/terminator probe, retf 4 (the Eof arm at block19+0Fh; Eoln/SeekEoln stay separate dispatch entries)."),
     ("8bdc368a47043c6172063c7a77022c20", "ffffffffffffffffffffffffffffffff", "upcase", 2, false, "UpCase(c): the char pushed as a word, result in al, retf 2"),
     ("e800007229cb", "ff0000ffffff", "real_mul", 0, false, "Real multiply core call: operands in cx:si:di and dx:bx:ax, result in dx:bx:ax (the compiler calls this offset directly)"),
     ("e800007235cb8bc88bf38bfa", "ff0000ffffffffffffffffff", "real_add", 0, false, "Real add wrapper entry: core call plus the argument shuffle `mov cx, ax ; mov si, bx ; mov di, dx`"),
@@ -241,8 +241,8 @@ static SHAPES_MASKED: &[(&str, &str, &str, i64, bool, &str)] = &[
 // (entry bytes hex, name, pops, framed, note)
 static SHAPES_LONG: &[(&str, &str, i64, bool, &str)] = &[
     ("33d28bdc1e36c47f0836c57704fc33c0abb8b0d7abb88000ab33c0ababab8d4574ab8cc0ab", "file_assign", 8, false, "Assign(f, name): file-record setup (probes CC2A/B/C)"),
-    ("33d28bdc1e36c47f0836c57704fc33c0abb8b0d7ab33c0b9", "file_assign_untyped", 8, false, "Assign(f, name) untyped/typed-file core: zeroes the 128-byte record, stores the closed magic, copies the name (probe U1/U2 in probes/py/ufio_probe.py: same bytes in 7.0 and 7.01 links)"),
-    ("8bdc8cda36c5770a36c47f06368b4f04fc3bf7730703f103f94e4ffdf3a4fc8edaca0a00", "move", 10, false, "Move(src, dst, count): overlap-checked rep movsb (probe M1..M4 in probes/py/movefill_probe.py: same bytes in 7.0 and 7.01 links); the 16-byte prefix also opens an unchecked move worker and a lodsb worker, so the window runs through the retf"),
+    ("33d28bdc1e36c47f0836c57704fc33c0abb8b0d7ab33c0b9", "file_assign_untyped", 8, false, "Assign(f, name) untyped/typed-file core: zeroes the 128-byte record, stores the closed magic, copies the name (probe U1/U2: same bytes in 7.0 and 7.01 links)"),
+    ("8bdc8cda36c5770a36c47f06368b4f04fc3bf7730703f103f94e4ffdf3a4fc8edaca0a00", "move", 10, false, "Move(src, dst, count): overlap-checked rep movsb (probe M1..M4: same bytes in 7.0 and 7.01 links); the 16-byte prefix also opens an unchecked move worker and a lodsb worker, so the window runs through the retf"),
 ];
 
 pub(crate) static UNTYPED: &[&str] = &[
@@ -327,18 +327,16 @@ static SHAPES_RUNTIME: &[(&str, &str, &str, i64, bool)] = &[
      "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", "set_copy", 10, false),
     ("33c933dbba00008edafba300008bc10b", "ffffffffff0000ffffffff0000ffffff", "halt", 0, false),
     // The object helpers read Self at [bp+6] and the VMT or flag word at
-    // [bp+0Ah] of their caller's frame (`probes/py/objunit_probe.py`).
+    // [bp+0Ah] of their caller's frame.
     ("8b760a83fe017211c45e068cc00bc374", "ffffffffffffffffffffffffffffffff", "obj_ctor", 0, false),
     ("837e0a007415c45e06268b318b048bcb", "ffffffffffffffffffffffffffffffff", "obj_dtor", 0, false),
-    // FileSize(f) of an untyped or typed file: LongInt in dx:ax, retf 4
-    // (`probes/py/filesize_probe.py` FS/FB/FL/FR).
+    // FileSize(f) of an untyped or typed file: LongInt in dx:ax, retf 4.
     ("e82d0072138bc18bd3268b4d0483f901", "ff0000ffffffffffffffffffffffffff", "file_size", 4, true),
     // Pos(Substr, S): two far string pointers, the Integer result in ax
     // (`cwd` widens it for Write in `corpus/synthetic/small/M43.EXE`).
     ("558bec1ec5760afcac0ac0742c8ad032", "ffffffffffffffffffffffffffffffff", "str_pos", 8, true),
     // `{$R+}`: dx:ax against the LongInt bounds at cs:di, then run-time
-    // error 201. The Real and ordinal probes share this entry window
-    // (`probes/py/realops_probe.py` RCHK and `probes/py/rangecheck_probe.py`).
+    // error 201. The Real and ordinal probes share this entry window.
     ("8bf4368e4402263b55027f077c14263b", "ffffffffffffffffffffffffffffffff", "range_check", 0, false),
     // `{$Q+}`: run-time error 215 after an arithmetic overflow
     // (`corpus/synthetic/small/M21.EXE`).
@@ -354,8 +352,8 @@ static SHAPES_RUNTIME: &[(&str, &str, &str, i64, bool)] = &[
     ("b440ba6500558becc47e0ae8dcff751b", "ffffffffffffffffffffffff0000ffff", "file_write_typed", 4, true),
     // Erase(f): DOS function 41h on the name at offset 30h of the record.
     ("8bdc1e36c5570483c230b441cd211f73", "ffffffffffffffffffffffffffffffff", "file_erase", 4, false),
-    // The Real routines take and return dx:bx:ax (probe FUNCS and WRITE in
-    // `probes/py/realops_probe.py`; the same bytes in 7.0 and 7.01).
+    // The Real routines take and return dx:bx:ax (probe FUNCS and WRITE;
+    // the same bytes in 7.0 and 7.01).
     ("558bec83ec408b460a8b5e0c8b560e8b", "ffffffffffffffffffffffffffffffff", "text_write_real", 10, true),
     ("3c6c725cb98321bea2dabf0f495280e6", "ffffffffffffffffffffffffffffffff", "real_sin", 0, false),
     ("b98121bea2dabf0fc9e8abfb0ac07403", "ffffffffffffffffffff0000ffffffff", "real_cos", 0, false),
@@ -400,8 +398,7 @@ pub fn runtime_shape_offsets(code: &[u8]) -> indexmap::IndexMap<i64, HelperShape
         return found;
     }
     // The catalog swaps the two Real wrappers below `real_mul`: the one 12h
-    // below it adds, the one 0Ch below subtracts (probe ADDSUB in
-    // `probes/py/realops_probe.py`), as `s1b_help::REAL_WRAPPERS` has them.
+    // below it adds, the one 0Ch below subtracts (probe ADDSUB), as `s1b_help::REAL_WRAPPERS` has them.
     for shape in found.values_mut() {
         let (name, note) = match shape.name.as_str() {
             "real_add" => ("real_sub", "Real subtract wrapper: negates cx:si:di, then adds it to dx:bx:ax"),

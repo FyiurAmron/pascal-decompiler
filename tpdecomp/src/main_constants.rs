@@ -1,6 +1,6 @@
 //! Initialized program data before System. TPC keeps a whole typed
 //! constant section when a statement names one of its members (DROP,
-//! NOREF and STR in probes/py/tconst_probe.py).
+//! NOREF and STR).
 use crate::mz::Mz;
 use crate::s1a::{self, MoveBufTarget};
 use crate::s1b::SpanCtx;

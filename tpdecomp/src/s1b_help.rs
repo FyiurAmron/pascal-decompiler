@@ -1166,7 +1166,7 @@ pub fn param_arg_text(
         if setup.id != X86_INS_MOV || pos + 1 >= insns.len() as i64 {
             return None;
         }
-        // probes/py/boolarg_probe.py: Boolean(global) keeps AL intact.
+        // Boolean(global) keeps AL intact.
         if slot.typename == "Boolean"
             && setup.raw.len() == 3 && setup.raw[0] == 0xa0
             && crate::span::at(insns, pos + 1).raw == [0x50]
@@ -1178,7 +1178,7 @@ pub fn param_arg_text(
         }
         let text = insn_text(setup);
         if let Some(vec) = pats.byte_cell.captures(&text) {
-            // probes/py/boolframe_probe.py: no AH cleanup or normalization.
+            // No AH cleanup or normalization.
             if slot.typename == "Boolean" {
                 if &vec[1] != "al"
                     || vec.get(3)?.as_str() != "-"
@@ -1490,7 +1490,7 @@ pub fn param_arg_text(
             digits.parse::<i64>().ok()?
         };
         if seg_text == "push ds" {
-            // Constant var Byte indices fold to DS offsets (probes/py/table_byte_arg.py).
+            // Constant var Byte indices fold to DS offsets.
             // Only mutable zero-based global tables qualify, never Low aliases.
             if !variables.contains_key(&value) && slot.is_var && slot.typename == "Byte"
                 && reg == "di" && setup.raw.first() == Some(&0xbf) && !setup.reloc
@@ -1874,7 +1874,7 @@ fn real_call_from(
 }
 
 /// `-X` for the accumulator: TPC flips the sign bit unless the exponent
-/// is zero (probe NEG in `probes/py/realops_probe.py`).
+/// is zero (probe NEG).
 fn real_negation(insns: &[MInsn], mid: i64) -> bool {
     insns.get(mid as usize..mid as usize + 3).is_some_and(|three| {
         three[0].raw == [0x08, 0xc0] && three[1].raw == [0x74, 0x03] && three[2].raw == [0x80, 0xf6, 0x80]
@@ -2280,7 +2280,7 @@ pub fn table_source_text(
     Some(format!("{name}[{index_text}]"))
 }
 
-/// Value string from a scaled record (probes/py/record_arg.py).
+/// Value string from a scaled record.
 pub fn record_string_arg(
     ctx: &SpanCtx,
     insns: &[MInsn],
@@ -4301,8 +4301,7 @@ pub(crate) fn wrapped_literal(text: &[u8], opener: &str, closer: &str) -> Option
 /// Twin of `unit_reconstruct._run_pool_lines`: dead
 /// statements pooling a span's whole literal run.
 pub fn run_pool_lines(ctx: &SpanCtx) -> Option<Vec<String>> {
-    // TPC gives up on a statement part after about 800 of these
-    // (`probes/py/onedecoder_probe.py`).
+    // TPC gives up on a statement part after about 800 of these.
     if ctx.compose && ctx.run_order.len() > 700 {
         return None;
     }

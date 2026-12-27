@@ -13289,13 +13289,22 @@ at (8, 0) and (25, 0) throughout and are omitted.
   default route retained its 84-difference ledger. The BOMBKI standalone
   splice trial still hit TPC error 124. The BOMBKI Python main smoke
   matched its baseline in 2.717 s wall.
+- 2026-12-27 Probe archive: the 678 scripts of `probes/py` that call the
+  compiler were run once, and their 2,166 distinct programs (488 of them
+  drivers for units that no program used) were decompiled and linked with
+  an instrumented build. 295 programs of 192 scripts are now in
+  `corpus/synthetic/probes`: the smallest inexact one per script (54), then a
+  greedy choice while a program added three or more counters (241). Each
+  rebuilds byte for byte from its stored source. Baseline: 78 do not link
+  exactly, 9 of these do not compile, and 5,735 assembly instructions
+  remain. The scripts are deleted.
 - 2026-12-27 Sweep fixtures: four corpus sweeps failed because their recorded
   results predate matcher extensions of 2026-12-26 (b790fe0, 452fd01, 60e513c
   and others). All nine differing rows were checked against the decoded
   instructions of OTCHLAN.EXE and DIGIWARR.EXE and recorded. The Python
   reference does not match these shapes, so `tests/live_sweep_oracle.py`
-  still differs there. 45 probe scripts named in Rust comments are not in
-  `probes/py`.
+  still differs there. The Python version is supplementary, so that is no
+  defect.
 - 2026-12-27 Flags and signs: variables joined by `var` parameters, value
   arguments or copies become Boolean together, or not at all. A byte or word
   takes the sign that all telling uses agree on; stores and equality with a

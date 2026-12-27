@@ -553,7 +553,7 @@ pub fn partition_locals(
         }
         if !inside && (2..=255).contains(&region.size()) && clean(region) {
             // Separate byte addresses at the end of a var argument run
-            // outweigh a gap-only string[1] (probes/py/byte_tail_probe.py).
+            // outweigh a gap-only string[1].
             if region.size() == 2 && evidence.arguments.contains(&(lo - 1))
                 && scalars.iter().any(|r| r.hi == lo - 1 && r.kind == "byte")
                 && [lo, depth].iter().all(|d| evidence.arguments.contains(d)

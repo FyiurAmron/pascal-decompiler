@@ -1,7 +1,7 @@
 //! `case` statements with ranges and lists of labels.
 //!
 //! TPC tests each arm on the selector in `ax` or `al` and jumps to the
-//! next arm when no label matches (probes/py/caseset_probe.py):
+//! next arm when no label matches:
 //!
 //! ```text
 //! cmp ax, V; jne next                            V:
@@ -799,7 +799,7 @@ mod native_tests {
 
     #[test]
     fn integer_arms_with_ranges_and_lists() {
-        // The tests of CI and CL in probes/py/caseset_probe.py.
+        // The tests of CI and CL.
         let bytes = [
             0x3d, 0x01, 0x00, 0x75, 0x08, 0xc7, 0x06, 0x52, 0x00, 0x01, 0x00, 0xeb, 0x1d,
             0x3d, 0x02, 0x00, 0x7c, 0x05, 0x3d, 0x05, 0x00, 0x7e, 0x05, 0x3d, 0x08, 0x00, 0x75, 0x08,

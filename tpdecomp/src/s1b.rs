@@ -912,7 +912,7 @@ impl Engine {
         Some(stop)
     }
 
-    // probes/py/flag_string_goto_probe.py: each flag skips one
+    // Each flag skips one
     // literal assignment and a forward transfer.
     fn flag_string_goto(&self, pos: i64, stop: i64, target: i64) -> bool {
         if stop != pos + 2
@@ -967,8 +967,8 @@ impl Engine {
         let length = *length;
         let first_addr = self.insns[pos as usize].addr;
         let stop = self.take(pos, length);
-        // A global empty test can skip a near call and a forward goto
-        // (probes/py/empty_goto_probe.py). Preserve private else arms.
+        // A global empty test can skip a near call and a forward goto.
+        // Preserve private else arms.
         let past_ok = past_ok || got.0 == "len" && got.2 == 0
             && matches!(got.5.as_str(), "je" | "jne")
             && self.variables_hm.get(&got.1).is_some_and(|v| v.1 == "string")
@@ -1242,7 +1242,7 @@ impl Engine {
         }
     }
 
-    /// WB in probes/py/widebytecall_probe.py: the Byte actual is
+    /// WB: the Byte actual is
     /// widened before the Word push; the other comparison operand
     /// sign-extends after the unsigned result has been saved.
     fn wide_byte_call_eq(&self, pos: i64) -> Option<(String, i64, i64)> {
@@ -1290,7 +1290,7 @@ impl Engine {
         Some((text, join, row[15].end() - row[0].addr))
     }
 
-    /// Signed frame word <= DS LongInt (probes/py/local_long_le.py).
+    /// Signed frame word <= DS LongInt.
     fn commit_local_long_le(&mut self, pos: i64) -> Option<i64> {
         let header = self.insns.get(pos as usize..pos as usize + 7)?;
         let [load, cwd, high, less, greater, low, above] = header else { return None };

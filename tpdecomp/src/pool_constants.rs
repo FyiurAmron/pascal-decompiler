@@ -2,8 +2,8 @@
 //!
 //! TPC writes the bounds of a range check and the bits of a set constant
 //! ahead of the procedure that uses them. It keeps them, in order and
-//! without duplicates, even for a statement that it folds away
-//! (`probes/py/deadconst_probe.py`), so a dead statement can place the
+//! without duplicates, even for a statement that it folds away,
+//! so a dead statement can place the
 //! constants that an assembly line still needs.
 
 use std::collections::{BTreeMap, HashSet};
@@ -200,8 +200,7 @@ impl PoolConstant {
     }
 }
 
-/// A dead statement that makes TPC allocate `count` string temporaries
-/// (`probes/py/deadframe_probe.py`).
+/// A dead statement that makes TPC allocate `count` string temporaries.
 pub fn frame_statement(count: i64) -> Vec<String> {
     const TEXT: &str = "string(Ptr(0, 0)^)";
     let mut lines = vec![format!("  if False then Write({TEXT}")];

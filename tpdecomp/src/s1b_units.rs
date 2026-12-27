@@ -5,7 +5,7 @@
 //! is reached with `les di, [bp+P]` and `es:[di]`, and a Word function
 //! keeps its result at `[bp-2]`. In a sum of two function calls TPC calls
 //! the right operand first, keeps its result on the stack and adds it to
-//! the result of the left one (`probes/py/callsum_probe.py`).
+//! the result of the left one.
 
 mod lookup_call;
 mod outer_pointer_call;

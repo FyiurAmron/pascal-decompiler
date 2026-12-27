@@ -88,7 +88,7 @@ pub fn native_file_io(code: &[MInsn]) -> bool {
 /// `native_file_io` that knows the runtime helpers. A store of the result
 /// of a helper that is no text I/O, such as GetMem or Random, does not move
 /// the data base: TPC starts it at ds:0052h only for text I/O
-/// (probes/py/helper_database_probe.py: New, Random, IOResult, ParamCount, Halt,
+/// (New, Random, IOResult, ParamCount, Halt,
 /// untyped files, GetMem, ReadKey and UpCase keep ds:0050h; Write and Eof
 /// move it).
 fn runtime_file_io(code: &[MInsn], helper_names: &HashMap<i64, String>) -> bool {
@@ -1036,8 +1036,7 @@ pub fn var_core_at(
 }
 
 /// Globals that TPC moves as one six-byte Real: three consecutive words
-/// loaded into dx:bx:ax or cx:si:di, or stored from dx:bx:ax (probe RP in
-/// `probes/py/realops_probe.py`). Pushes are no evidence: three word
+/// loaded into dx:bx:ax or cx:si:di, or stored from dx:bx:ax (probe RP). Pushes are no evidence: three word
 /// arguments look the same.
 pub fn real_cells(code: &[MInsn], kind_code: &[MInsn]) -> HashSet<i64> {
     let mut found = HashSet::new();

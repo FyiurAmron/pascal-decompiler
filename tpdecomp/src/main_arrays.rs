@@ -1,5 +1,5 @@
 //! Nonzero bounds folded into indexed DS displacements. See CHARIX,
-//! BYTEIX and RANGE in probes/py/tconst_probe.py.
+//! BYTEIX and RANGE.
 use crate::data_layout::DataItem;
 use crate::s1a::{self, MoveBufTarget};
 use crate::s1b::SpanCtx;
@@ -8,7 +8,6 @@ use indexmap::IndexMap;
 use std::collections::HashMap;
 
 /// Counted immediate stores through a widened global counter.
-/// See probes/py/global_byte_store.py.
 pub(crate) struct ByteStore {
     pub counter: i64,
     pub base: i64,

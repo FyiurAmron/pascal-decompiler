@@ -185,7 +185,7 @@ fn val_evidence(code: &[MInsn], helpers: &HashMap<i64, String>) -> IndexMap<i64,
     evidence
 }
 
-/// Mixed Word/Integer comparisons widen first (probes/py/mixeq_probe.py).
+/// Mixed Word/Integer comparisons widen first.
 /// Only the plain `MOV AX,[a] / CMP AX,[b] / short Jcc` ties the two kinds.
 fn same_kind_pairs(code: &[MInsn]) -> impl Iterator<Item = (i64, i64)> + '_ {
     use crate::x86_ids::{X86_INS_CMP, X86_INS_MOV};

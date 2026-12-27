@@ -185,7 +185,7 @@ pub fn walk_stop(v: &[MInsn], mut pos: i64, byte_length: i64) -> Option<i64> {
     }
 }
 
-/// High then low direct pushes (probes/py/global_pair_probe.py).
+/// High then low direct pushes.
 pub fn global_long_push(stream: &[MInsn], pos: i64) -> Option<i64> {
     let hi = stream.get(usize::try_from(pos).ok()?)?;
     let lo = stream.get(pos as usize + 1)?;

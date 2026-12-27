@@ -1,8 +1,8 @@
 //! Recover `B := X in [Lo..Hi]` for a Byte or Char X.
 //!
 //! TPC tests a set constant of one byte range with two compares, then
-//! loads 0 or 1 and stores it (`BSET` and `CSET` in
-//! probes/py/params_probe.py, `corpus/synthetic/small/M15.EXE`).
+//! loads 0 or 1 and stores it (`BSET` and `CSET`,
+//! `corpus/synthetic/small/M15.EXE`).
 
 use crate::s1a;
 use crate::s1b::{Engine, RowVerdict, STATEMENT_CAP};

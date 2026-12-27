@@ -1,7 +1,7 @@
 #![cfg(not(feature = "python"))]
 
-//! Jumps that share their bytes with a structured statement, as
-//! probes/py/structured_jump_probe.py compiled them with TPC 7.0 and 7.01.
+//! Jumps that share their bytes with a structured statement
+//! in TPC 7.0 and 7.01.
 
 use tpdecomp_rs::s1b::SpanCtx;
 use tpdecomp_rs::s6::disassemble_rs;

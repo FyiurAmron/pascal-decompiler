@@ -2,7 +2,7 @@
 //!
 //! Works on the finished sources of one program, where every use is visible.
 //! Only a type of the same size replaces another, and only where TPC emits the
-//! same code for both spellings (`probes/py/boolean_flag_probe.py`).
+//! same code for both spellings.
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;

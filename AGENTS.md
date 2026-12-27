@@ -82,9 +82,8 @@ instead, except when reproducing a direct quotation verbatim.
 
 - Temporary build and analysis files belong under the project-local
   `build/tmp/` directory. Do not use a shared/global `/tmp` location.
-  Compiler probes live in the committed `probes/py/` directory (see
-  `CONTRIBUTING.md`); `build/tmp/` only holds their runtime output and other
-  throwaway files.
+  Compiler probes live there too. Programs worth keeping move to
+  `corpus/synthetic/probes/` (see `CONTRIBUTING.md`).
 
 ## Autonomy
 

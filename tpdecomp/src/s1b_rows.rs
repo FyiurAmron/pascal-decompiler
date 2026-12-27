@@ -1767,7 +1767,7 @@ impl Engine {
 
     /// `R := <Real expression>` and `R := <literal>` for a Real global, a
     /// Real value parameter or the result of a Real function (probes RP and
-    /// FUNC in `probes/py/realops_probe.py`). The data model of the Python
+    /// FUNC). The data model of the Python
     /// implementation has no Real variable, so only program code reaches it.
     pub fn attempt_real_store(&mut self, pos: i64) -> RowVerdict {
         if self.ctx.g_plus && (self.ctx.bundle_rows || self.ctx.compose) {
@@ -1891,7 +1891,7 @@ impl Engine {
         Some((pos + 5, format!("  Boolean({name}) := not Boolean({name});")))
     }
 
-    /// Twin of `_byte_adjust` (probes/py/byte_self_adjust.py).
+    /// Twin of `_byte_adjust`.
     fn adjusted_byte_expr(&self, pos: i64) -> Option<(usize, String)> {
         let seq = self.insns.get(pos as usize..)?;
         if seq.get(1)?.raw != [0x30, 0xe4] {
@@ -2144,7 +2144,7 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    // probes/py/local_branch_tail.py: TPC keeps both the else skip
+    // TPC keeps both the else skip
     // and the else arm's explicit goto to the next statement or Exit.
     fn local_branch_tail(&mut self, pos: i64, cond: &str) -> Option<i64> {
         let [test, je, back, skip, last] = self.insns.get(pos as usize..pos as usize + 5)?
@@ -3024,7 +3024,7 @@ impl Engine {
                 }
             }
         }
-        // LOCGOTO (probes/py/localgoto_probe.py): JE/JNE skips one E9.
+        // LOCGOTO: JE/JNE skips one E9.
         if (byte_test || word_test) && pos + 2 < self.insns.len() as i64 {
             let first = &self.insns[pos as usize];
             let skip = &self.insns[pos as usize + 1];
@@ -3095,7 +3095,7 @@ impl Engine {
         }
     }
 
-    /// Twin of `_local_word_call_update` (probes/py/localcarry_probe.py).
+    /// Twin of `_local_word_call_update`.
     fn local_word_call_update(&self, pos: i64) -> Option<(String, &'static str)> {
         let tail = self.insns.get(pos as usize..pos as usize + 8)?;
         if tail.iter().any(|i| i.reloc)
@@ -3873,7 +3873,7 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// probes/py/far_word_delta.py: smaller literals use one or two INC/DEC.
+    /// Smaller literals use one or two INC/DEC.
     fn far_word_delta(&self, pos: i64) -> Option<(i64, String)> {
         let tail = self.insns.get(pos as usize..)?;
         let &[0x8b, 0x46, src @ 1..=127] = tail.first()?.raw.as_slice() else {
@@ -4074,7 +4074,7 @@ impl Engine {
             self.commit_flat(pos, stop, statement);
             return RowVerdict::Commit(stop);
         }
-        // Signed var clamp: TPC reuses ES:DI (probes/py/var_clamp_probe.py).
+        // Signed var clamp: TPC reuses ES:DI.
         if let Some(span) = self.insns.get(pos as usize..pos as usize + 5) {
             if let [0xc4, 0x7e, disp @ 1..=127] = span[0].raw.as_slice() {
                 let depth = i64::from(*disp);
@@ -4147,7 +4147,7 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    // probes/py/far_word_update.py: D := D +/- X reuses ES:DI.
+    // D := D +/- X reuses ES:DI.
     fn attempt_far_word_update(&mut self, pos: i64) -> RowVerdict {
         let Some([les, load, delta, store]) = self.insns.get(pos as usize..pos as usize + 4)
         else {
@@ -5659,7 +5659,7 @@ impl Engine {
         }
     }
 
-    /// Word field equality before a possible Break (probes/py/field_local_cmp.py).
+    /// Word field equality before a possible Break.
     fn field_local_eq(&self, pos: i64) -> Option<(String, i64, i64)> {
         let rows = self.insns.get(pos as usize..pos as usize + 6)?;
         let (read, cmp, jump) = (&rows[3], &rows[4], &rows[5]);
@@ -5891,7 +5891,7 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    // probes/py/local_delta_probe.py: G := G +/- L.
+    // G := G +/- L.
     fn local_delta(&self, pos: i64) -> Option<(i64, i64, String, i64, bool, i64)> {
         let code = self.insns.get(pos as usize..)?;
         let [load, delta, store, ..] = code else { return None };
@@ -6967,7 +6967,7 @@ impl Engine {
         RowVerdict::Next
     }
 
-    /// UPD and UPR in probes/py/tconst_probe.py. A value string lives
+    /// UPD and UPR. A value string lives
     /// in a frame copy. TPC recomputes the same subscript after the call.
     fn frame_indexed_upcase(&mut self, pos: i64) -> Option<i64> {
         let code = self.insns.get(pos as usize..)?;
@@ -7161,7 +7161,7 @@ impl Engine {
         Some(stop)
     }
 
-    /// Twin of `_long_product_guard` (probes/py/product_guard.py).
+    /// Twin of `_long_product_guard`.
     pub(crate) fn commit_long_product_guard(&mut self, pos: i64) -> Option<i64> {
         if self.insns.get(pos as usize)?.raw.first() == Some(&0xb8) {
             if let Some(stop) = self.commit_word_products(pos) {
@@ -7293,7 +7293,7 @@ impl Engine {
         Some(stop)
     }
 
-    /// Signed global limit against a widened call sum (probes/py/global_call_sum.py).
+    /// Signed global limit against a widened call sum.
     fn global_call_sum(&mut self, pos: i64) -> Option<(String, i64, i64)> {
         let start = usize::try_from(pos).ok()?;
         let w = self.insns.get(start..start + 23)?;
@@ -8665,7 +8665,7 @@ impl Engine {
         }
         let first = crate::span::at(&self.insns, pos);
         let first_addr = first.addr;
-        // Empty literals test the length byte (probes/py/frame_empty_probe.py).
+        // Empty literals test the length byte.
         if let [0x80, 0xbe, lo, hi, 0] = first.raw.as_slice() {
             let depth = -i64::from(i16::from_le_bytes([*lo, *hi]));
             if first.reloc || depth <= 128 || pos + 1 >= self.insns.len() as i64 {
@@ -8767,7 +8767,7 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// probes/py/byte_exit_probe.py: short Exit to the Word result reload.
+    /// Short Exit to the Word result reload.
     fn byte_param_exit(&mut self, pos: i64) -> RowVerdict {
         if self.ctx.funct.as_deref() != Some("Word") || pos + 4 >= self.insns.len() as i64 {
             return RowVerdict::Next;
@@ -9632,8 +9632,7 @@ impl Engine {
         Some(format!("{integer} {op} {word}"))
     }
 
-    /// Twin of `attempt_ifield_zero_store` (T581/T582/T466 in
-    /// probes/py/idxscale_probe.py): constants and CX-held words.
+    /// Twin of `attempt_ifield_zero_store` (T581/T582/T466): constants and CX-held words.
     pub fn attempt_ifield_zero_store(&mut self, pos: i64) -> RowVerdict {
         let total = self.insns.len() as i64;
         let rows = &self.insns[pos as usize..];
@@ -10197,7 +10196,7 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// probes/py/local_product.py: cast before adding the signed global.
+    /// Cast before adding the signed global.
     fn local_product_update(&mut self, pos: i64) -> RowVerdict {
         let Some([load, mul, add, store]) =
             self.insns.get(pos as usize..pos as usize + 4)
@@ -10663,7 +10662,7 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Word-indexed Integer updates (probes/py/word_field_update.py).
+    /// Word-indexed Integer updates.
     fn word_field_update(&self, pos: i64, counter: crate::m1::Counter4, factor: i64)
         -> Option<(String, i64)>
     {
@@ -11258,7 +11257,7 @@ impl Engine {
             return RowVerdict::Commit(stop + 2);
         }
         // Taken JE skips another empty test or a string equality
-        // on this field (probes/py/ptr_empty_probe.py).
+        // on this field.
         if jcc.raw[0] == 0x74 {
             let cur = stop + 1;
             let body = jcc.branch_target.unwrap();
@@ -11739,8 +11738,7 @@ impl Engine {
 
     /// The target of `if F then goto L`, where the then-part is only the
     /// jump back to a statement. TPC compiles `L: if not F then goto L` and
-    /// `while not F do` alike (cases R3 and R4 in
-    /// `probes/py/funcbyte_probe.py`).
+    /// `while not F do` alike (cases R3 and R4).
     fn bool_call_goto(&self, pos: i64, stop: i64, join: i64) -> Option<i64> {
         let jump = self.insns.get(stop as usize).filter(|_| self.ctx.compose)?;
         let first_addr = self.insns[pos as usize].addr;
@@ -12656,7 +12654,7 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    // probes/py/common_exit_probe.py: TPC keeps the jump to fallthrough.
+    // TPC keeps the jump to fallthrough.
     fn common_exit_pair(&self, pos: i64) -> bool {
         let pos = pos as usize;
         let Some([left, right]) = self.insns.get(pos..pos + 2) else { return false };
@@ -12706,7 +12704,7 @@ impl Engine {
         })
     }
 
-    // DUPRET in probes/py/common_exit_probe.py: two Exits before a back edge.
+    // DUPRET: two Exits before a back edge.
     fn repeated_exit(&self, pos: i64) -> bool {
         let pos = pos as usize;
         let Some([left, right, back]) = self.insns.get(pos - 1..pos + 2) else { return false };
@@ -14560,7 +14558,7 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    // probes/py/forshared_probe.py: the saved Byte bound can occupy
+    // The saved Byte bound can occupy
     // the same frame slot as a later Integer loop's Length bound.
     fn trunc_byte_loop(&mut self, pos: i64, store: i64, bound: &str) -> Option<i64> {
         if !self.ctx.allow_for {
@@ -14690,7 +14688,7 @@ impl Engine {
                 }
             }
             // Under {$R+} the value goes to the range check with the bounds of
-            // the destination (probe RCHK in `probes/py/realops_probe.py`).
+            // the destination (probe RCHK).
             let mut bounds = None;
             if (self.ctx.compose || self.ctx.main_body) && stop + 2 <= total {
                 let (load, check) = (&self.insns[stop as usize], &self.insns[stop as usize + 1]);
@@ -14782,7 +14780,7 @@ impl Engine {
         RowVerdict::Next
     }
 
-    // IE8 in probes/py/ifelse_probe.py: the short tail skips the
+    // IE8: the short tail skips the
     // else body and lands on the case arm's separate exit jump.
     fn word_call_else(&mut self, pos: i64) -> Option<RowVerdict> {
         let first = &self.insns[pos as usize];
@@ -15358,7 +15356,7 @@ impl Engine {
         RowVerdict::Next
     }
 
-    /// Twin of `_local_word_call` (probes/py/timeargs.py).
+    /// Twin of `_local_word_call`.
     fn local_word_call(&self, mut pos: i64) -> Option<(i64, String)> {
         let mut args = Vec::new();
         while let Some((depth, size)) = crate::m1::lea_str_arm(&self.insns, pos) {
@@ -19862,7 +19860,7 @@ impl Engine {
         Some(RowVerdict::Commit(pos + 4))
     }
 
-    // ARRAY in probes/py/case_empty_keys.py: A[i][1] reduces the
+    // ARRAY: A[i][1] reduces the
     // folded displacement of the string-array address by one.
     fn array_first_char(&self, pos: usize) -> Option<String> {
         let seq = self.insns.get(pos..pos + 6)?;
@@ -19885,7 +19883,7 @@ impl Engine {
         Some(format!("{element}[1]"))
     }
 
-    // GUARD in probes/py/wordselector_probe.py: the nonzero flag
+    // GUARD: the nonzero flag
     // bypasses the call; the value byte is read only after it.
     fn word_call_guard(&mut self, pos: i64) -> Option<i64> {
         let header = self.insns.get(pos as usize..pos as usize + 13)?;

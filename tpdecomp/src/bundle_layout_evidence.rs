@@ -266,7 +266,7 @@ impl<'a> LayoutEvidence<'a> {
     }
 }
 
-/// Direct word-indexed fill loops (probes/py/word_index_byte.py).
+/// Direct word-indexed fill loops.
 fn word_index_fill(seq: &[MInsn]) -> Option<(i64, i64)> {
     let [init, skip, inc, load, store, cmp, jump] = seq else { return None };
     let [0xc6, 0x85, lo, hi, _] = store.raw.as_slice() else { return None };

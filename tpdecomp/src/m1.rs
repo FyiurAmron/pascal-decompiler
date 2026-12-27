@@ -2445,7 +2445,7 @@ pub fn str_mixed_arg_call(
         if pos + 1 < total {
             let setup = at(v, pos);
             let push = at(v, pos + 1);
-            // probes/py/string_zero_arg_probe.py: zero Word actual.
+            // Zero Word actual.
             let zero = setup.raw.as_slice() == b"\x31\xc0"
                 && push.raw.as_slice() == b"\x50";
             if (setup.id == X86_INS_MOV || zero)
@@ -3076,7 +3076,7 @@ fn scan_call_args(
             }
         }
         if !shapes_only {
-            // probes/py/ptrfieldarg_probe.py: word local, wide field add.
+            // Word local, wide field add.
             if ins.raw.starts_with(b"\x8b\x7e") || ins.raw.starts_with(b"\x8b\xbe") {
                 if let Some((_, field, arm)) = ptr_table_push_arm(v, pos) {
                     if field != 0 && at(v, pos + arm - 3).raw.starts_with(b"\x81\xc7") {

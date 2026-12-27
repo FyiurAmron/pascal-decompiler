@@ -1,7 +1,7 @@
 //! Value parameters of a record or array type.
 //!
 //! TPC passes such a parameter by address unless it has 1, 2 or 4 bytes.
-//! The callee copies it into its frame first (probes/py/recparam_probe.py):
+//! The callee copies it into its frame first:
 //!
 //! ```text
 //! mov bx, ss; mov es, bx; mov bx, ds; cld
@@ -329,7 +329,7 @@ mod native_tests {
     use super::*;
 
     /// The body of `procedure P(X: R); begin WriteLn(X.F0) end` with an
-    /// 11-byte record (`R11` in probes/py/recparam_probe.py), after the frame.
+    /// 11-byte record (`R11`), after the frame.
     fn r11_body() -> Vec<MInsn> {
         let bytes = [
             0x8c, 0xd3, 0x8e, 0xc3, 0x8c, 0xdb, 0xfc, 0x8d, 0x7e, 0xf4, 0xc5, 0x76, 0x04, 0xb9, 0x0b, 0x00,

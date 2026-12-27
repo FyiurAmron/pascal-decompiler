@@ -318,7 +318,8 @@ still need checks.
 
 ### Synthetic programs
 
-`corpus/synthetic` holds 143 EXEs and 16 TPUs built from known sources. Run
+`corpus/synthetic` holds 143 EXEs and 16 TPUs built from known sources,
+beside the Rust-only programs in `probes/`. Run
 `python3 tests/native_corpus/synthetic.py` to compare both implementations
 on them without linking. `live_cli.py` skips this directory unless its
 files are named. `synthetic.json` lists the known directional findings;
@@ -326,7 +327,7 @@ some are equivalent forms that the classifier has no rule for. After an
 intended change, inspect the reported lines and rerun with `--update`.
 
 Rust reconstructs every input in project and main-only mode. TPC rebuilds
-all 143 EXEs byte for byte from the Rust projects, without `TPDPFX.OBJ`.
+the 143 EXEs outside `probes/` byte for byte from the Rust projects, without `TPDPFX.OBJ`.
 Run `synthetic.py --link` with a compiler and an emulator to check this.
 `synthetic_link.json` lists what is left: instructions of the program that
 the source still has in assembly. The numbers may only go down.

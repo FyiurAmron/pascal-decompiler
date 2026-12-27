@@ -53,35 +53,31 @@ applications. Shipped code (`tpdecomp/`, `de.py`) names only
 compiler concepts (units, segments, helpers, offsets as
 structural roles); specific applications, binaries, and their
 concrete offsets, paragraphs, or segments belong in `tests/`
-and `build/tmp/` probes, which cite the probe behind each
-shape or rule. Branching stays on structural properties, so
+and `build/tmp/` probes. Branching stays on structural properties, so
 every application takes the same code paths.
 
 ## Probes
 
-Compiler probes with synthetic inputs live in `probes/py/` and are
-committed: the persistent archive of what was tested against the
-real compilers, cited by `docs/analysis-log.md`,
-`docs/implemented-features.md`, and the source docstrings. New
-probes are written there, never under `build/`, and land in the
-same commit as the feature or finding that cites them. A probe
-that needs a specific test binary, or a render or rebuild of one,
-is application-specific analysis and belongs in `tests/` or
-`build/tmp/`, not in the committed archive.
-- One script per probe battery; the docstring states the
-  hypothesis, the case names, and the two toolchains when both
-  matter. Batteries that needed their own working files keep a
-  subdirectory (`probes/py/carve/`, `probes/py/q1probe/`, ...).
-- Cite from shipped code and docs as `probes/py/<name>.py`; a
-  probe must stay runnable from the repository root (`python3
-  probes/py/<name>.py`), bootstrapping paths from
-  `Path(__file__).resolve().parents[2]` (one more `parents` step
-  per subdirectory) or the working directory, never absolute
-  paths.
-- Sweeps run in bounded batches through `probes/run_py_probes.py`
-  (see its docstring). Runtime output (compiled EXEs, logs,
-  renders, survey dumps) goes under `build/tmp/`, not into
-  `probes/py/`.
+A probe is a throwaway script that compiles small Pascal programs to
+test one hypothesis about the compiler. Write it under `build/tmp/`;
+probe scripts are not committed.
+
+Keep what a probe shows as a program in `corpus/synthetic/probes/`,
+where every sweep checks it, if that program
+
+- does not reconstruct or link exactly yet, or
+- reaches decompiler code that no other synthetic program reaches.
+
+Store the source beside the EXE, as its README describes, and use the
+smallest program that shows the point. State the compiler fact itself
+in the code comment, test or log entry that relies on it. A program
+that meets neither condition is not kept.
+
+Older entries of `docs/` and Python comments name scripts in
+`probes/py/`. That archive ended with commit 2518cb6:
+`git show 2518cb6:probes/py/<name>.py`. A few names were never
+committed. `corpus/synthetic/probes/INDEX.tsv` lists the scripts that
+the first programs came from.
 
 ## Text
 

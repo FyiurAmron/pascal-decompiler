@@ -4,8 +4,7 @@
 //! only copy). TPU relocs name System targets by entry index,
 //! but System's own 0x56/0x57 symbol records carry no entry
 //! link, so the map comes from compiling real calls
-//! (probes/py/tpusysmap_probe.py, which re-verifies every
-//! entry below on both toolchains).
+//! with both toolchains.
 
 use indexmap::IndexMap;
 use std::sync::OnceLock;

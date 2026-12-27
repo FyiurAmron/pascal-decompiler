@@ -1,5 +1,4 @@
-//! Direct construction and virtual dispatch (probes/py/objshape_probe.py,
-//! probes/py/objstatic_probe.py). Match decoded instructions before replacing
+//! Direct construction and virtual dispatch. Match decoded instructions before replacing
 //! any assembly: storage, calls and implicit method tables must agree.
 use std::collections::{BTreeMap, HashSet};
 use indexmap::IndexMap;
@@ -116,8 +115,8 @@ pub(crate) fn method_statements(
 }
 
 impl ObjectPlan {
-    /// There is no table for a nonvirtual object. METHOD and GLOBAL in
-    /// probes/py/objstatic_probe.py even produce identical EXEs. Use the
+    /// There is no table for a nonvirtual object. METHOD and GLOBAL
+    /// even produce identical EXEs. Use the
     /// object spelling only for a far setter with the exact Self convention
     /// followed by a signed read of that same instance at every call.
     pub(crate) fn setter(

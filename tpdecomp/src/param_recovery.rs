@@ -399,7 +399,7 @@ fn moved_halves<'a>(body: &'a [MInsn], halves: &[i64]) -> (HashMap<&'a str, i64>
     (loads, stores)
 }
 
-/// Value, local depth and var destination in probes/py/long_value_param.py.
+/// Value, local depth and var destination.
 pub(crate) fn long_value_sub(body: &[MInsn]) -> Option<(i64, i64, i64)> {
     let seq = body.get(..11)?;
     if seq[1].raw != [0x99] || seq.iter().any(|ins| ins.reloc) {
@@ -474,7 +474,7 @@ pub fn is_long_pair(body: &[MInsn], offset: i64, long_globals: &HashSet<i64>) ->
 }
 
 /// The LongInt idioms of TPC 7.0 on a value parameter whose low word is at
-/// `[bp+offset]` (`probes/py/longops_probe.py`): a load into dx:ax, or a
+/// `[bp+offset]`: a load into dx:ax, or a
 /// compare in memory of the high word and then the low one. Two Word
 /// parameters never take these. A push of both words does not count: it
 /// also passes two Words on to another procedure (DIGIWARR at 0285h).
@@ -626,8 +626,7 @@ fn frame_push(insn: &MInsn) -> Option<i64> {
 
 /// Parameters that the body moves as one Real: three words loaded into
 /// dx:bx:ax or cx:si:di, or pushed high word first, right before a System
-/// routine that takes a Real (probes FUNC and WRITE in
-/// `probes/py/realops_probe.py`).
+/// routine that takes a Real (probes FUNC and WRITE).
 pub fn real_parameter_cells(body: &[MInsn], takes_real: impl Fn(&MInsn) -> bool) -> HashSet<i64> {
     let mut cells = HashSet::new();
     for (index, three) in body.windows(3).enumerate() {
@@ -756,7 +755,7 @@ pub fn hole_cover(
     agreed.unwrap_or_default()
 }
 
-/// Source and destination displacements for probes/py/varlong_probe.py COPY.
+/// Source and destination displacements of a LongInt copy.
 pub(crate) fn param_long_copy(body: &[MInsn], pos: usize) -> Option<(i64, i64)> {
     let window = body.get(pos..pos + 5)?;
     let [low, high, les, ax, dx] = window else { return None };

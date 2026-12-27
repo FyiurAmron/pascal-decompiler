@@ -1779,8 +1779,7 @@ fn retain_prefix_operand(main: &mut String, size: usize) -> bool {
     true
 }
 
-// TPC links whole VAR sections (probes/py/varsec_probe.py and
-// probes/py/linkalloc_probe.py). A raw main can leave a single live
+// TPC links whole VAR sections. A raw main can leave a single live
 // scalar in the unit before a gap written by a stock library.
 struct SplitStorage {
     owner: i64,

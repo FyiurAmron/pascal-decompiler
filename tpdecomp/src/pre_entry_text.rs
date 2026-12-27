@@ -770,7 +770,7 @@ fn unchecked_frame(
 
 impl PreEntryCandidate {
     /// An unchecked `begin` wrapper supplies both frame ends, even when
-    /// the middle still adjusts SP explicitly (probes/py/beginframe_probe.py).
+    /// the middle still adjusts SP explicitly.
     pub(crate) fn prepare_raw_frame(
         &self, piece: &mut Vec<MirrorLine>, index: usize, data: &[u8], code: &[MInsn], g_plus: bool,
     ) -> bool {
@@ -1391,8 +1391,8 @@ pub(crate) fn parameter_headers(
         }
         let Some((slots, popped)) = recovered.get(start) else { continue };
         // A branch to POP BP may keep its label on the regenerated tail.
-        // $G is global: switching back after one wrapper gives Error 17
-        // (probes/py/mixedg_probe.py). Preserve a different teardown raw.
+        // $G is global: switching back after one wrapper gives Error 17.
+        // Preserve a different teardown raw.
         if boundary != previous || *start < boundary
             || !data[*start as usize..*end as usize].starts_with(&[0x55, 0x89, 0xE5])
             || data[(end - 4) as usize] != epilogue_opcode
@@ -1415,7 +1415,7 @@ pub(crate) fn parameter_headers(
         };
         // TPC requires a named type for bounded formals. The raw body
         // already copies its input, so pass the original far pointer
-        // without adding a compiler copy (probes/py/asmparam_probe.py).
+        // without adding a compiler copy.
         let string_types = slots.iter().filter(|slot| slot.typename == "string" && !slot.is_result)
             .filter_map(string_bound).map(|cap| (cap, format!("TPDSTR{cap}"))).collect();
         let declaration = crate::unit_text::parameter_declarations(slots, true, &string_types);
@@ -1687,7 +1687,7 @@ fn numeric_guards(
         }
         lines.extend_from_slice(&piece[cursor..head]);
         if let Some(&target) = transfers.get(&stop) {
-            // TGFWD/TGBCK (probes/py/twingoto_probe.py): TPC emits the
+            // TGFWD/TGBCK: TPC emits the
             // inverted skip AND the JMP. Never spend a lone Jcc on a goto.
             let [transfer] = &piece[body..tail] else { return None };
             let jump = transfer.insn.as_ref()?;

@@ -43,8 +43,10 @@ No explanations, finished items or narration shall be placed here.
 
 ### 3. General
 
-- Restore or rewrite the 45 probe scripts that Rust comments name but
-  `probes/py` lacks.
+- Make the 78 inexact programs of `corpus/synthetic/probes` link exactly
+  (`"exact": false` in `tests/native_corpus/synthetic_link.json`). Nine do not
+  compile. Start with sums of Random and a constant (`P009`, `P010`).
+- Remove the 5,735 assembly instructions left in the same programs.
 - Check `tools/tpc-aot` synthetic link bytes and compare whole-sweep times
   for `tools/tpc-static`, `tools/tpc-aot` and stock emu2.
 - Probe checked file opens after a genuinely incomplete unit decode.

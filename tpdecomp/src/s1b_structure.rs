@@ -3,7 +3,7 @@
 //! TPC sizes every jump from its distance alone. A goto over more than a
 //! short branch therefore has the bytes of the `if`, `for`, `while` or
 //! `repeat` that jumps the same way, and `Break` or `Continue` equals a
-//! goto to its target (probes/py/structured_jump_probe.py). A short guard
+//! goto to its target. A short guard
 //! keeps one jump more than the structured form, so it stays a goto.
 
 use std::collections::HashSet;

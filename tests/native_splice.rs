@@ -201,7 +201,7 @@ mod main_prefix {
 
     #[test]
     fn mixed_numeric_gotos_consume_the_skip_and_the_transfer() {
-        // TGFWD and TGBCK from probes/py/twingoto_probe.py, without an
+        // TGFWD and TGBCK without an
         // entry hint. The direct conditional branch alone is not a goto.
         for (frame, label) in [
             (b"\x55\x89\xe5\x80\x3e\x50\0\0\x74\x02\xeb\x06\xc7\x06\x52\0\x01\0\xc7\x06\x52\0\x02\0\x5d\xc3".as_slice(), "L0012"),
@@ -213,7 +213,7 @@ mod main_prefix {
             assert_eq!(text.matches(&format!("{label}:")).count(), 1);
             assert!(!text.contains("jmp ") && !text.contains("je ") && !text.contains("@L"), "{text}");
         }
-        // LONGTWIN (probes/py/longtwin_probe.py): the preceding AX:DX load
+        // LONGTWIN: the preceding AX:DX load
         // supplies independent LongInt evidence. JNE skips the taken JMP.
         // The goto also targets an instruction that stays in assembly.
         for tail in [b"\x90".as_slice(), b"\xff\x06\x56\0"] {

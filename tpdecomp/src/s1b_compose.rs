@@ -217,7 +217,7 @@ fn stock_argument(value: Scalar, typename: &str) -> Option<String> {
 
 /// Add a constant to the Integer or Word in `ax`. TPC adds 1 with `inc`
 /// or `dec` and other constants with `add ax` or `sub ax`, for both types
-/// (`WINC`, `WADD` in probes/py/params_probe.py).
+/// (`WINC`, `WADD`).
 fn compose_add(m: &mut Machine, amount: i64, short: bool) -> Option<()> {
     let value = m.ax.as_mut().filter(|value| matches!(value.kind.as_str(), "integer" | "word"))?;
     if m.wide || short != (amount.abs() == 1) {
@@ -286,8 +286,7 @@ fn top_level_sum(text: &str) -> bool {
 }
 
 /// Multiply the word in `ax`. Without `{$Q+}` TPC multiplies Word and
-/// Integer alike with `mul`, and by 2 with `shl ax, 1` (probes W1 and W2
-/// in `probes/py/funcbyte_probe.py`).
+/// Integer alike with `mul`, and by 2 with `shl ax, 1` (probes W1 and W2).
 fn compose_product(m: &mut Machine, factor: Scalar) -> Option<()> {
     let value = m.ax.as_mut().filter(|value| matches!(value.kind.as_str(), "word" | "integer"))?;
     // A Word times an Integer is a LongInt product.
@@ -510,7 +509,7 @@ impl Engine {
     /// `if X op Y then` for a LongInt X: in dx:ax, or a parameter that TPC
     /// compares in memory. It tests the high words with two signed jumps
     /// and the low words with one unsigned jump, or both for equality
-    /// (cases RV, RC and RP in `probes/py/longops_probe.py`).
+    /// (cases RV, RC and RP).
     fn long_compare(&self, m: &Machine, at: i64, ordering: bool) -> Option<Option<Step>> {
         let get = |index: i64| self.insns.get(index as usize).filter(|insn| !insn.reloc);
         let number = |raw: &[u8]| match raw {
@@ -581,8 +580,8 @@ impl Engine {
     }
 
     /// A LongInt part of a statement at `at`, which uses two instructions
-    /// for each value: dx:ax and cx:bx hold the operands
-    /// (`probes/py/longops_probe.py`). None if it is no such part.
+    /// for each value: dx:ax and cx:bx hold the operands.
+    /// None if it is no such part.
     fn compose_long(&mut self, m: &mut Machine, at: i64) -> Option<Option<Step>> {
         let ins = self.insns.get(at as usize).filter(|_| self.ctx.compose)?.clone();
         let multiply = ins.far_call.is_some_and(|(segment, offset)| {
@@ -1441,8 +1440,7 @@ impl Engine {
                 let Some(Slot::Address(Address::Data(file))) = m.stack.last() else { return None };
                 m.write.get_or_insert((*file, Vec::new())).1.push(text + &width);
             }
-            // Without a width TPC passes 17, without decimals -1 (probe WRITE
-            // in `probes/py/realops_probe.py`).
+            // Without a width TPC passes 17, without decimals -1 (probe WRITE).
             "text_write_real" => {
                 let decimals = number(m.stack.pop())?;
                 let width = number(m.stack.pop())?;
@@ -1554,7 +1552,7 @@ impl Engine {
                 return lines.pop().map(Step::Done);
             }
             // `mov di, B; call range_check` tests dx:ax against the bounds
-            // at cs:B before a store narrows it (`probes/py/rangecheck_probe.py`).
+            // at cs:B before a store narrows it.
             "range_check" if self.ctx.compose || self.ctx.main_body => {
                 let Some(Address::Data(bounds)) = m.di.take() else { return None };
                 let constant = self.ctx.constants.get(&bounds)?;
@@ -1748,7 +1746,7 @@ impl Engine {
     /// A global passed by address to a formal of another type. TPC needs
     /// the actual to have the formal's type. A typecast of the same size,
     /// or else an `absolute` alias over the declared cell, compiles to the
-    /// same push (`VC`, `VA`, `VB`, `VR` in probes/py/varargs_probe.py).
+    /// same push (`VC`, `VA`, `VB`, `VR`).
     fn compose_alias(&self, offset: i64, slot: &crate::model::ParamSlotMirror, aliased: &mut bool) -> Option<String> {
         let records = &self.ctx.value_records;
         let scalar = matches!(slot.typename.as_str(), "Byte" | "ShortInt" | "Char" | "Boolean" | "Word" | "Integer"

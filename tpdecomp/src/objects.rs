@@ -2,8 +2,8 @@
 //!
 //! TPC writes the method table of an object type in the data segment: the
 //! instance size, its negation, two zero words and the far addresses of
-//! the virtual methods in declaration order, inherited ones first
-//! (`probes/py/objshape_probe.py`). A constructor starts its body with
+//! the virtual methods in declaration order, inherited ones first.
+//! A constructor starts its body with
 //! `mov di, K; call` the System constructor helper and `je` to its end,
 //! where `les ax, [bp+6]; mov dx, es` returns Self; a destructor ends its
 //! body with `mov di, K; call` the destructor helper. K is the offset of
@@ -217,7 +217,7 @@ pub fn plan(
         let parent = (0..types.len()).filter(|&other| other != index).filter(|&other| {
             let (child, parent) = (&types[index], &types[other]);
             // TPC writes the tables in declaration order, so an ancestor's
-            // comes first (`probes/py/objshape_probe.py`).
+            // comes first.
             parent.table < child.table && parent.slots.len() <= child.slots.len() && parent.size <= child.size
                 && parent.slots.iter().zip(&child.slots).any(|(a, b)| a == b)
         }).max_by_key(|&other| (types[other].slots.len(), types[other].size));

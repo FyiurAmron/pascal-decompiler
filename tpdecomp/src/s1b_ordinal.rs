@@ -1,4 +1,4 @@
-//! Standalone main-block ordinal expressions (probes/py/ordinal_probe.py).
+//! Standalone main-block ordinal expressions.
 //! TPC evaluates divisions before a product, saving the right terms in
 //! BX then CX. Keep these word registers separate from LongInt pairs.
 

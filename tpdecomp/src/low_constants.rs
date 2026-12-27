@@ -2,7 +2,7 @@
 //! most plausibly held them, instead of in a synthetic TPDLOW.
 //!
 //! TPC links typed constants of the main program first, then those of each
-//! unit in code-segment order (probes/py/lowconst_probe.py). Every owner
+//! unit in code-segment order. Every owner
 //! that keeps that order gives the same EXE, so the choice is a ranking:
 //! the unit owning the variables used next to the constants, then a unit
 //! reading them itself, then the one with more users.

@@ -275,8 +275,8 @@ fn local_size(kind: &str) -> Option<i64> {
     }
 }
 
-/// Drop unused fillers that the compiler's own alignment recreates
-/// (`probes/py/local_alignment_probe.py`). A local is named by its offset.
+/// Drop unused fillers that the compiler's own alignment recreates.
+/// A local is named by its offset.
 fn drop_local_padding(sources: &mut IndexMap<String, String>) {
     static LINE: LazyLock<Regex> = LazyLock::new(|| regex(r"^  (\w+): ([^;{]+);\n$"));
     if sources.values().any(|source| source.contains("{$A-") || source.contains(",A-")) { return }

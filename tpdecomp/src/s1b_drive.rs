@@ -613,7 +613,7 @@ pub fn tail(engine: &mut Engine) -> Option<bool> {
             }
         }
         // Label an existing asm boundary after contiguous Pascal
-        // statements (probes/py/gotoasm_probe.py). A final transfer
+        // statements. A final transfer
         // must have a destination that survives this fixup.
         if statement.trim_start().starts_with("goto ") && end < target
             && engine.by_addr.get(&target).is_some_and(|pos| !engine.consumed.contains(pos))

@@ -176,7 +176,7 @@ const REAL_RESULT_STORE: [[u8; 3]; 3] = [[0x89, 0x46, 0xfa], [0x89, 0x5e, 0xfc],
 const REAL_RESULT_LOAD: [[u8; 3]; 3] = [[0x8b, 0x46, 0xfa], [0x8b, 0x5e, 0xfc], [0x8b, 0x56, 0xfe]];
 
 /// A Real function stores its result in the six bytes below bp and reloads
-/// them into dx:bx:ax at the end (probe FUNC in `probes/py/realops_probe.py`).
+/// them into dx:bx:ax at the end (probe FUNC).
 pub fn real_result(insns: &[MInsn]) -> bool {
     let triple = |three: &[MInsn], want: &[[u8; 3]; 3]| {
         three.iter().zip(want).all(|(insn, raw)| !insn.reloc && insn.raw == raw)
@@ -284,8 +284,7 @@ pub fn prepare_span_frame_with(
     let caps: Vec<_> = slots.iter().filter(|slot| {
         !slot.is_var && !slot.is_link && !slot.is_result && slot.typename == "string"
     }).map(|slot| slot.capacity).collect();
-    // A byte result shares the rules of a Boolean one (probes B1, B2 and B3
-    // in `probes/py/funcbyte_probe.py`).
+    // A byte result shares the rules of a Boolean one (probes B1, B2 and B3).
     let result_bytes = match result {
         Some("Word") => 2,
         Some("Real") => 6,
@@ -1153,8 +1152,8 @@ pub fn recover_linked_body_parameters(
 }
 
 /// A destructor without parameters leaves its frame to the System helper,
-/// which reads Self at [bp+6] and the flag word at [bp+0Ah]
-/// (`probes/py/objunit_probe.py`). Only the method table calls it.
+/// which reads Self at [bp+6] and the flag word at [bp+0Ah].
+/// Only the method table calls it.
 fn object_helper_frame(
     body: &LinkedProcedureBody, pushes: &[i64], helpers: &HashMap<i64, String>,
 ) -> Option<Vec<crate::model::ParamSlotMirror>> {

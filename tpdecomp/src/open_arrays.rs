@@ -2,7 +2,7 @@
 //!
 //! TPC passes `A: array of T` as the address of the actual and High(A),
 //! the address above. The callee copies (High + 1) * SizeOf(T) bytes below
-//! its frame and restores SP at the end (probes/py/openarr_probe.py):
+//! its frame and restores SP at the end:
 //!
 //! ```text
 //! mov bx, ss; mov es, bx; mov bx, ds; cld
@@ -186,7 +186,7 @@ mod native_tests {
 
     #[test]
     fn open_array_copy_declares_one_parameter() {
-        // `procedure P(A: array of Integer)` of `OI` in probes/py/openarr_probe.py.
+        // `procedure P(A: array of Integer)` of `OI`.
         let bytes = [
             0x8c, 0xd3, 0x8e, 0xc3, 0x8c, 0xdb, 0xfc, 0x8b, 0x46, 0x04, 0x40, 0xd1, 0xe0, 0x89, 0xc1, 0x8e,
             0xdb, 0x9a, 0xcd, 0x02, 0x08, 0x00, 0x29, 0xcc, 0x89, 0xe7, 0xc5, 0x76, 0x06, 0x89, 0x7e, 0x06,
