@@ -1,0 +1,40 @@
+program ARTOPL;
+var G: Word;
+    Gs: string[20];
+procedure P(A: Word);
+var W: Word;
+    W2: Word;
+    I: Integer;
+    B: Byte;
+    S: ShortInt;
+    Bl: Boolean;
+    St: string[20];
+begin
+  W := W + 1;
+  W := W - 1;
+  Inc(W);
+  Dec(W);
+  A := A + 1;
+  G := G + 1;
+  W := 0;
+  A := 0;
+  W := 5;
+  W := 200;
+  I := -3;
+  W := B;
+  G := B;
+  W := S;
+  W := Ord(Bl);
+  W := Length(St);
+  W := Length(Gs);
+  G := W;
+  W := G;
+  W2 := W;
+  A := W;
+  W := A;
+  G := A;
+  A := G;
+end;
+begin
+  P(1);
+end.

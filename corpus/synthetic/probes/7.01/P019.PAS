@@ -1,0 +1,10 @@
+program DRIVER;
+uses ARUNIT;
+begin
+  ARUNIT.P01;
+  ARUNIT.P02;
+  ARUNIT.P03;
+  ARUNIT.P04;
+  ARUNIT.P05;
+  ARUNIT.P06;
+end.

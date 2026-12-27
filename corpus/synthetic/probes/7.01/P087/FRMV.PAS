@@ -1,0 +1,48 @@
+unit FRMV;
+interface
+function FWord(A0: string): Word;
+function FBool(A0: string): Boolean;
+function FLong(A0: string): LongInt;
+function FPtr(A0: string): Pointer;
+procedure PWord(A0: string);
+procedure A1(var V: string);
+procedure A2(var V: string);
+procedure A3(var V: string);
+procedure A4(var V: string);
+procedure A5(var V: string);
+procedure A6(var V: string);
+procedure A7(var V: string);
+implementation
+var S: string;
+function FWord(A0: string): Word;
+var L: Word;
+begin L := 0; FWord := L; end;
+function FBool(A0: string): Boolean;
+var L: Word;
+begin L := 0; FBool := L = 0; end;
+function FLong(A0: string): LongInt;
+var L: Word;
+begin L := 0; FLong := L; end;
+function FPtr(A0: string): Pointer;
+var L: Word;
+begin L := 0; FPtr := nil; end;
+procedure PWord(A0: string);
+var L: Word;
+begin L := 0; end;
+function FSrc: string;
+begin FSrc := S; end;
+procedure A1(var V: string);
+begin V := S + FSrc; end;
+procedure A2(var V: string);
+begin V := FSrc + S; end;
+procedure A3(var V: string);
+begin V := FSrc + FSrc; end;
+procedure A4(var V: string);
+begin V := FSrc; end;
+procedure A5(var V: string);
+begin V := S + FSrc + 'x'; end;
+procedure A6(var V: string);
+begin V := FSrc + 'x'; end;
+procedure A7(var V: string);
+begin V := Copy(S, 1, 1); end;
+end.

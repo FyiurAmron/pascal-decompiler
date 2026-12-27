@@ -33,7 +33,7 @@ def test_synthetic_sources_and_binaries_pair_up():
         builds = [p for p in (SYNTHETIC / group).iterdir() if p.is_dir()]
         assert len(builds) == 8
         assert all({p.stem for p in build.glob("*" + suffix)} == stems for build in builds)
-    assert len(synthetic.inputs()) == 159
+    assert len(synthetic.inputs()) == 454
 
 
 def test_link_ranking_puts_binaries_first():

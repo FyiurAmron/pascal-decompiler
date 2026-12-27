@@ -1,0 +1,24 @@
+program SRPFAR;
+{$S-}
+var S: string; G: Word;
+procedure P;
+begin
+  repeat
+  WriteLn('PAD000_ZZZZZZZZZZZZZZZZZZZZ');
+  WriteLn('PAD001_ZZZZZZZZZZZZZZZZZZZZ');
+  WriteLn('PAD002_ZZZZZZZZZZZZZZZZZZZZ');
+  WriteLn('PAD003_ZZZZZZZZZZZZZZZZZZZZ');
+  WriteLn('PAD004_ZZZZZZZZZZZZZZZZZZZZ');
+  WriteLn('PAD005_ZZZZZZZZZZZZZZZZZZZZ');
+  WriteLn('PAD006_ZZZZZZZZZZZZZZZZZZZZ');
+  WriteLn('PAD007_ZZZZZZZZZZZZZZZZZZZZ');
+  WriteLn('PAD008_ZZZZZZZZZZZZZZZZZZZZ');
+  WriteLn('PAD009_ZZZZZZZZZZZZZZZZZZZZ');
+  WriteLn('PAD010_ZZZZZZZZZZZZZZZZZZZZ');
+  WriteLn('PAD011_ZZZZZZZZZZZZZZZZZZZZ');
+  until (S = 'm') or (S = 'k') or (S = 'a') or     (S = 'b') or (S = 'c') or (S = 'd');
+  G := 2;
+end;
+begin
+  P;
+end.

@@ -90,7 +90,8 @@ def findings(name, work):
 
 
 def sweep(work):
-    names = inputs()
+    # Only Rust has to handle the programs in `probes/`.
+    names = [name for name in inputs() if not name.startswith("probes/")]
     with ThreadPoolExecutor(jobs(os.cpu_count())) as pool:
         results = pool.map(lambda name: findings(name, work / name), names)
         return {name: found for name, found in zip(names, results) if found}
