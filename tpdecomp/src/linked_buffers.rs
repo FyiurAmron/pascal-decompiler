@@ -26,16 +26,21 @@ impl Engine {
         elements.next().is_none().then_some(element)
     }
 
-    // The static link supplies the buffer addresses. A far procedure in
+    // Either the current frame or its parent supplies the buffers. A far procedure in
     // the same segment takes PUSH CS instead of a hidden link argument.
-    fn captured_buffer_far_call(&mut self, pos: i64) -> Option<i64> {
+    fn buffer_far_call(&mut self, pos: i64, outer: bool) -> Option<i64> {
         let rest = self.insns.get(pos as usize..)?;
+        let width = if outer { 4 } else { 3 };
         let mut pointers = 0;
-        while self.outer_address_disp(pos + 4 * pointers as i64).is_some() {
+        while if outer {
+            self.outer_address_disp(pos + (width * pointers) as i64).is_some()
+        } else {
+            crate::m1::lea_str_arm(rest, (width * pointers) as i64).is_some()
+        } {
             pointers += 1;
         }
         if pointers == 0 { return None; }
-        let mut tail = 4 * pointers;
+        let mut tail = width * pointers;
         while push_immediate(rest.get(tail)?).is_some() {
             tail += 1;
         }
@@ -46,15 +51,48 @@ impl Engine {
         }
         let target = call.branch_target?;
         let slots = self.ctx.params.get(&target)?;
-        let flags = &code[4 * pointers..tail];
+        let flags = &code[width * pointers..tail];
         let bytes = (4 * pointers + 2 * flags.len()) as i64;
         if slots.len() != pointers + flags.len() || self.ret_of.get(&target) != Some(&bytes)
             || self.ctx.nested_owners.contains_key(&target)
-            || !self.span_set.contains(&target) || self.ctx.results.contains_key(&target)
+            || !self.span_set.contains(&target)
             || self.ctx.constructors.contains(&target) || self.ctx.declined_calls.contains_key(&call.addr)
             || code.windows(2).any(|p| p[0].end() != p[1].addr || self.label_addrs.contains(&p[1].addr))
         {
             return None;
+        }
+        if let Some(result) = self.ctx.results.get(&target) {
+            // A var Byte and a bounded value string both pass SS:DI.
+            // Only the callee signature distinguishes these from pointers.
+            let [byte, string] = slots.as_slice() else { return None };
+            if !outer || pointers != 2 || !flags.is_empty()
+                || slots.iter().any(|s| s.size != 4 || s.is_link || s.is_result)
+                || byte.offset != 10 || !byte.is_var || byte.typename != "Byte"
+                || string.offset != 6 || string.is_var || string.typename != "string"
+            {
+                return None;
+            }
+            let element = self.buffer_element(pos, true)?;
+            let (_, text, capacity) = self.outer_string_arm(pos + 4)?;
+            if string.capacity.unwrap_or(255) != capacity { return None; }
+            let store = rest.get(code.len())?;
+            let depth = self.frame_disp(pos + code.len() as i64, 0x89, 0)?;
+            if self.label_addrs.contains(&store.addr) || call.end() != store.addr
+                || (store.raw.len() == 3) != (depth <= 128)
+            {
+                return None;
+            }
+            let (dst, kind) = self.ctx.frame_locals.get(&depth)?;
+            let name = own_name(&self.ctx, target);
+            let rhs = format!("{name}({element}, {text})");
+            let rhs = match (result.as_str(), kind.as_str()) {
+                ("Word", "word") | ("Integer", "integer") => rhs,
+                ("Word", "integer") => format!("Integer({rhs})"),
+                ("Integer", "word") => format!("Word({rhs})"),
+                _ => return None,
+            };
+            let stop = self.straight_group(pos, code.len() + 1)?;
+            return self.commit_line(pos, stop, format!("  {dst} := {rhs};"));
         }
         let mut args = Vec::new();
         let mut offset = 6 + bytes;
@@ -62,7 +100,12 @@ impl Engine {
             if slot.is_link || slot.is_var || slot.is_result { return None; }
             if i < pointers {
                 if slot.size != 4 || slot.typename != "Pointer" { return None; }
-                let element = self.buffer_element(pos + 4 * i as i64, true)?;
+                let element = self.buffer_element(pos + (width * i) as i64, outer)?;
+                let element = match element.strip_suffix("[0]") {
+                    Some(buffer) => buffer,
+                    None if outer => &element,
+                    None => return None,
+                };
                 args.push(format!("@{element}"));
             } else {
                 if slot.typename != "Boolean" { return None; }
@@ -77,8 +120,9 @@ impl Engine {
     }
 
     pub(super) fn linked_buffer_call(&mut self, pos: i64) -> Option<i64> {
-        if self.insns.get(pos as usize)?.raw == [0x8b, 0x7e, 4] {
-            if let Some(stop) = self.captured_buffer_far_call(pos) { return Some(stop); }
+        let first = &self.insns.get(pos as usize)?.raw;
+        if first == &[0x8b, 0x7e, 4] || first.first() == Some(&0x8d) {
+            if let Some(stop) = self.buffer_far_call(pos, first.first() != Some(&0x8d)) { return Some(stop); }
         }
         let rest = self.insns.get(pos as usize..)?;
         let outer = rest.first()?.raw == [0x8b, 0x7e, 4];
@@ -343,6 +387,51 @@ mod tests {
         e.ctx.params.insert(0, slots);
         e.ret_of.insert(0, (4 * pointers + 2 * flags.len()) as i64);
         e
+    }
+
+    #[test]
+    fn captured_buffer_and_value_string_feed_a_word_function() {
+        let example = || {
+            let mut e = far_call(2, &[]);
+            let code = b"\x8b\x7e\x04\x81\xc7\xd4\xfe\x16\x57\
+                         \x8b\x7e\x04\x81\xc7\xcb\xfe\x16\x57\x0e\xe8\xca\xff\x89\x46\xfe";
+            e.insns = crate::s6::disassemble_rs(code, 32, &Default::default());
+            e.ctx.body_end = 32 + code.len() as i64;
+            e.ctx.results.insert(0, "Word".into());
+            let slots = e.ctx.params.get_mut(&0).unwrap();
+            slots[0].typename = "Byte".into();
+            slots[0].is_var = true;
+            slots[1].typename = "string".into();
+            slots[1].capacity = Some(8);
+            e.ctx.outer_frames.entry(32).or_default().insert(309, ("Text".into(), "string[8]".into()));
+            e.ctx.frame_locals.insert(2, ("Status".into(), "integer".into()));
+            e
+        };
+        let mut e = example();
+        assert_eq!(e.attempt_near_call(0), RowVerdict::Commit(11));
+        assert_eq!(e.found.flats[&32].1, ["  Status := Integer(P0000(Data[0], Text));"]);
+        for case in 0..5 {
+            let mut e = example();
+            match case {
+                0 => e.ctx.params.get_mut(&0).unwrap()[0].is_var = false,
+                1 => e.ctx.params.get_mut(&0).unwrap()[1].capacity = Some(9),
+                2 => e.ctx.outer_frames.clear(),
+                3 => { e.label_addrs.insert(e.insns[10].addr); }
+                _ => e.insns[10].raw[1] = 0x56,
+            }
+            assert_eq!(e.linked_buffer_call(0), None);
+            assert!(e.consumed.is_empty());
+        }
+    }
+
+    #[test]
+    fn far_call_can_take_a_complete_local_buffer() {
+        let mut e = far_call(1, &[1]);
+        let bytes = b"\x8d\xbe\0\xff\x16\x57\x6a\x01\x0e\xe8\xd4\xff";
+        e.insns = crate::s6::disassemble_rs(bytes, 32, &Default::default());
+        e.ctx.frame_buffers.insert(256, ("Local".into(), 256));
+        assert_eq!(e.linked_buffer_call(0), Some(6));
+        assert_eq!(e.found.flats[&32].1, ["  P0000(@Local, True);"]);
     }
 
     #[test]
