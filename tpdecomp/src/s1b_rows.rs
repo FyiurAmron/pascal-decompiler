@@ -21738,7 +21738,7 @@ impl Engine {
         };
         let control = if byte { byte_operand(&counter.0, &counter.1) }
             else if cast { format!("Integer({})", counter.0) } else { counter.0.clone() };
-        let lower = local_start.or_else(|| bounds.map(|b| b.lower))
+        let lower = local_start.or_else(|| bounds.as_ref().map(|b| b.lower.clone()))
             .or_else(|| word.as_ref().map(|w| w.lower.clone())).unwrap_or_else(|| {
             if byte {
                 let value = start_ins.raw[1];
@@ -21757,6 +21757,9 @@ impl Engine {
         }
         if let Some((name, view)) = word.and_then(|w| w.view) {
             self.ctx.index_views.insert(name, view);
+        }
+        if let Some(prefix) = bounds.and_then(|b| b.prefix) {
+            prefix.commit(self, head_stop, tail_pos, end_pos);
         }
         for n in pos..head_stop {
             self.consumed.insert(n);

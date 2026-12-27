@@ -4,6 +4,9 @@ use crate::s1b::{Engine, STATEMENT_CAP};
 use crate::s1b_help;
 use crate::s6::MInsn;
 
+#[path = "outer_row_shift.rs"]
+mod row_shift;
+
 struct Endpoint {
     next: i64,
     text: String,
@@ -249,6 +252,9 @@ impl Engine {
             Some(("ptr", _, _))) && crate::m1::lea_str_arm(&self.insns, pos + 3).is_some();
         if !var_to_local && (self.ctx.outer_frames.is_empty() || !self.has_link()) {
             return None;
+        }
+        if let Some(stop) = self.outer_row_shift(pos) {
+            return Some(stop);
         }
         if let Some(stop) = self.outer_suffix_count(pos) {
             return Some(stop);
@@ -804,6 +810,41 @@ mod tests {
             ["  OuterStrings209x9[L40 + L42 - 1 + Ord(L41 > Lookup0040B1.A[0])] := 'Hi';"]);
         assert_eq!(e.found.order, [12]);
         assert_eq!(e.ctx.index_views.len(), 2);
+    }
+
+    #[test]
+    fn forward_shift_checks_counter_edges_and_final_row_before_claiming_literal() {
+        let mut e = example(b"\x8b\x7e\x04\x36\xc6\x45\xd5\x01\x36\x8a\x45\xd6\x30\xe4\x8b\xd0\
+            \x36\x8a\x45\xd8\x30\xe4\x03\xc2\x48\x3c\x03\x77\x3c\x88\x46\xff\xeb\x03\xfe\x46\xff\
+            \x8a\x46\xff\x30\xe4\x40\x6b\xc0\x09\x8b\x7e\x04\x03\xf8\x81\xc7\x2f\xff\x16\x57\
+            \x8a\x46\xff\x30\xe4\x6b\xc0\x09\x8b\x7e\x04\x03\xf8\x81\xc7\x2f\xff\x16\x57\
+            \x6a\x08\x9a\x08\x00\x03\x00\x80\x7e\xff\x03\x75\xc9\xbf\x0c\x00\x0e\x57\
+            \x8b\x7e\x04\x81\xc7\x53\xff\x16\x57\x6a\x08");
+        e.ctx.allow_for = true;
+        e.ctx.frame_locals.insert(1, ("I".into(), "byte".into()));
+        for depth in [40, 42, 43] {
+            e.ctx.outer_frames.get_mut(&0).unwrap().insert(depth, (format!("L{depth}"), "byte".into()));
+        }
+        e.ctx.outer_buffers.entry(0).or_default().insert(200, ("Pad".into(), 36));
+        e.insns[39].raw[2] += 1;
+        assert_eq!(e.outer_string_assignment(0), None);
+        e.insns[39].raw[2] -= 1;
+        e.insns[33].raw[2] = 0xfe;
+        assert_eq!(e.outer_string_assignment(0), None);
+        e.insns[33].raw[2] = 0xff;
+        let body = e.insns[14].addr;
+        e.jumpers.get_mut(&body).unwrap().push(123);
+        assert_eq!(e.outer_string_assignment(0), None);
+        e.jumpers.get_mut(&body).unwrap().pop();
+        assert!(e.found.order.is_empty() && e.ctx.index_views.is_empty());
+        assert_eq!(e.outer_string_assignment(0), Some(44));
+        assert_eq!(e.found.order, [12]);
+        assert_eq!(e.found.flats[&0].1, [
+            "  L43 := 1;",
+            "  for I := L40 + L42 - 1 to 3 do",
+            "    OuterStrings209x9[I] := OuterStrings209x9[I + 1];",
+            "  OuterStrings209x9[4] := 'Hi';",
+        ]);
     }
 
     #[test]

@@ -94,6 +94,7 @@ impl Engine {
         let bounds = Bounds {
             save: inner + 7, compare: inner + 9, lower: lower.to_string(),
             upper: format!("{grid}[{r},0]"),
+            prefix: None,
         };
         let head = self.insns[start].addr;
         let flat = (x.addr, call.end());

@@ -6,11 +6,15 @@ use crate::s1b::Engine;
 use crate::s1b_help::value_param;
 use crate::s6::MInsn;
 
+#[path = "filtered_prefix.rs"]
+mod filtered_prefix;
+
 pub(super) struct Bounds {
     pub save: i64,
     pub compare: i64,
     pub lower: String,
     pub upper: String,
+    pub prefix: Option<filtered_prefix::Prefix>,
 }
 
 fn touches(ins: &MInsn, depth: i64) -> bool {
@@ -25,6 +29,9 @@ impl Engine {
         if !self.ctx.g_plus || code.first()?.raw.first() != Some(&0x8a) {
             return None;
         }
+        if matches!(code.get(2)?.raw.as_slice(), [0x2d, _, _]) {
+            return filtered_prefix::bounds(self, pos, code);
+        }
         if let [_, save, first, _, _, ..] = code {
             if save.raw.first() == Some(&0x88) {
                 let depth = self.frame_disp(pos, 0x8a, 0)?;
@@ -34,7 +41,7 @@ impl Engine {
                     return None;
                 }
                 return Some(Bounds {
-                    save: pos + 1, compare: pos + 3, lower: lower.to_string(), upper: upper.clone(),
+                    save: pos + 1, compare: pos + 3, lower: lower.to_string(), upper: upper.clone(), prefix: None,
                 });
             }
         }
@@ -61,6 +68,7 @@ impl Engine {
             save: pos + 8, compare: pos + 12,
             lower: format!("Byte(ShortInt({a}) + 1)"),
             upper: format!("Byte(ShortInt({a}) + ShortInt({b}) - 2)"),
+            prefix: None,
         })
     }
 
