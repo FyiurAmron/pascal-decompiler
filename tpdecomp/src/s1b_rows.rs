@@ -100,6 +100,8 @@ mod saved_byte_bound_tests;
 
 #[path = "saved_byte_for.rs"]
 mod saved_byte_for;
+#[path = "counted_rows.rs"]
+mod counted_rows;
 #[path = "saved_word_for.rs"]
 mod saved_word_for;
 
@@ -21325,6 +21327,10 @@ impl Engine {
 
     /// Twin of `attempt_for_local`: frame-local for loop.
     pub fn attempt_for_local(&mut self, pos: i64) -> RowVerdict {
+        self.frame_for_with_bounds(pos, None)
+    }
+
+    fn frame_for_with_bounds(&mut self, pos: i64, bounds: Option<saved_byte_for::Bounds>) -> RowVerdict {
         if !self.ctx.allow_for {
             return RowVerdict::Next;
         }
@@ -21342,7 +21348,7 @@ impl Engine {
         let mut shared_field = false;
         let mut local_start = None;
         let mut byte_kind = None;
-        let bounds = self.unsigned_byte_bounds(pos);
+        let bounds = bounds.or_else(|| self.unsigned_byte_bounds(pos));
         let word = self.saved_word_input(pos);
         let ordinal = self.outer_ordinal_bound(pos);
         if let Some(ref w) = word {

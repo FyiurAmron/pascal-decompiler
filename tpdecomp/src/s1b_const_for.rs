@@ -21,12 +21,21 @@ impl Engine {
         if back <= start + 4 { return None }
         let [call, cmp, jump] = self.insns.get(back - 2..=back)? else { return None };
         let &[0x80, 0x7e, d, limit] = cmp.raw.as_slice() else { return None };
-        if d != disp || first > limit || call.raw.first() != Some(&0xe8)
+        if d != disp || first > limit
             || !matches!(jump.raw.as_slice(), [0x75, _]) || jump.branch_target != Some(step.addr)
             || self.take(pos, jump.end() - init.addr)? != back as i64 + 1
             || self.insns[start..=back].windows(2).any(|p| p[0].end() != p[1].addr)
             || self.insns[start..=back].iter().any(|i| i.reloc || self.ctx.unlifted_sites.contains(&i.addr))
             || self.jumpers.get(&step.end())?.as_slice() != [skip.addr]
+        {
+            return None;
+        }
+        let header = format!("  for {counter} := {first} to {limit} do");
+        if header.len() > crate::s1b::STATEMENT_CAP { return None }
+        if call.raw.first() == Some(&0x75) && first > 0 {
+            return self.counted_rows(pos, back, depth, header);
+        }
+        if call.raw.first() != Some(&0xe8)
             || self.insns[start + 4..=back].iter().any(|i| self.label_addrs.contains(&i.addr))
         {
             return None;
@@ -43,8 +52,7 @@ impl Engine {
                 _ => return None,
             }
         }
-        let header = format!("  for {counter} := {first} to {limit} do");
-        if !read || header.len() > crate::s1b::STATEMENT_CAP { return None }
+        if !read { return None }
         self.found.fors.insert(init.addr, (step.end(), cmp.addr, jump.end(), header,
             Some(depth), false, None));
         self.consumed.extend(pos..pos + 3);
