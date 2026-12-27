@@ -120,7 +120,7 @@ mod tests {
 
     fn scan(bytes: &[u8]) -> Engine {
         let mut ctx = SpanCtx {
-            g_plus: true, system_seg: Some(9), body_end: bytes.len() as i64,
+            g_plus: true, rtl_safe: true, system_seg: Some(9), body_end: bytes.len() as i64,
             ..Default::default()
         };
         ctx.frame_locals.insert(2, ("I".into(), "word".into()));

@@ -149,6 +149,7 @@ mod tests {
         ].into());
         ctx.params.get_mut(&0).unwrap().drain(..3);
         ctx.ret_of_memo = None;
+        ctx.rtl_safe = true;
         ctx.system_seg = Some(7);
         let worker = b"\x8b\xdc\x8c\xda\x36\xc5\x77\x0a\x36\xc4\x7f\x06\
             \x36\x8b\x4f\x04\xfc\xf3\xa4\x8e\xda\xca\x0a\x00";

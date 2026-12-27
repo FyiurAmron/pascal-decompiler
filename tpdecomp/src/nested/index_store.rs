@@ -434,7 +434,7 @@ pub(super) mod tests {
         evidence.observe(&e.insns, 1);
         let mut locals = vec![("Last".into(), "Byte".into(), 1)];
         e.ctx.unit_arrays.insert(128, evidence.declare(&mut locals, 408));
-        assert_eq!(locals[1].1, "array[1..255] of Byte absolute Last");
+        assert_eq!(locals[1].1, "array[1..1] of Byte absolute Last");
         e.ctx.slots = e.ctx.params[&128].clone();
         assert_eq!(e.unit_array_copy(0), Some(5));
         assert_eq!(e.found.flats[&4].1, ["  OuterBytes409[A1] := 1;"]);

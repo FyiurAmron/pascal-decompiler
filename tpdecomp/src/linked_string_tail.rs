@@ -427,7 +427,7 @@ mod tests {
             0x8b, 0x7e, 4, 0x36, 0x8b, 0x7d, 4,
         ], &kinds);
         e.ctx.slots.insert(0, byte.clone());
-        e.ctx.nested_owners.insert(32, 64);
+        e.ctx.nested_owners.extend([(32, 64), (64, 128)]);
         e.ctx.params.insert(64, vec![byte, e.ctx.slots[1].clone()]);
         e.ctx.outer_frames.entry(32).or_default().insert(8, ("Line".into(), "string[7]".into()));
         assert_eq!(e.linked_string_tail(0), None); // shadowed parameter
