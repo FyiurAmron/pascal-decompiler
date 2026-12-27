@@ -26,6 +26,8 @@ pub(crate) mod fixed_strings;
 mod string_rows;
 #[path = "record_append.rs"]
 mod record_append;
+#[path = "record_string.rs"]
+mod record_string;
 pub(crate) use lookup_store::rebase_lookups;
 
 #[derive(Default)]
@@ -36,7 +38,7 @@ pub(crate) struct Layout {
     strings: HashMap<i64, outer_strings::Evidence>,
     fixed: HashMap<i64, fixed_strings::Evidence>,
     string_rows: HashMap<i64, std::collections::BTreeSet<(i64, i64)>>,
-    records: HashMap<i64, std::collections::BTreeSet<(i64, i64)>>,
+    records: HashMap<i64, std::collections::BTreeSet<(i64, i64, i64)>>,
     views: HashMap<i64, (Arrays, LocalDeclarations)>,
     pub(crate) used: HashSet<(i64, String)>,
 }
@@ -53,13 +55,15 @@ impl Layout {
                         layout.evidence.entry(owner).or_default().observe(&body.instructions, hops);
                         if hops == 2 {
                             layout.records.entry(owner).or_default().extend(
-                                body.instructions.windows(record_append::COUNT)
-                                    .filter_map(|code| record_append::shape(code, ctx)));
+                                body.instructions.iter().enumerate().filter_map(|(i, _)|
+                                    record_append::shape(&body.instructions[i..], ctx)));
                         }
                         layout.string_rows.entry(owner).or_default().extend(
                             body.instructions.iter().enumerate().filter_map(|(i, _)|
                                 string_rows::shape(&body.instructions[i..], ctx, hops)));
                         if hops == 1 {
+                            layout.records.entry(owner).or_default().extend(
+                                body.instructions.windows(10).filter_map(|code| record_string::destination(code, ctx)));
                             layout.matrices.entry(owner).or_default().extend(
                                 body.instructions.iter().enumerate().filter_map(|(i, _)|
                                     matrix_store::shape(&body.instructions[i..])));
@@ -220,6 +224,7 @@ impl Engine {
         }
         if let Some(stop) = self.unit_triple_store(pos)
             .or_else(|| self.unit_record_append(pos))
+            .or_else(|| self.unit_record_string(pos))
             .or_else(|| self.unit_string_shift(pos))
             .or_else(|| self.unit_matrix_store(pos))
             .or_else(|| self.cell_matrix_store(pos))

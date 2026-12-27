@@ -25,8 +25,9 @@ pub struct Arrays(
     pub(crate) BTreeMap<(i64, i64), String>,
     // One-based short strings keyed by buffer depth and string size.
     pub(crate) BTreeMap<(i64, i64), String>,
-    // One-based records containing a bounded string and two bytes.
-    pub(crate) BTreeMap<(i64, i64), String>,
+    // One-based records keyed by depth, stride and leading string capacity.
+    // Keep the declared alias separate from an optional field selector.
+    pub(crate) BTreeMap<(i64, i64, i64), (String, &'static str)>,
 );
 
 /// Absolute aliases consume no space. Return the temporary area and the
@@ -350,7 +351,7 @@ impl Arrays {
             || self.1.values().any(|name| name.eq_ignore_ascii_case(alias))
             || self.2.values().any(|name| name.eq_ignore_ascii_case(alias))
             || self.3.values().any(|name| name.eq_ignore_ascii_case(alias))
-            || self.4.values().any(|name| name.eq_ignore_ascii_case(alias))
+            || self.4.values().any(|(name, _)| name.eq_ignore_ascii_case(alias))
     }
 
     /// Render only the exact displacement and strides observed for this owner.
