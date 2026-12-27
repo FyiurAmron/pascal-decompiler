@@ -3093,6 +3093,7 @@ impl Engine {
         }
         if let Some(stop) = self.empty_or_literal_guard(pos)
             .or_else(|| self.deep_frame_guard(pos))
+            .or_else(|| self.deep_word_step(pos))
             .or_else(|| self.paired_word_zero_guards(pos))
             .or_else(|| self.deep_word_goto(pos))
             .or_else(|| self.positive_word_byte_call(pos))

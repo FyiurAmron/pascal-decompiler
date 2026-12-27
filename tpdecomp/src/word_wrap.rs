@@ -1,21 +1,72 @@
 use crate::s1b::{Engine, STATEMENT_CAP};
 
 impl Engine {
+    // The branch direction selects Inc or Dec of the compared cell.
+    fn frame_step_relation(&self, pos: i64, opcode: u8) -> Option<&'static str> {
+        let [cmp, branch, step] = self.insns.get(pos as usize..pos as usize + 3)? else {
+            return None;
+        };
+        let (update, rel) = match branch.raw.as_slice() {
+            [0x7e, _] if opcode == 0xfe => (0x08, ">"),
+            [0x7d, _] if opcode == 0xfe => (0x00, "<"),
+            [0x76, _] => (0x08, ">"),
+            [0x73, _] => (0x00, "<"),
+            _ => return None,
+        };
+        let [_, cell, offset @ .., _] = cmp.raw.as_slice() else { return None };
+        let [op, mode, disp @ ..] = step.raw.as_slice() else { return None };
+        if *op != opcode || *mode != ((*cell & 0xc7) | update) || disp != offset
+            || step.reloc || self.label_addrs.contains(&step.addr)
+        {
+            return None;
+        }
+        Some(rel)
+    }
+
+    // Deep Word locals use 83 /7 with a sign-extended immediate. Keep
+    // the step and any following nested call available to their own rows.
+    pub(super) fn deep_word_step(&mut self, pos: i64) -> Option<i64> {
+        let rows = self.insns.get(pos as usize..)?;
+        let cmp = rows.first()?;
+        let &[0x83, 0xbe, lo, hi, limit @ 0..=127] = cmp.raw.as_slice() else { return None };
+        let depth = -i64::from(i16::from_le_bytes([lo, hi]));
+        let (name, kind) = self.ctx.frame_locals.get(&depth)?;
+        let rel = self.frame_step_relation(pos, 0xff)?;
+        let branch = &rows[1];
+        let target = branch.branch_target?;
+        if depth <= 128 || kind != "word" || cmp.reloc || branch.reloc
+            || self.take(pos, rows[2].end() - cmp.addr)? != pos + 3
+        {
+            return None;
+        }
+        let text = format!("{name} {rel} {limit}");
+        let got = ("mem".into(), depth, i64::from(limit), true, 1, branch.mnemonic.clone(),
+                   target, branch.end() - cmp.addr);
+        if target == rows[2].end() || rows.get(3..5).is_some_and(|tail| {
+            tail[0].raw == [0x55] && matches!(tail[1].raw.as_slice(), [0xe8, _, _])
+                && target == tail[1].end()
+        }) {
+            return self.commit_cond(Some(got), pos, Some(&text));
+        }
+        let skip = rows.get(3)?;
+        if !matches!(skip.raw.as_slice(), [0xeb, 1..=127]) || skip.end() != target
+            || self.label_addrs.contains(&skip.addr)
+            || self.jumpers.get(&target)?.as_slice() != [branch.addr]
+        {
+            return None;
+        }
+        self.commit_cond_else(pos, &got, &text)
+    }
+
     // The short jump after a bounded Inc/Dec skips a second guard.
     // The jump and the nested guard's false edge share a join.
     pub(super) fn byte_step_else(&self, pos: i64) -> bool {
-        let Some([cmp, branch, step, skip]) = self.insns.get(pos as usize..pos as usize + 4)
+        let Some([cmp, branch, _, skip]) = self.insns.get(pos as usize..pos as usize + 4)
             else { return false };
         let Some(join) = skip.branch_target else { return false };
-        let update = match branch.raw.as_slice() {
-            [0x76 | 0x7e, _] => 0x08, // > lower bound: Dec
-            [0x73 | 0x7d, _] => 0x00, // < upper bound: Inc
-            _ => return false,
-        };
-        let [0xfe, mode, disp @ ..] = step.raw.as_slice() else { return false };
-        if *mode != ((cmp.raw[1] & 0xc7) | update) || disp != &cmp.raw[2..cmp.raw.len() - 1]
+        if self.frame_step_relation(pos, 0xfe).is_none()
             || branch.branch_target != Some(skip.end()) || skip.raw.first() != Some(&0xeb)
-            || step.reloc || self.label_addrs.contains(&step.addr) || self.label_addrs.contains(&skip.addr)
+            || self.label_addrs.contains(&skip.addr)
             || self.take(pos, skip.end() - cmp.addr) != Some(pos + 4)
             || self.jumpers.get(&skip.end()).is_none_or(|from| from.as_slice() != [branch.addr])
         {
@@ -110,6 +161,39 @@ mod tests {
         ctx.body_end = code.len() as i64;
         ctx.frame_locals.insert(4, ("X".into(), "word".into()));
         Engine::new(crate::s6::disassemble_rs(code, 0, &Default::default()), ctx, false)
+    }
+
+    #[test]
+    fn deep_word_steps_keep_the_inner_call_and_join() {
+        let code = b"\x83\xbe\x00\xff\x03\x76\x06\xff\x8e\x00\xff\xeb\x0f\
+                     \x83\xbe\xfe\xfe\x02\x76\x08\xff\x8e\xfe\xfe\x55\xe8\x00\x01\x90";
+        let check = |bytes: &[u8]| {
+            let mut e = engine(bytes);
+            e.ctx.frame_locals.insert(256, ("X".into(), "word".into()));
+            e.ctx.frame_locals.insert(258, ("Y".into(), "word".into()));
+            e.attempt_local_if(0);
+            e
+        };
+        let mut e = check(code);
+        assert_eq!(e.found.conds[&0], (28, "  if X > 3 then".into(), 7));
+        assert_eq!(e.found.elses[&0], (13, 28, 11));
+        e.attempt_local_if(4);
+        assert_eq!(e.found.conds[&13], (28, "  if Y > 2 then".into(), 20));
+        assert!(!e.consumed.contains(&6));
+        assert!(!e.consumed.contains(&8));
+
+        let mut inc = *code;
+        inc[5] = 0x73;
+        inc[8] = 0x86;
+        assert_eq!(check(&inc).found.conds[&0].1, "  if X < 3 then");
+        for (index, value) in [(4, 128), (6, 5), (8, 0x86), (9, 1)] {
+            let mut changed = *code;
+            changed[index] = value;
+            assert!(!check(&changed).found.conds.contains_key(&0));
+        }
+        let mut entered = code.to_vec();
+        entered.extend([0xeb, 0xee]); // external jump to the else arm
+        assert!(!check(&entered).found.conds.contains_key(&0));
     }
 
     #[test]
