@@ -40,26 +40,59 @@ impl Engine {
                 _ => None,
             };
         }
-        // A whole Word may be inside one anonymous byte buffer. Use
-        // its declared anchor, without changing the owner's frame.
+        let element = self.captured_element(hops, disp, 2)?;
+        Some(format!("{ty}((@{element})^)"))
+    }
+
+    // Keep the entire operand in one visible anonymous byte buffer.
+    pub(crate) fn captured_element(&self, hops: usize, disp: i64, width: i64) -> Option<String> {
         let mut child = self.own_start()?;
         let mut nearer = vec![&self.ctx.frame_buffers];
         for _ in 1..hops {
             nearer.push(self.ctx.outer_buffers.get(&child)?);
             child = *self.ctx.nested_owners.get(&child)?;
         }
-        let mut words = self.ctx.outer_buffers.get(&child)?.iter().filter_map(|(&depth, (name, size))| {
+        let mut elements = self.ctx.outer_buffers.get(&child)?.iter().filter_map(|(&depth, (name, size))| {
             let offset = depth + disp;
-            (offset >= 0 && offset + 2 <= *size).then_some((name, offset))
+            (offset >= 0 && offset + width <= *size).then_some((name, offset))
         });
-        let (name, offset) = words.next()?;
-        if words.next().is_some() || !(name.starts_with("Pad") || name == "Frame")
+        let (name, offset) = elements.next()?;
+        if elements.next().is_some() || !(name.starts_with("Pad") || name == "Frame")
             || nearer.iter().any(|m| m.values().any(|(n, _)| n.eq_ignore_ascii_case(name)))
             || self.ctx.frame_locals.values().any(|(n, _)| n.eq_ignore_ascii_case(name))
         {
             return None;
         }
-        Some(format!("{ty}((@{name}[{offset}])^)"))
+        Some(format!("{name}[{offset}]"))
+    }
+
+    // TPC retains the parent frame in DI through successive Word assignments.
+    pub(crate) fn captured_word_moves(&mut self, pos: i64) -> Option<i64> {
+        let code = self.insns.get(pos as usize..)?;
+        if code.first()?.raw != [0x8b, 0x7e, 4] || !self.has_link()
+            || !self.ctx.nested_owners.contains_key(&self.own_start()?)
+        {
+            return None;
+        }
+        let mut lines = Vec::new();
+        for pair in code[1..].chunks_exact(2) {
+            let (Some(src), Some(dst)) = (word(&pair[0], 0x8b), word(&pair[1], 0x89)) else { break };
+            let rhs = self.captured_element(1, src, 2)?;
+            let lhs = self.captured_element(1, dst, 2)?;
+            let line = format!("  Word((@{lhs})^) := Word((@{rhs})^);");
+            if line.len() > crate::s1b::STATEMENT_CAP { return None }
+            lines.push(line);
+        }
+        let count = 1 + 2 * lines.len();
+        if lines.is_empty() || code[..count].windows(2).any(|p| {
+            p[0].end() != p[1].addr || self.label_addrs.contains(&p[1].addr)
+        }) {
+            return None;
+        }
+        let stop = self.straight_group(pos, count)?;
+        self.consumed.extend(pos..stop);
+        self.found.flats.insert(code[0].addr, (code[count - 1].end(), lines));
+        Some(stop)
     }
 
     // Static TPC 7.0 retains DI through the second comparison and byte

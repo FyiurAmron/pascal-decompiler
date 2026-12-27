@@ -26,7 +26,60 @@ impl Engine {
         elements.next().is_none().then_some(element)
     }
 
+    // The static link supplies the buffer addresses. A far procedure in
+    // the same segment takes PUSH CS instead of a hidden link argument.
+    fn captured_buffer_far_call(&mut self, pos: i64) -> Option<i64> {
+        let rest = self.insns.get(pos as usize..)?;
+        let mut pointers = 0;
+        while self.outer_address_disp(pos + 4 * pointers as i64).is_some() {
+            pointers += 1;
+        }
+        if pointers == 0 { return None; }
+        let mut tail = 4 * pointers;
+        while push_immediate(rest.get(tail)?).is_some() {
+            tail += 1;
+        }
+        let code = rest.get(..tail + 2)?;
+        let call = &code[tail + 1];
+        if code[tail].raw != [0x0e] || !matches!(call.raw.as_slice(), [0xe8, _, _]) {
+            return None;
+        }
+        let target = call.branch_target?;
+        let slots = self.ctx.params.get(&target)?;
+        let flags = &code[4 * pointers..tail];
+        let bytes = (4 * pointers + 2 * flags.len()) as i64;
+        if slots.len() != pointers + flags.len() || self.ret_of.get(&target) != Some(&bytes)
+            || self.ctx.nested_owners.contains_key(&target)
+            || !self.span_set.contains(&target) || self.ctx.results.contains_key(&target)
+            || self.ctx.constructors.contains(&target) || self.ctx.declined_calls.contains_key(&call.addr)
+            || code.windows(2).any(|p| p[0].end() != p[1].addr || self.label_addrs.contains(&p[1].addr))
+        {
+            return None;
+        }
+        let mut args = Vec::new();
+        let mut offset = 6 + bytes;
+        for (i, slot) in slots.iter().enumerate() {
+            if slot.is_link || slot.is_var || slot.is_result { return None; }
+            if i < pointers {
+                if slot.size != 4 || slot.typename != "Pointer" { return None; }
+                let element = self.buffer_element(pos + 4 * i as i64, true)?;
+                args.push(format!("@{element}"));
+            } else {
+                if slot.typename != "Boolean" { return None; }
+                args.push(super::literal_call::argument(&flags[i - pointers], slot)?);
+            }
+            offset -= slot.size;
+            if slot.offset != offset { return None; }
+        }
+        let stop = self.straight_group(pos, code.len())?;
+        let name = own_name(&self.ctx, target);
+        self.commit_line(pos, stop, format!("  {name}({});", args.join(", ")))
+    }
+
     pub(super) fn linked_buffer_call(&mut self, pos: i64) -> Option<i64> {
+        if self.insns.get(pos as usize)?.raw == [0x8b, 0x7e, 4] {
+            if let Some(stop) = self.captured_buffer_far_call(pos) { return Some(stop); }
+        }
         let rest = self.insns.get(pos as usize..)?;
         let outer = rest.first()?.raw == [0x8b, 0x7e, 4];
         let global = rest[0].raw.first() == Some(&0xbf);
@@ -37,9 +90,12 @@ impl Engine {
         let single = !global && push_immediate(rest.get(width)?).is_some();
         let tail = if single { width } else { 2 * width };
         let value = rest.get(tail)?;
-        let code = rest.get(..tail + if single && outer { 4 } else { 3 })?;
+        // A child taking only var arguments gets BP immediately after the addresses.
+        let refs = outer && value.raw == [0x55];
+        let link = tail + usize::from(!refs);
+        let code = rest.get(..link + if single && outer { 3 } else { 2 })?;
         let call = code.last()?;
-        let (target, end) = self.scalar_link_target(pos as usize + tail + 1)?;
+        let (target, end) = self.scalar_link_target(pos as usize + link)?;
         let stop = pos + code.len() as i64;
         if end != call.end() || call.branch_target != Some(target)
             || !self.span_set.contains(&target) || self.ctx.results.contains_key(&target)
@@ -52,11 +108,37 @@ impl Engine {
             return None;
         }
         let slots = self.ctx.params.get(&target)?;
-        let [args @ .., scalar, hidden] = slots.as_slice() else { return None };
+        let (hidden, visible) = slots.split_last()?;
         if (hidden.offset, hidden.size, hidden.typename.as_str()) != (4, 2, "Word")
-            || !hidden.is_link || hidden.is_var || scalar.offset != 6 || scalar.size != 2 || scalar.is_link || scalar.is_var
-            || !matches!(scalar.typename.as_str(), "Boolean" | "Byte")
+            || !hidden.is_link || hidden.is_var
             || slots.iter().any(|s| s.is_result)
+        {
+            return None;
+        }
+        if refs {
+            let [first, second] = visible else { return None };
+            if !self.has_link() || !self.ctx.nested_owners.contains_key(&self.own_start()?)
+                || self.ret_of.get(&target) != Some(&10) || (first.offset, second.offset) != (10, 6)
+                || visible.iter().any(|s| !s.is_var || s.size != 4 || s.is_link)
+            {
+                return None;
+            }
+            let argument = |at, ty: &str| {
+                let disp = self.outer_address_disp(at)?;
+                match ty {
+                    "Byte" => self.captured_element(1, disp, 1),
+                    "Word" => Some(format!("Word((@{})^)", self.captured_element(1, disp, 2)?)),
+                    _ => None,
+                }
+            };
+            let a = argument(pos, &first.typename)?;
+            let b = argument(pos + 4, &second.typename)?;
+            let name = own_name(&self.ctx, target);
+            return self.commit_line(pos, stop, format!("  {name}({a}, {b});"));
+        }
+        let (scalar, args) = visible.split_last()?;
+        if scalar.offset != 6 || scalar.size != 2 || scalar.is_link || scalar.is_var
+            || !matches!(scalar.typename.as_str(), "Boolean" | "Byte")
             || args.iter().any(|s| s.size != 4 || s.is_link)
         {
             return None;
@@ -186,6 +268,104 @@ mod tests {
 
     // TPC 7.0 G+: @Data[4] is 296 bytes below the owner's BP.
     const SIBLING: &[u8] = b"\x8b\x7e\x04\x81\xc7\xd8\xfe\x16\x57\x6a\0\x8b\x7e\x04\x57\xe8\xce\xff";
+
+    fn child_call() -> Engine {
+        let code = b"\x8b\x7e\x04\x81\xc7\xd8\xfe\x16\x57\
+            \x8b\x7e\x04\x81\xc7\x00\xff\x16\x57\x55\xe8\xca\xff\
+            \x8b\x7e\x04\x36\x8b\x85\xd8\xfe\x36\x89\x85\x00\xff\
+            \x36\x8b\x85\xda\xfe\x36\x89\x85\x02\xff";
+        let mut e = scan(32, code);
+        e.ctx.nested_owners.insert(0, 32);
+        e.ctx.outer_buffers.insert(32, [(300, ("Pad2".into(), 64))].into());
+        let args = e.ctx.params.get_mut(&0).unwrap();
+        for (slot, (offset, ty)) in args.iter_mut().zip([(10, "Byte"), (6, "Word")]) {
+            slot.offset = offset;
+            slot.size = 4;
+            slot.typename = ty.into();
+            slot.is_var = true;
+        }
+        e.ret_of.insert(0, 10);
+        e
+    }
+
+    #[test]
+    fn child_takes_captured_references_then_word_moves_share_di() {
+        let mut e = child_call();
+        assert_eq!(e.attempt_near_call(0), RowVerdict::Commit(10));
+        assert_eq!(e.found.flats[&32].1, ["  P0000(Pad2[4], Word((@Pad2[44])^));"]);
+        assert_eq!(e.attempt_bundle_rows(10, false), RowVerdict::Commit(15));
+        assert_eq!(e.found.flats[&54].1, [
+            "  Word((@Pad2[44])^) := Word((@Pad2[4])^);",
+            "  Word((@Pad2[46])^) := Word((@Pad2[6])^);",
+        ]);
+    }
+
+    #[test]
+    fn captured_words_need_visible_storage_and_unbroken_link() {
+        for case in 0..5 {
+            let mut e = child_call();
+            match case {
+                0 => e.ctx.params.get_mut(&0).unwrap()[1].is_var = false,
+                1 => { e.ctx.nested_owners.insert(0, 128); }
+                2 => { e.ctx.frame_buffers.insert(100, ("pad2".into(), 100)); }
+                3 => e.ctx.outer_buffers.get_mut(&32).unwrap().get_mut(&300).unwrap().1 = 45,
+                _ => { e.label_addrs.extend([e.insns[4].addr, e.insns[13].addr]); }
+            }
+            assert_eq!(e.linked_buffer_call(0), None);
+            if case >= 2 { assert_eq!(e.captured_word_moves(10), None); }
+            assert!(e.consumed.is_empty());
+        }
+    }
+
+    fn far_call(pointers: usize, flags: &[u8]) -> Engine {
+        let mut code = Vec::new();
+        let mut slots = Vec::new();
+        let mut offset = 6 + (4 * pointers + 2 * flags.len()) as i64;
+        for i in 0..pointers + flags.len() {
+            let (size, kind) = if i < pointers {
+                code.extend_from_slice(&SIBLING[..9]);
+                code[9 * i + 5] += i as u8;
+                (4, "Pointer")
+            } else {
+                code.extend([0x6a, flags[i - pointers]]);
+                (2, "Boolean")
+            };
+            offset -= size;
+            slots.push(ParamSlotMirror {
+                offset, size, typename: kind.into(), capacity: None,
+                is_var: false, is_link: false, is_result: false,
+            });
+        }
+        code.extend([0x0e, 0xe8]);
+        code.extend((-(code.len() as i16) - 34).to_le_bytes());
+        let mut e = scan(32, &code);
+        e.ctx.nested_owners.remove(&0);
+        e.ctx.params.insert(0, slots);
+        e.ret_of.insert(0, (4 * pointers + 2 * flags.len()) as i64);
+        e
+    }
+
+    #[test]
+    fn far_call_uses_captured_buffers_without_passing_a_link() {
+        let mut e = far_call(2, &[0, 1]);
+        assert_eq!(e.attempt_near_call(0), RowVerdict::Commit(12));
+        assert_eq!(e.found.flats[&32].1, ["  P0000(@Data[4], @Data[5], False, True);"]);
+        let mut e = far_call(1, &[]);
+        assert_eq!(e.attempt_near_call(0), RowVerdict::Commit(6));
+        assert_eq!(e.found.flats[&32].1, ["  P0000(@Data[4]);"]);
+    }
+
+    #[test]
+    fn far_call_needs_canonical_flags_and_uninterrupted_arguments() {
+        assert_eq!(far_call(1, &[2]).linked_buffer_call(0), None);
+        let mut e = far_call(1, &[0]);
+        e.ctx.params.get_mut(&0).unwrap()[0].is_var = true;
+        assert_eq!(e.linked_buffer_call(0), None);
+        let mut e = far_call(2, &[0]);
+        e.label_addrs.insert(e.insns[4].addr);
+        assert_eq!(e.linked_buffer_call(0), None);
+        assert!(e.consumed.is_empty());
+    }
 
     #[test]
     fn pointer_and_flag_use_the_correct_frame() {

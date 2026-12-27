@@ -1,4 +1,4 @@
-//! Conditional single-byte steps indexed by a local Word. TPC reloads
+//! Byte stores and conditional steps indexed by a local Word. TPC reloads
 //! DI for each access, including the write in the taken arm.
 use crate::s1b::{Engine, STATEMENT_CAP};
 
@@ -70,6 +70,9 @@ impl Engine {
     }
 
     pub(super) fn buffer_step(&mut self, pos: i64) -> Option<i64> {
+        if self.insns.get(pos as usize)?.raw == [0x8b, 0x7e, 4] {
+            return self.captured_word_moves(pos);
+        }
         if self.insns.get(pos as usize)?.raw.starts_with(&[0x8b, 0x86]) {
             return self.outer_buffer_step(pos);
         }
@@ -80,6 +83,16 @@ impl Engine {
         if index <= 128 || ty != "word" { return None; }
         let depth = |a, b| -i64::from(i16::from_le_bytes([a, b]));
         let (at, base, other, literal) = match v.get(1)?.raw.as_slice() {
+            // A separately recovered for loop can leave just the store.
+            // Use an existing zero-based array, without inferring its extent.
+            &[0xc6, 0x83, a, b, value] => {
+                let base = depth(a, b);
+                if base <= 128 { return None; }
+                let (buffer, _) = self.ctx.frame_buffers.get(&base)?;
+                let line = format!("  {buffer}[{counter}] := {value};");
+                let stop = self.straight_group(pos, 2)?;
+                return self.commit_line(pos, stop, line);
+            }
             &[0x80, 0xbb, a, b, n] => (2, depth(a, b), None, Some(n)),
             &[0x8a, 0x83, a, b] if v.get(2)?.raw == v[0].raw => {
                 let &[0x3a, 0x83, c, d] = v.get(3)?.raw.as_slice() else { return None };
@@ -155,6 +168,31 @@ fn nested_buffer_steps_require_visible_matching_buffers() {
         \x8b\x86\xfc\xfe\x8b\xf0\xd1\xe0\x01\xf0\x03\xc2\x89\x86\x00\xff");
     assert_eq!(e.buffer_step(0), Some(12));
     assert_eq!(e.found.flats[&0].1, ["  I := K * 3 + J mod 3;"]);
+}
+
+#[cfg(test)]
+#[test]
+fn immediate_store_requires_a_known_buffer_and_word_index() {
+    let bytes = b"\x8b\xbe\x00\xff\xc6\x83\x00\xfe\xff";
+    let mut ctx = crate::s1b::SpanCtx {
+        g_plus: true, body_end: bytes.len() as i64, ..Default::default()
+    };
+    ctx.frame_buffers.insert(512, ("Data".into(), 256));
+    ctx.frame_locals.insert(256, ("I".into(), "word".into()));
+    let scan = || Engine::new(crate::s6::disassemble_rs(bytes, 0, &Default::default()), ctx.clone(), false);
+    let mut ok = scan();
+    assert_eq!(ok.buffer_step(0), Some(2));
+    assert_eq!(ok.found.flats[&0].1, ["  Data[I] := 255;"]);
+    let mut interior = scan();
+    interior.insns[1].raw[2] ^= 1;
+    let mut narrow = scan();
+    narrow.ctx.frame_locals.get_mut(&256).unwrap().1 = "byte".into();
+    let mut relocated = scan();
+    relocated.insns[1].reloc = true;
+    for mut bad in [interior, narrow, relocated] {
+        assert_eq!(bad.buffer_step(0), None);
+        assert!(bad.consumed.is_empty());
+    }
 }
 
 #[cfg(test)]
