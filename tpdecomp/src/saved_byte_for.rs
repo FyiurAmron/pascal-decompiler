@@ -29,20 +29,61 @@ fn changes_counter(ins: &MInsn, depth: i64) -> bool {
 }
 
 impl Engine {
-    // TPC 7 G+ saves the length byte directly from the enclosing frame.
+    // A previous concatenation can occupy the full scratch string.
+    // Its last character then hides the next loop's saved byte from
+    // partition_locals. saved_byte_edges checks the byte's lifetime.
+    pub(super) fn expired_string_bound(&self, depth: i64) -> bool {
+        let temp = self.ctx.sub_sp;
+        depth + 255 == temp && self.ctx.frame_ws.first() == Some(&1)
+            && self.ctx.chain_temps.contains(&(temp, 1))
+            && self.ctx.frame_locals.get(&temp).is_some_and(|(_, kind)| kind == "string")
+            && !self.ctx.frame_locals.contains_key(&depth)
+    }
+
+    // TPC 7 G+ saves the length byte directly from this or an enclosing frame.
     // The JG guard selects ShortInt for both the counter and Length.
-    pub(super) fn captured_length_bound(&self, pos: i64) -> Option<(i64, String)> {
+    pub(super) fn signed_length_bound(&self, pos: i64) -> Option<(i64, String)> {
         let code = self.insns.get(pos as usize..)?;
-        if !self.ctx.g_plus {
+        if !self.ctx.g_plus || code.len() < 5 {
             return None;
         }
-        let hops = super::matrix_call::link(code)?;
-        let disp = super::matrix_call::ss(code.get(hops)?, 0x8a, 0x45)?;
-        if !matches!(code.get(hops + 4)?.raw.as_slice(), [0x7f, _]) || !self.has_link() {
+        let (hops, name) = if let Some(depth) = self.frame_disp(pos, 0x8a, 0) {
+            if depth >= self.frame_disp(pos + 1, 0x88, 0)? {
+                return None;
+            }
+            (0, self.frame_string(depth)?.1)
+        } else {
+            let hops = super::matrix_call::link(code)?;
+            let disp = super::matrix_call::ss(code.get(hops)?, 0x8a, 0x45)?;
+            if !self.has_link() {
+                return None;
+            }
+            (hops, self.ancestor_string_slot(hops, disp)?.0)
+        };
+        if !matches!(code.get(hops + 4)?.raw.as_slice(), [0x7f, _]) {
             return None;
         }
-        let (name, _) = self.ancestor_string_slot(hops, disp)?;
         Some((pos + hops as i64 + 1, format!("Length({name})")))
+    }
+
+    // TPC widens the captured byte before adding one, then saves only
+    // AL. The signed guard selects ShortInt for the loop counter too.
+    pub(super) fn captured_successor_bound(&self, pos: i64) -> Option<String> {
+        let [link, load, widen, inc, _, _, _, guard, ..] = self.insns.get(pos as usize..)? else {
+            return None;
+        };
+        if link.raw != [0x8b, 0x7e, 4] || widen.raw != [0x98] || inc.raw != [0x40]
+            || !matches!(guard.raw.as_slice(), [0x7c, _])
+            || !self.ctx.g_plus || !self.has_link()
+        {
+            return None;
+        }
+        let (name, kind) = self.outer_local(super::matrix_call::ss(load, 0x8a, 0x45)?)?;
+        match kind.as_str() {
+            "byte" => Some(format!("ShortInt({name}) + 1")),
+            "shortint" => Some(format!("{name} + 1")),
+            _ => None,
+        }
     }
 
     // Length of a captured string-array element. TPC leaves the length
@@ -228,7 +269,7 @@ impl Engine {
             return false;
         }
         match (unsigned, guard.raw.as_slice(), back.raw.as_slice()) {
-            (true, [0x77, _], [0x75, _]) | (false, [0x7f, _], [0x75, _])
+            (true, [0x77, _], [0x75, _]) | (false, [0x7f | 0x7c, _], [0x75, _])
                 if guard.branch_target == Some(exit) => {}
             (true, [0x76, 3], [0xe9, _, _]) | (false, [0x7e, 3], [0xe9, _, _]) => {
                 let escape = at(compare + 2);
@@ -332,6 +373,44 @@ mod tests {
             ..Default::default()
         };
         Engine::new(body, ctx, false)
+    }
+
+    #[test]
+    fn signed_length_can_reuse_the_last_byte_of_a_concat_temp() {
+        let code = b"\x8d\xbe\xf8\xfe\x16\x57\
+                     \x8a\x46\xf8\x88\x46\xf7\xb0\x01\
+                     \x3a\x46\xf7\x7f\x16\x88\x46\xff\xeb\x03\xfe\x46\xff\
+                     \x8a\x46\xff\xa2\x50\x00\x8a\x46\xff\x3a\x46\xf7\x75\xef";
+        let mut e = scan(code, 264);
+        let mut evidence = FrameEvidence::default();
+        evidence.operations.insert(264);
+        evidence.caps.insert(8, 6);
+        e.ctx.frame_locals = partition_locals(&e.insns, 264, 0, &evidence).unwrap().1;
+        assert!(!e.ctx.frame_locals.contains_key(&9));
+        e.ctx.frame_ws = vec![1];
+        assert_eq!(e.attempt_for_local(3), RowVerdict::Next);
+        e.ctx.chain_temps.push((264, 1));
+        assert_eq!(e.attempt_for_local(3), RowVerdict::Commit(11));
+        let mut decls = vec![];
+        trim_local_declarations(&e.insns, &e.ctx, &e.found, &[], 0, &mut decls, true, &evidence).unwrap();
+        assert_eq!(decls, vec![("L1".into(), "Byte".into(), 1), ("L8".into(), "string[6]".into(), 7)]);
+    }
+
+    #[test]
+    fn signed_local_length_requires_a_string_and_clean_load() {
+        let code = b"\x8a\x46\xf8\x88\x46\xf7\xb0\x01\
+                     \x3a\x46\xf7\x7f\x16\x88\x46\xff\xeb\x03\xfe\x46\xff\
+                     \x8a\x46\xff\xa2\x50\x00\x8a\x46\xff\x3a\x46\xf7\x75\xef";
+        let mut e = scan(code, 9);
+        assert_eq!(e.attempt_for_local(0), RowVerdict::Next);
+        e.ctx.frame_locals.insert(8, ("S".into(), "string".into()));
+        e.insns[0].reloc = true;
+        assert_eq!(e.attempt_for_local(0), RowVerdict::Next);
+        e.insns[0].reloc = false;
+        assert_eq!(e.attempt_for_local(0), RowVerdict::Commit(8));
+        assert_eq!(e.found.fors[&0].3, "  for ShortInt(L1) := 1 to ShortInt(Length(S)) do");
+        assert_eq!(e.found.fors[&0].6, Some(9));
+        assert!(!e.consumed.contains(&8));
     }
 
     #[test]

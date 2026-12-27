@@ -21466,8 +21466,9 @@ impl Engine {
         let bounds = bounds.or_else(|| self.unsigned_byte_bounds(pos));
         let word = self.saved_word_input(pos);
         let ordinal = self.outer_ordinal_bound(pos);
-        let captured = self.captured_length_bound(pos);
+        let signed_length = self.signed_length_bound(pos);
         let row = self.signed_row_bound(pos);
+        let successor = self.captured_successor_bound(pos);
         if let Some(ref w) = word {
             limit = Some(w.upper.clone());
             cur = w.save;
@@ -21479,7 +21480,7 @@ impl Engine {
             byte_kind = Some("byte");
             limit = Some(b.text.clone());
             cur = b.save;
-        } else if let Some((save, text)) = &captured {
+        } else if let Some((save, text)) = &signed_length {
             byte_kind = Some("byte");
             limit = Some(text.clone());
             cur = *save;
@@ -21487,6 +21488,10 @@ impl Engine {
             byte_kind = Some("byte");
             limit = Some(text.clone());
             cur += 5;
+        } else if let Some(text) = &successor {
+            byte_kind = Some("shortint");
+            limit = Some(text.clone());
+            cur += 4;
         } else if self.ctx.g_plus && !load.reloc && cur + 8 <= n
             && matches!(load.raw.as_slice(), [0xa0, _, _])
             && self.frame_disp(cur + 1, 0x88, 0).is_some()
@@ -21686,7 +21691,7 @@ impl Engine {
             }
         }
         let near_byte = byte && matches!(jcc.raw.as_slice(), [0x7e | 0x76, 3]);
-        if byte && (near_byte || bounds.is_some() || captured.is_some()) && !self.saved_byte_edges(
+        if byte && (near_byte || bounds.is_some() || signed_length.is_some() || successor.is_some()) && !self.saved_byte_edges(
             pos, head_stop, tail_pos, end_pos, compare, idepth, ldepth, bounds.is_some(),
         ) {
             return RowVerdict::Next;
@@ -21694,7 +21699,8 @@ impl Engine {
         if byte && (idepth >= ldepth || ldepth > self.ctx.sub_sp || head_stop == tail_pos
             || (!near_byte && (!matches!(jcc.raw.as_slice(), [0x77 | 0x7f | 0x72 | 0x7c, _])
                 || !matches!(last.raw.as_slice(), [0x75, _])))
-            || !self.ctx.frame_locals.get(&ldepth).is_some_and(|(_, kind)| kind == "byte" || kind == "shortint")
+            || !(self.ctx.frame_locals.get(&ldepth).is_some_and(|(_, kind)| kind == "byte" || kind == "shortint")
+                || signed_length.is_some() && self.expired_string_bound(ldepth))
             || self.jumpers.get(&loop_top).is_none_or(|sources| sources.as_slice() != [last.addr])
             || self.jumpers.get(&body_start).is_none_or(|sources| sources.as_slice() != [skip.addr])
             || (pos..head_stop).chain(tail_pos..end_pos).any(|k| {
@@ -21772,6 +21778,13 @@ impl Engine {
                         }) || self.found.conds.iter().any(|(&start, (stop, _, header_end))| {
                             (start..*header_end).contains(origin) && *stop == load.addr
                         })))
+                    // A captured Exit guard skips its epilogue jump and
+                    // lands exactly at the following bound's link load.
+                    && !(successor.is_some() && *target == load.addr && pos >= 2
+                        && *origin == self.insns[pos as usize - 2].addr
+                        && self.found.gotos.iter().any(|(&start, (dest, _, stop))| {
+                            *dest == self.ctx.body_end && *stop == load.addr && start <= *origin
+                        }))
                     && !(byte && *target == load.addr && self.found.fors.iter().any(|(&head, row)| {
                         row.0 == load.addr && end <= row.1 && (head..row.0).contains(origin)
                     }))

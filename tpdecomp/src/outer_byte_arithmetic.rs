@@ -617,6 +617,34 @@ mod tests {
     }
 
     #[test]
+    fn captured_signed_successor_after_exit_needs_private_bound() {
+        use crate::s1b::RowVerdict;
+        let mut bytes = b"\x8b\x7e\x04\x36\x80\xbd\x27\xf7\x02\x75\x03\xe9\x80\x00\
+            \x8b\x7e\x04\x36\x8a\x85\x27\xf7\x98\x40\x88\x46\xfe\xb0\x06\x3a\x46\xfe\
+            \x7c\x14\x88\x46\xff\xeb\x03\xfe\x4e\xff\xfe\x06\x51\x00\
+            \x8a\x46\xff\x3a\x46\xfe\x75\xf1".to_vec();
+        bytes.resize(142, 0x90);
+        let mut ctx = example().ctx;
+        ctx.body_end = 152;
+        ctx.allow_for = true;
+        ctx.sub_sp = 2;
+        ctx.frame_locals.insert(2, ("Tmp".into(), "byte".into()));
+        let mut e = Engine::new(crate::s6::disassemble_rs(&bytes, 10, &Default::default()), ctx, false);
+        assert_eq!(e.attempt_for_local(4), RowVerdict::Next);
+        assert_eq!(e.outer_byte_arithmetic(0), Some(4));
+        e.insns[6].raw[0] = 0x99;
+        assert_eq!(e.attempt_for_local(4), RowVerdict::Next);
+        e.insns[6].raw[0] = 0x98;
+        e.ctx.param_temps.insert(2, Default::default());
+        assert_eq!(e.attempt_for_local(4), RowVerdict::Next);
+        e.ctx.param_temps.clear();
+        assert_eq!(e.attempt_for_local(4), RowVerdict::Commit(15));
+        assert_eq!(e.found.fors[&24].3, "  for ShortInt(A) := 6 downto ShortInt(B) + 1 do");
+        assert_eq!(e.found.fors[&24].6, Some(2));
+        assert!(!e.consumed.contains(&15));
+    }
+
+    #[test]
     fn captured_exit_requires_byte_and_epilogue() {
         let mut bytes = vec![
             0x8b,0x7e,4, 0x36,0x80,0xbd,0x27,0xf7,2, 0x75,3, 0xe9,128,0,
