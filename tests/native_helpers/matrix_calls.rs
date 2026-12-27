@@ -221,6 +221,27 @@ fn local_words_share_a_signed_row_and_forward_a_pointer() {
     let mut e = fixture(0x956d, 45);
     assert_eq!(e.attempt_param_call(0), RowVerdict::Commit(14));
     assert!(e.found.flats[&0x956d].1[0].ends_with(", W009E[0], L132);"));
+    // Static TPC 7.0 -B -GD reproduced the byte guards with a constant
+    // buffer subscript. The indexed arguments overwrite the parent's DI.
+    for (at, depth, size, pad) in [(0x9562, 5784, 1182, "Pad4"), (0x9640, 6550, 764, "Pad6")] {
+        let mut e = fixture(at, 56);
+        e.ctx.outer_buffers.insert(0x91b1, [(depth, (pad.into(), size))].into());
+        assert_eq!(e.attempt_near_call(0), RowVerdict::Commit(3));
+        assert_eq!(e.found.conds[&at].1, format!("  if {pad}[{}] <> 0 then", size - 1));
+        assert_eq!(e.attempt_param_call(3), RowVerdict::Commit(17));
+    }
+    for fault in 0..4 {
+        let mut e = fixture(0x9562, 56);
+        e.ctx.outer_buffers.insert(0x91b1, [(5784, ("Pad4".into(), 1182))].into());
+        match fault {
+            0 => { e.ctx.frame_buffers.insert(500, ("Pad4".into(), 20)); }
+            1 => e.insns[5].raw[1] = 0xc0, // IMUL AX leaves DI live
+            2 => { e.label_addrs.insert(e.insns[6].addr); }
+            _ => e.insns[2].branch_target = Some(e.insns[16].addr),
+        }
+        assert_eq!(e.unit_link_updates(0), None);
+        assert!(e.found.conds.is_empty() && e.consumed.is_empty());
+    }
     for fault in 0..4 {
         let mut e = fixture(0x94f8, 53);
         match fault {
@@ -317,6 +338,13 @@ fn nested_coordinates_with_and_without_pointer_payload() {
         assert_eq!(e.attempt_param_call(0), RowVerdict::Commit(11));
         let name = format!("Words{base}x10");
         assert_eq!(e.found.flats[&at].1[0], format!("  P03B8({name}[ShortInt(L403),3], {name}[ShortInt(L403),4]);"));
+    }
+    for (at, depth) in [(0x9772, 4602), (0x979c, 5786)] {
+        let mut e = fixture(at, 42);
+        e.ctx.outer_frames.get_mut(&0x91b1).unwrap().insert(depth, ("Flag".into(), "byte".into()));
+        assert_eq!(e.attempt_near_call(0), RowVerdict::Commit(3));
+        assert_eq!(e.found.conds[&at].1, "  if Flag <> 0 then");
+        assert_eq!(e.attempt_param_call(3), RowVerdict::Commit(14));
     }
     let mut e = fixture(0x991d, 71);
     assert_eq!(e.attempt_param_call(0), RowVerdict::Commit(27));
