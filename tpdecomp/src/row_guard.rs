@@ -160,6 +160,32 @@ impl Engine {
         (tests.len() >= 2).then_some(tests)
     }
 
+    // The local bound short-circuits the indexed read. Both comparisons
+    // must leave through the same exit, past the jump back to the bound.
+    pub(crate) fn bounded_row_while(&mut self, pos: i64) -> Option<i64> {
+        if self.ctx.unit_arrays.is_empty()
+            || !self.insns.get(pos as usize)?.raw.starts_with(&[0x80, 0x7e])
+        {
+            return None;
+        }
+        let bound = self.row_test(pos, true)?;
+        let field = self.row_test(bound.stop, false)?;
+        let key = field.key?;
+        let header = self.insns.get(pos as usize..field.stop as usize)?;
+        if bound.target != field.target
+            || header.iter().any(|i| i.reloc || self.ctx.unlifted_sites.contains(&i.addr))
+            || header.windows(2).any(|p| p[0].end() != p[1].addr)
+        {
+            return None;
+        }
+        let text = format!("({} {} {}) and ({} {} {})",
+            bound.left, bound.skip, bound.right, field.left, field.skip, field.right);
+        let length = header.last()?.end() - bound.start;
+        let stop = self.commit_while_body(pos, &text, bound.target, length)?;
+        self.found.array_refs.insert(key);
+        Some(stop)
+    }
+
     pub(super) fn unit_row_guard(&mut self, pos: i64) -> Option<i64> {
         if !self.ctx.g_plus || !self.has_link() {
             return None;
@@ -203,9 +229,18 @@ impl Engine {
             let jump = &self.insns[tail as usize];
             let join = jump.branch_target?;
             if self.consumed.contains(&tail) || s1a::shortenable_jump(jump)
-                || self.cond_crossed(first, join) || self.label_addrs.contains(&jump.addr)
+                || self.cond_crossed(first, join)
             {
                 return None;
+            }
+            // A nested case or if can end at the jump over the else.
+            // emit_arms places its label inside the then arm, so every
+            // incoming edge must originate in that arm.
+            if self.label_addrs.contains(&jump.addr) {
+                let origins = self.jumpers.get(&jump.addr)?;
+                if origins.is_empty() || origins.iter().any(|from| !(body..jump.addr).contains(from)) {
+                    return None;
+                }
             }
             self.consumed.insert(tail);
             self.found.elses.insert(first, (miss, join, jump.addr));
@@ -269,6 +304,28 @@ mod tests {
     }
 
     #[test]
+    fn bounded_row_scan_preserves_the_body_and_checks_both_exits() {
+        let bytes = [
+            b"\x80\x7e\xff\x06\x7f\x1e".as_slice(), ROW,
+            b"\x36\x80\xbd\x27\xdb\x00\x74\x05\xfe\x46\xff\xeb\xdc",
+        ].concat();
+        let mut e = scan(&bytes);
+        let field = e.unit_row_field(2).unwrap();
+        assert_eq!(e.attempt_while(0), RowVerdict::Commit(10));
+        assert_eq!(e.found.conds[&0], (36,
+            format!("  while (ShortInt(L1) <= 6) and ({} <> 0) do", field.text), 31));
+        assert!(e.found.array_refs.contains(&field.key));
+        assert!(!e.consumed.contains(&10) && e.found.dropped.contains(&11));
+        for offset in [5, 30, 35] {
+            let mut bad = bytes.clone();
+            bad[offset] -= 1;
+            let mut e = scan(&bad);
+            assert_eq!(e.attempt_while(0), RowVerdict::Next);
+            assert!(e.found.array_refs.is_empty() && e.consumed.is_empty());
+        }
+    }
+
+    #[test]
     fn packed_row_case_keeps_the_selector_across_misses() {
         // TPC 7.0 {$G+}: P70CA's row selector, shortened to two arms.
         let bytes = [
@@ -292,6 +349,29 @@ mod tests {
             assert_eq!(e.attempt_case(0), RowVerdict::Next);
             assert!(e.found.array_refs.is_empty() && e.consumed.is_empty());
         }
+    }
+
+    #[test]
+    fn nested_case_exits_can_share_the_row_else_jump() {
+        let bytes = [
+            ROW, b"\x36\x80\xbd\x24\xdb\x01\x75\x2a",
+            ROW, b"\x36\x8a\x85\x26\xdb",
+            b"\x3c\x06\x75\x06\xc6\x46\xfe\x00\xeb\x08",
+            b"\x3c\x0d\x75\x04\xc6\x46\xfe\x01",
+            b"\xeb\x04\xc6\x46\xfe\x02",
+        ].concat();
+        let mut e = scan(&bytes);
+        assert_eq!(e.unit_row_guard(0), Some(8));
+        assert_eq!(e.found.elses[&0], (67, 71, 65));
+        assert_eq!(e.attempt_case(8), RowVerdict::Commit(15));
+        assert_eq!(e.found.cases[&25].1, 65);
+
+        // An edge back from the else arm would enter the then arm.
+        let mut bad = bytes;
+        bad[67..].copy_from_slice(b"\x90\x90\xeb\xfa");
+        let mut e = scan(&bad);
+        assert_eq!(e.unit_row_guard(0), None);
+        assert!(e.found.elses.is_empty() && e.consumed.is_empty());
     }
 
     #[test]
