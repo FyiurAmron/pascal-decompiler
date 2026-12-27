@@ -9,6 +9,8 @@ use crate::span::MInsn;
 mod index;
 #[path = "coordinate_guard.rs"]
 mod coordinate_guard;
+#[path = "matrix_membership.rs"]
+mod matrix_membership;
 
 struct Test {
     text: String,
@@ -140,7 +142,7 @@ impl Engine {
     }
 
     fn set_comparisons(&self, start: usize, source: String, kind: String, load: usize,
-        call: bool, first_char: bool, indexed: Option<index::Indexed>) -> Option<Test>
+        call: bool, allow_exclusion: bool, indexed: Option<index::Indexed>) -> Option<Test>
     {
         let code = &self.insns;
         let mut runs = Vec::new();
@@ -226,7 +228,7 @@ impl Engine {
                 _ if miss == Some(next.addr) && hit? > next.addr => {}
                 // In a negated list every JE skips the body. A range
                 // also has an explicit lower-bound miss (checked above).
-                _ if (call || first_char) && miss.is_none() && runs.len() >= 2 && hit? > next.addr => {
+                _ if (call || allow_exclusion) && miss.is_none() && runs.len() >= 2 && hit? > next.addr => {
                     miss = Some(next.addr);
                 }
                 // A list of isolated values emits only JE hits. The
@@ -248,7 +250,7 @@ impl Engine {
         }
         // A single excluded range branches below Lo into the body
         // and skips it for AL <= Hi. Above Hi falls through.
-        let inverted = ((call || first_char) && miss? == code.get(i)?.addr && hit? > miss?)
+        let inverted = ((call || allow_exclusion) && miss? == code.get(i)?.addr && hit? > miss?)
             || runs.len() == 1 && load == start && i == start + 5
             && runs[0].1.is_some() && miss? == code[i].addr && hit? > code[i].addr
             && !matches!(code[i].raw.as_slice(), [0x3c, _]);
@@ -278,8 +280,8 @@ impl Engine {
         let text = format!("{source} in [{labels}]");
         Some(Test {
             text: if inverted { format!("not ({text})") } else { text },
-            try_else: load != start || first_char && !inverted,
-            exit_ok: call || first_char,
+            try_else: load != start || (call || allow_exclusion) && !inverted,
+            exit_ok: call || allow_exclusion,
             hit: hit?,
             miss: miss?,
             next: i,
@@ -350,6 +352,9 @@ impl Engine {
             }
         }
         if self.insns.get(start)?.raw.first() == Some(&0x8a) {
+            if let Some(stop) = self.matrix_membership(start) {
+                return Some(stop);
+            }
             if let Some(stop) = self.coordinate_guard(start, start, None) {
                 return Some(stop);
             }
@@ -608,16 +613,21 @@ mod tests {
         assert_eq!(string_test(&tail).commit_membership(0), None);
     }
 
-    fn scan(last: u8, value: u8, skip: u8) -> Engine {
-        let code = [
-            0xe8, 0xfd, 0xfe, 0x3c, 1, 0x74, 8 + skip, 0x3c, value, 0x74, 4 + skip,
-            0x3c, 9, last, 2, 0xeb, 1, 0x90,
-        ];
-        let mut ctx = SpanCtx { g_plus: true, body_start: 256, body_end: 274, ..Default::default() };
+    fn call_engine(code: &[u8]) -> Engine {
+        let mut ctx = SpanCtx {
+            g_plus: true, body_start: 256, body_end: 256 + code.len() as i64, ..Default::default()
+        };
         ctx.spans.push(0);
         ctx.params.insert(0, vec![]);
         ctx.results.insert(0, "Byte".into());
-        Engine::new(disassemble_rs(&code, 256, &Default::default()), ctx, false)
+        Engine::new(disassemble_rs(code, 256, &Default::default()), ctx, false)
+    }
+
+    fn scan(last: u8, value: u8, skip: u8) -> Engine {
+        call_engine(&[
+            0xe8, 0xfd, 0xfe, 0x3c, 1, 0x74, 8 + skip, 0x3c, value, 0x74, 4 + skip,
+            0x3c, 9, last, 2, 0xeb, 1, 0x90,
+        ])
     }
 
     #[test]
@@ -628,6 +638,19 @@ mod tests {
             let text = if last == 0x74 { "not (P0000 in [1, 5, 9])" } else { "P0000 in [1, 5, 9]" };
             assert_eq!(e.found.conds[&256], (273, format!("  if {text} then"), 271));
         }
+    }
+
+    #[test]
+    fn call_set_owns_the_jump_over_a_private_else_arm() {
+        let code = [
+            0xe8, 0xfd, 0xfe, 0x3c, 1, 0x74, 8, 0x3c, 5, 0x74, 4,
+            0x3c, 9, 0x75, 3, 0x90, 0xeb, 1, 0x90, 0x90,
+        ];
+        let mut e = call_engine(&code);
+        assert_eq!(e.commit_membership(0), Some(7));
+        assert_eq!(e.found.conds[&256], (275, "  if P0000 in [1, 5, 9] then".into(), 271));
+        assert_eq!(e.found.elses[&256], (274, 275, 272));
+        assert!(e.consumed.contains(&8));
     }
 
     #[test]

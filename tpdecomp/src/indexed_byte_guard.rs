@@ -59,6 +59,13 @@ impl Engine {
         } else if let Some((left, value, branch, view)) = self.signed_grid_cell(pos, 0x80) {
             signed_grid = Some(value as i8);
             Guard { left, right: value.to_string(), branch, views: vec![view] }
+        } else if let Some([0x80, 0xbd, disp @ .., value]) = code.get(3)
+            .filter(|_| matches!(code[2].raw.first(), Some(0x69 | 0x6b)))
+            .map(|cmp| cmp.raw.as_slice())
+        {
+            let (left, view) = self.matrix_guard_field(pos, disp)?;
+            signed_grid = Some(*value as i8);
+            Guard { left, right: value.to_string(), branch: 4, views: vec![view] }
         } else {
             self.di_byte_guard(code)?
         };

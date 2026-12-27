@@ -506,6 +506,17 @@ impl Engine {
         Some(stop)
     }
 
+    // Both CMP [DI+disp],imm8 and MOV AL,[DI+disp] use this row
+    // calculation. The caller checks the access and owns the view.
+    pub(crate) fn matrix_guard_field(&self, pos: i64, disp: &[u8]) -> Option<(String, (String, String))> {
+        let code = self.insns.get(pos as usize..)?;
+        let mut reader = Matrix { ctx: &self.ctx, code, views: IndexMap::new() };
+        let index = reader.signed_index()?;
+        let stride = reader.scale(7)?;
+        let text = reader.field(disp, stride, None, index)?;
+        Some((text, reader.views.pop()?))
+    }
+
     pub(crate) fn matrix_byte_store(&mut self, pos: i64) -> Option<(i64, String)> {
         let code = self.insns.get(pos as usize..)?;
         if [3, 8].into_iter().any(|i| code.get(i).is_some_and(|ins| ins.raw.starts_with(&[0xc7, 0x85]))) {
