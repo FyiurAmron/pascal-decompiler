@@ -59,19 +59,37 @@ impl Engine {
         Some(selector)
     }
 
-    pub(crate) fn triple_case_selector(&self, pos: usize) -> Option<(String, usize, (String, String))> {
-        let row = self.triple_member(pos as i64)?;
+    pub(crate) fn triple_case_selector(&self, pos: usize)
+        -> Option<(String, usize, (String, String), Option<(usize, String)>)>
+    {
+        let base = self.far_base(pos as i64)?;
+        let mut at = base.end;
+        // TPC can reuse the captured address after incrementing a field.
+        // Leave the increment pending until all case exits are validated.
+        let prefix = if let [0x26, 0xfe, operand @ ..] = self.insns.get(at as usize)?.raw.as_slice() {
+            let d = disp(operand)?;
+            if d <= 0 || operand[0] & 0x38 != 0 { return None; }
+            let line = format!("  Inc(Byte(PChar(@{})[{d}]));", base.name);
+            if line.len() > crate::s1b::STATEMENT_CAP { return None; }
+            at += 1;
+            Some((at as usize, line))
+        } else { None };
+        let row = self.triple_member_at(&base, at)?;
         let view = row.view?;
         self.available_index_view(&view.0, &view.1)
-            .then(|| (format!("ShortInt({})", row.text), row.load + 1, view))
+            .then(|| (format!("ShortInt({})", row.text), row.load + 1, view, prefix))
     }
 
     fn triple_member(&self, pos: i64) -> Option<Indexed> {
         let base = self.far_base(pos)?;
+        self.triple_member_at(&base, base.end)
+    }
+
+    fn triple_member_at(&self, base: &crate::far_record::Base, at: i64) -> Option<Indexed> {
         if !base.is_var || base.typename != "Byte" {
             return None;
         }
-        let leaf = self.far_leaf_at(&base, base.end)?;
+        let leaf = self.far_leaf_at(base, at)?;
         if leaf.index != Some(0) || leaf.width != 1 || leaf.reg != 0 {
             return None;
         }

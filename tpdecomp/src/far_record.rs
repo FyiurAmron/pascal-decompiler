@@ -59,6 +59,8 @@ fn preserves(ins: &MInsn) -> bool {
         | [0x30, 0xe4] | [0x31, 0xc0 | 0xd2] | [0xb0..=0xb2, _]
         | [0xb8..=0xba, _, _] | [0xa0 | 0xa1, _, _] => true,
         [0x26, 0x88 | 0x89, operand @ ..] => disp(operand).is_some(),
+        // INC byte ptr es:[di+disp] updates the field but keeps ES:DI.
+        [0x26, 0xfe, operand @ ..] => disp(operand).is_some() && operand[0] & 0x38 == 0,
         [0x26, 0xc6, operand @ .., _] | [0x26, 0xc7, operand @ .., _, _] =>
             disp(operand).is_some() && operand[0] & 0x38 == 0,
         [0x88 | 0x89, 0x46, d] => (*d as i8) < 0,

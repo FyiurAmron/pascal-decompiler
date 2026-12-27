@@ -228,6 +228,10 @@ impl Engine {
         let rows = self.insns.get(pos..)?;
         let load = rows.first().filter(|i| !i.reloc)?;
         match load.raw.as_slice() {
+            [0x55] if rows.get(2)?.raw.first() == Some(&0x3c) => {
+                let function = self.child_byte_function(pos as i64)?;
+                Some((function, "byte".into(), pos as i64 + 2))
+            }
             // A recovered Boolean can carry ordinal values beyond 1.
             // Cast at the dispatch without changing a public signature.
             &[0x8a, 0x46, d @ 4..=127] if rows.get(1)?.raw.first() == Some(&0x3c) => {
@@ -249,27 +253,34 @@ impl Engine {
                     _ => None,
                 }
             }
-            [0x8b | 0xa1, ..] if rows.get(1)?.raw == [0x99] => {
-                // CWD; MOV CX, divisor; IDIV CX; XCHG DX, AX.
-                let &[0xb9, lo, hi] = rows.get(2)?.raw.as_slice() else { return None };
-                let divisor = i16::from_le_bytes([lo, hi]);
-                if divisor < 2 || rows.get(3)?.raw != [0xf7, 0xf9] || rows.get(4)?.raw != [0x92]
-                    || rows[1..5].iter().any(|i| i.reloc)
-                {
-                    return None;
-                }
-                let (name, kind, _) = self.case_selector(pos)?;
-                let lhs = match kind.as_str() {
-                    "integer" => name,
-                    "word" => format!("Integer({name})"),
-                    _ => return None,
-                };
-                Some((format!("{lhs} mod {divisor}"), "integer".into(), pos as i64 + 5))
-            }
+            [0x8b | 0xa1, ..] if rows.get(1)?.raw == [0x99] => self.remainder_selector(pos, 1),
+            [0x8a | 0xa0, ..] if rows.get(1)?.raw == [0x98] && rows.get(2)?.raw == [0x99] =>
+                self.remainder_selector(pos, 2),
             [0xc4, ..] | [0x8b, 0x7e, 4] | [0x26, 0x8a, ..] => self.far_case_selector(pos as i64)
                 .or_else(|| Some((self.captured_selector(pos)?, "byte".into(), pos as i64 + 2))),
             _ => None,
         }
+    }
+
+    fn remainder_selector(&self, pos: usize, loads: usize) -> Option<(String, String, i64)> {
+        let rows = self.insns.get(pos..pos + loads + 4)?;
+        let (name, kind, _) = self.case_selector(pos)?;
+        let lhs = match kind.as_str() {
+            "integer" => name,
+            "word" => format!("Integer({name})"),
+            // CBW sign-extends AL even when the recovered slot is unsigned.
+            "byte" => format!("ShortInt({name})"),
+            _ => return None,
+        };
+        let tail = &rows[loads..];
+        let &[0xb9, lo, hi] = tail[1].raw.as_slice() else { return None };
+        let divisor = i16::from_le_bytes([lo, hi]);
+        if divisor < 2 || tail[2].raw != [0xf7, 0xf9]
+            || tail[3].raw != [0x92] || rows.iter().any(|i| i.reloc)
+        {
+            return None;
+        }
+        Some((format!("{lhs} mod {divisor}"), "integer".into(), (pos + rows.len()) as i64))
     }
 
     /// The selector of a case at `pos`: its text and kind, and whether
@@ -332,17 +343,22 @@ impl Engine {
         // A var Byte may index its own three-byte rows. Require a signed
         // range in the first test before casting the selected byte.
         let mut signed_row = false;
+        let mut prefix = None;
         if unit && matrix.is_none() && grid.is_none() && v.get(pos)?.raw == [0x8b, 0x7e, 4] {
-            if let Some(row) = self.triple_case_selector(pos) {
-                let test = arm_test(v, row.1, true, true)?;
+            if let Some((text, test_at, view, inc)) = self.triple_case_selector(pos) {
+                let test = arm_test(v, test_at, true, true)?;
                 if !test.labels.iter().any(|label| matches!(label, Label::Range(..))) {
                     return None;
                 }
-                grid = Some(row);
+                grid = Some((text, test_at, view));
+                prefix = inc;
                 signed_row = true;
             }
         }
         let global = unit && matches!(v.get(pos)?.raw.as_slice(), [0xa0, _, _]);
+        // A parameterless child can supply AL for a list of labels.
+        // The static link and call must both belong to the selector.
+        let child = unit && v[pos].raw == [0x55];
         let captured = if unit && matrix.is_none() && grid.is_none()
             && v.get(pos + 3).is_some_and(|i| i.raw.first() == Some(&0x7c))
         {
@@ -357,6 +373,8 @@ impl Engine {
             (element.clone(), if signed_row { "shortint" } else { "byte" }.into(), true)
         } else if let Some(name) = &captured {
             (format!("ShortInt({name})"), "shortint".into(), true)
+        } else if child {
+            (self.child_byte_function(pos as i64)?, "byte".into(), true)
         } else if global {
             // Unsigned range branches determine the selector's type even
             // when the recovered DS declaration is signed.
@@ -381,7 +399,7 @@ impl Engine {
             }
         } else { self.case_selector(pos)? };
         if unit && matrix.is_none() && grid.is_none() && captured.is_none()
-            && !global && !v[pos].raw.starts_with(&[0x8a, 0x86]) {
+            && !global && !child && !v[pos].raw.starts_with(&[0x8a, 0x86]) {
             if kind != "byte" || !matches!(v[pos].raw.as_slice(), [0x8a, 0x46, 1..=255]) {
                 return None;
             }
@@ -421,7 +439,7 @@ impl Engine {
         let first_test = match &grid {
             Some((_, test, _)) => *test,
             None if matrix.is_some() => pos + 18,
-            None if captured.is_some() => pos + 2,
+            None if captured.is_some() || child => pos + 2,
             None => pos + 1,
         };
         let mut claim: Vec<_> = (pos..first_test).collect();
@@ -433,7 +451,7 @@ impl Engine {
         let mut has_range = false;
         loop {
             let test = arm_test(v, cur, byte, signed)?;
-            if (global || nested_end.is_some()) && test.miss <= test.body {
+            if (global || child || nested_end.is_some()) && test.miss <= test.body {
                 return None;
             }
             for label in &test.labels {
@@ -500,7 +518,7 @@ impl Engine {
         if long_local && (has_range || else_addr.is_none()) {
             return None;
         }
-        if (grid.is_some() || long_local) && !self.valid_al_dispatch(pos as i64, &arms,
+        if (grid.is_some() || long_local || child) && !self.valid_al_dispatch(pos as i64, &arms,
             &claim.iter().map(|&at| at as i64).collect()) {
             return None;
         }
@@ -550,7 +568,11 @@ impl Engine {
                 }
             }
         }
-        self.found.cases.insert(start, (first, end, header, arms, else_addr));
+        let case_start = if let Some((at, line)) = prefix {
+            self.commit_flat(pos as i64, at as i64, line);
+            self.insns[at].addr
+        } else { start };
+        self.found.cases.insert(case_start, (first, end, header, arms, else_addr));
         Some(first_test)
     }
 
@@ -588,6 +610,33 @@ impl Engine {
 #[cfg(all(test, not(feature = "python")))]
 mod native_tests {
     use super::*;
+
+    #[test]
+    fn signed_byte_remainder_dispatches_on_ax() {
+        let bytes = [
+            0x8a, 0x46, 4, 0x98, 0x99, 0xb9, 5, 0, 0xf7, 0xf9, 0x92,
+            0x3d, 1, 0, 0x75, 3, 0x90, 0xeb, 6,
+            0x3d, 0, 0, 0x75, 1, 0x90, 0x90,
+        ];
+        let ctx = crate::s1b::SpanCtx {
+            g_plus: true, body_end: bytes.len() as i64,
+            slots: vec![crate::model::ParamSlotMirror {
+                offset: 4, size: 2, typename: "Byte".into(), capacity: None,
+                is_var: false, is_link: false, is_result: false,
+            }],
+            ..Default::default()
+        };
+        let mut e = Engine::new(crate::s6::disassemble_rs(&bytes, 0, &Default::default()), ctx, false);
+        e.insns[1].reloc = true;
+        assert!(e.retained_case_selector(0).is_none());
+        e.insns[1].reloc = false;
+        e.insns[5].raw[0] = 0x90;
+        assert!(e.retained_case_selector(0).is_none());
+        e.insns[5].raw[0] = 0x92;
+        assert!(matches!(e.attempt_case(0), RowVerdict::Commit(6)));
+        assert_eq!(e.found.cases[&0].2, "  case ShortInt(A0) mod 5 of");
+        assert_eq!(e.found.cases[&0].3.len(), 2);
+    }
 
     #[test]
     fn long_local_singleton_then_list_and_else() {

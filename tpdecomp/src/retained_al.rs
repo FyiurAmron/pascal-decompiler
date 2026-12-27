@@ -20,6 +20,7 @@ impl Engine {
         }
         let name = &base.name;
         match (leaf.index, leaf.disp) {
+            (None, 0) if base.view.is_none() => Some((name.clone(), "byte".into(), leaf.end)),
             (Some(0), 0) => Some((format!("PChar(@{name})[{name} * 3]"), "char".into(), leaf.end)),
             (None, d @ 1..=32767) => Some((format!("Ord(PChar(@{name})[{d}])"), "byte".into(), leaf.end)),
             _ => None,
@@ -104,6 +105,118 @@ mod tests {
     }
 
     #[test]
+    fn child_result_dispatch_allows_a_nested_selector_on_a_long_hit() {
+        // The last hit skips a near miss jump and reloads AL for a second case.
+        let mut bytes = vec![
+            0x55, 0xe8, 0xbc, 0xff, 0x3c, 1, 0x75, 4, 0x90, 0xe9, 135, 0,
+            0x3c, 0, 0x74, 3, 0xe9, 128, 0,
+            0xa0, 0, 0, 0x3c, 2, 0x75, 3, 0x90, 0xeb, 118, 0x3c, 3, 0x75, 114, 0x90,
+        ];
+        bytes.resize(19 + 128, 0x90);
+        let make = |bytes: &[u8]| {
+            let mut ctx = SpanCtx {
+                body_start: 64, body_end: 64 + bytes.len() as i64, g_plus: true,
+                spans: vec![0, 64], nested_owners: [(0, 64)].into(), ..Default::default()
+            };
+            ctx.variables.insert(0, ("B".into(), "byte".into()));
+            ctx.results.insert(0, "Byte".into());
+            ctx.params.insert(0, vec![ParamSlotMirror {
+                offset: 4, size: 2, typename: "Word".into(), capacity: None,
+                is_link: true, is_result: false, is_var: false,
+            }]);
+            Engine::new(crate::s6::disassemble_rs(bytes, 64, &Default::default()), ctx, false)
+        };
+        let mut e = make(&bytes);
+        assert!(matches!(e.attempt_case(0), RowVerdict::Commit(2)));
+        assert_eq!(e.found.cases[&64].2, "  case P0000 of");
+        assert!(matches!(e.attempt_case(9), RowVerdict::Commit(10)));
+        assert_eq!(e.found.cases[&83].2, "  case B of");
+        for variant in 0..4 {
+            let mut e = make(&bytes);
+            match variant {
+                0 => e.ctx.nested_owners.clear(),
+                1 => e.ctx.params.get_mut(&0).unwrap()[0].is_link = false,
+                2 => e.ctx.results.clear(),
+                _ => e.insns[1].reloc = true,
+            }
+            assert!(matches!(e.attempt_case(0), RowVerdict::Next));
+            assert!(e.consumed.is_empty());
+        }
+
+        // A list hit jumps straight to the first body. Its miss still
+        // carries the child's AL into the long final test.
+        bytes.splice(4..4, [0x3c, 7, 0x74, 4]);
+        let mut e = make(&bytes);
+        assert_eq!(e.attempt_case_ranges(0), RowVerdict::Commit(2));
+        assert_eq!(e.found.cases[&64].3[0].4, "7, 1");
+        assert_eq!(e.attempt_case(11), RowVerdict::Commit(12));
+        assert_eq!(e.found.cases[&87].1, e.found.cases[&64].1);
+        let mut e = make(&bytes);
+        e.jumpers.entry(72).or_default().push(76);
+        assert_eq!(e.attempt_case_ranges(0), RowVerdict::Next);
+        assert!(e.consumed.is_empty());
+    }
+
+    #[test]
+    fn increment_and_signed_dispatch_share_the_captured_base() {
+        let selector = [
+            0x8b, 0x7e, 4, 0x36, 0xc4, 0x7d, 6, 0x26, 0xfe, 0x85, 0, 1,
+            0x26, 0x8a, 5, 0x30, 0xe4, 0x8b, 0xf0, 0xd1, 0xe0, 1, 0xf0, 3, 0xf8,
+            0x26, 0x8a, 0x45, 1, 0x3c, 0, 0x74, 8, 0x3c, 5, 0x7c, 10,
+        ];
+        let make = || dispatch_branch(&selector, 7, 0x7f, 1);
+        let mut e = make();
+        e.jumpers.entry(12).or_default().push(0);
+        assert_eq!(e.attempt_case_ranges(0), RowVerdict::Next);
+        assert!(e.found.flats.is_empty() && e.ctx.index_views.is_empty());
+
+        let mut e = make();
+        e.insns[15].reloc = true;
+        assert_eq!(e.attempt_case_ranges(0), RowVerdict::Next);
+        assert!(e.found.flats.is_empty() && e.consumed.is_empty());
+
+        let mut e = make();
+        assert_eq!(e.attempt_case_ranges(0), RowVerdict::Commit(10));
+        assert_eq!(e.found.flats[&0], (12, vec!["  Inc(Byte(PChar(@A0)[256]));".into()]));
+        assert_eq!(e.found.cases[&12].2, "  case ShortInt(RowsA0[A0, 1]) of");
+    }
+
+    #[test]
+    fn near_flag_loop_can_begin_with_unlifted_string_arguments() {
+        let mut bytes = b"\xc6\x46\xfe\x00\x6a\x01\x6a\x02\x8d\xbe\xfe\xfe\x16\x57".to_vec();
+        bytes.resize(134, 0x90);
+        bytes.extend([0x80, 0x7e, 0xfe, 0, 0x75, 3, 0xe9, 0x75, 0xff]);
+        let mut ctx = SpanCtx { g_plus: true, body_end: 143, ..Default::default() };
+        ctx.frame_locals.insert(2, ("Done".into(), "byte".into()));
+        let mut e = Engine::new(crate::s6::disassemble_rs(&bytes, 0, &Default::default()), ctx, false);
+        let test = e.by_addr[&134];
+        assert_eq!(e.attempt_repeat_near(test), RowVerdict::Next);
+        e.commit_flat(0, 1, "  Done := 0;".into());
+        e.label_addrs.insert(6);
+        assert_eq!(e.attempt_repeat_near(test), RowVerdict::Next);
+        e.label_addrs.remove(&6);
+        assert_eq!(e.attempt_repeat_near(test), RowVerdict::Commit(test + 3));
+        assert_eq!(e.found.repeats[&134], (4, 143, "  until Done <> 0;".into()));
+        assert!((1..test).all(|p| !e.consumed.contains(&p)));
+    }
+
+    #[test]
+    fn near_back_edge_tests_a_local_byte_flag() {
+        let mut bytes = vec![0x90; 130];
+        bytes.extend([0x80, 0x7e, 0xff, 0, 0x75, 3, 0xe9, 0x75, 0xff]);
+        let mut ctx = SpanCtx { g_plus: true, body_end: 139, ..Default::default() };
+        ctx.frame_locals.insert(1, ("Done".into(), "byte".into()));
+        let mut e = Engine::new(crate::s6::disassemble_rs(&bytes, 0, &Default::default()), ctx, false);
+        assert_eq!(e.attempt_repeat_near(130), RowVerdict::Next);
+        e.commit_flat(0, 1, "  Inc(I);".into());
+        e.jumpers.entry(136).or_default().push(1);
+        assert_eq!(e.attempt_repeat_near(130), RowVerdict::Next);
+        e.jumpers.remove(&136);
+        assert_eq!(e.attempt_repeat_near(130), RowVerdict::Commit(133));
+        assert_eq!(e.found.repeats[&130], (0, 139, "  until Done <> 0;".into()));
+    }
+
+    #[test]
     fn signed_row_range_has_two_misses() {
         let selector = [
             0x8b, 0x7e, 4, 0x36, 0xc4, 0x7d, 6, 0x26, 0x8a, 5,
@@ -140,6 +253,10 @@ mod tests {
 
     #[test]
     fn fixed_field_and_signed_ds_labels() {
+        let mut e = dispatch(&[0xc4, 0x7e, 6, 0x26, 0x8a, 5], 110, 111);
+        e.ctx.slots.insert(0, e.ctx.params[&64][0].clone());
+        assert_eq!(e.attempt_case(0), RowVerdict::Commit(2));
+        assert_eq!(e.found.cases[&0].2, "  case A0 of");
         let mut e = dispatch(&[0x8b, 0x7e, 4, 0x36, 0xc4, 0x7d, 6, 0x26, 0x8a, 0x85, 0xf8, 2], 0, 1);
         assert!(matches!(e.attempt_case(0), RowVerdict::Commit(3)));
         assert_eq!(e.found.cases[&0].2, "  case Ord(PChar(@A0)[760]) of");

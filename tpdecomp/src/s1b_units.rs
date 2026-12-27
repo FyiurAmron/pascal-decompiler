@@ -200,22 +200,29 @@ impl Engine {
         Some(stop)
     }
 
+    /// A parameterless child receives just the caller's frame and returns AL.
+    pub(crate) fn child_byte_function(&self, pos: i64) -> Option<String> {
+        let [push, call] = self.insns.get(pos as usize..pos as usize + 2)? else { return None };
+        let target = call.branch_target?;
+        let [link] = self.ctx.params.get(&target)?.as_slice() else { return None };
+        if push.raw != [0x55] || !matches!(call.raw.as_slice(), [0xe8, _, _])
+            || push.reloc || call.reloc || self.ctx.results.get(&target)? != "Byte"
+            || !link.is_link || link.offset != 4 || link.size != 2 || link.is_var || link.is_result
+            || self.ctx.nested_owners.get(&target) != Some(&self.own_start()?)
+        {
+            return None;
+        }
+        Some(s1b_help::own_name(&self.ctx, target))
+    }
+
     fn byte_return_move(&mut self, pos: i64) -> Option<i64> {
         let code = self.insns.get(pos as usize..)?;
         let (lhs, rhs, count) = if code.first()?.raw == [0x55] {
-            let call = code.get(1)?;
-            let target = call.branch_target?;
-            let [link] = self.ctx.params.get(&target)?.as_slice() else { return None };
-            if call.raw.first() != Some(&0xe8) || self.ctx.results.get(&target)? != "Byte"
-                || !link.is_link || link.offset != 4 || link.size != 2
-                || self.ctx.nested_owners.get(&target) != Some(&self.own_start()?)
-            {
-                return None;
-            }
+            let function = self.child_byte_function(pos)?;
             let depth = self.frame_disp(pos + 2, 0x88, 0)?;
             let (name, kind) = self.ctx.frame_locals.get(&depth)?;
             if kind != "byte" { return None; }
-            (name.clone(), s1b_help::own_name(&self.ctx, target), 3)
+            (name.clone(), function, 3)
         } else {
             let name = self.unit_result_name(pos, "Byte")?;
             if s1a::frame_temp_bytes(&self.ctx.slots) != 0 { return None; }

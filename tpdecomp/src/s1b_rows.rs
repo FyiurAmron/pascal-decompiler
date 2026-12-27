@@ -8422,9 +8422,53 @@ impl Engine {
         Some(stop)
     }
 
+    // A call can still be in BASM while the preceding Pascal statement
+    // fixes its start. TPC pushes constant arguments before reserving
+    // the stack address of a temporary string. Leave the call intact.
+    fn repeat_call_head(&self, top: i64) -> Option<()> {
+        let start = *self.by_addr.get(&top)?;
+        let mut at = start;
+        while s1b_help::push_immediate(self.insns.get(at as usize)?).is_some() {
+            at += 1;
+        }
+        if at == start || !self.found.flats.values().any(|(end, _)| *end == top) {
+            return None;
+        }
+        let (depth, _) = crate::m1::lea_str_arm(&self.insns, at)?;
+        if depth < 256 || (start..at + 3).any(|p| self.consumed.contains(&p)) {
+            return None;
+        }
+        self.far_span(start, at + 3)
+    }
+
+    // A nonzero local flag exits over the near back edge. Require a
+    // statement boundary even when the first call is still assembly.
+    fn repeat_local_byte_flag(&mut self, pos: i64) -> Option<i64> {
+        if self.ctx.compose || !self.ctx.g_plus || self.ctx.main_body { return None; }
+        let [cmp, skip, back, ..] = self.insns.get(pos as usize..)? else { return None };
+        let &[0x80, 0x7e, disp @ 128..=255, 0] = cmp.raw.as_slice() else { return None };
+        let top = back.branch_target?;
+        let end = back.end();
+        if skip.raw != [0x75, 3] || skip.branch_target != Some(end)
+            || !matches!(back.raw.as_slice(), [0xe9, _, _]) || top - skip.end() >= -128
+            || (!self.found.flats.contains_key(&top) && self.repeat_call_head(top).is_none())
+            || !self.loop_ok(top, pos, end)
+        {
+            return None;
+        }
+        self.far_span(pos, pos + 3)?;
+        let stop = self.take(pos, end - cmp.addr)?;
+        let flag = self.scalar_local_text(i64::from(disp as i8), &["byte"])?;
+        let line = format!("  until {flag} <> 0;");
+        if line.len() > crate::s1b::STATEMENT_CAP { return None; }
+        self.consumed.extend(pos..stop);
+        self.found.repeats.insert(cmp.addr, (top, end, line));
+        Some(stop)
+    }
+
     /// Twin of `attempt_repeat_near`: near repeat terminator.
     pub fn attempt_repeat_near(&mut self, pos: i64) -> RowVerdict {
-        if let Some(stop) = self.repeat_local_long_eq(pos) {
+        if let Some(stop) = self.repeat_local_long_eq(pos).or_else(|| self.repeat_local_byte_flag(pos)) {
             return RowVerdict::Commit(stop);
         }
         // The main-body renderer leaves near numeric loop tails in BASM.
