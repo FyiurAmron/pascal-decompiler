@@ -2819,7 +2819,7 @@ impl Engine {
 
     /// Twin of `attempt_local_if`: frame-local compare-skip.
     pub fn attempt_local_if(&mut self, pos: i64) -> RowVerdict {
-        if let Some(stop) = self.local_word_wrap(pos) {
+        if let Some(stop) = self.local_word_wrap(pos).or_else(|| self.local_word_reset_guard(pos)) {
             return RowVerdict::Commit(stop);
         }
         if let Some(stop) = self.wide_integer_bound(pos) {
@@ -2922,9 +2922,18 @@ impl Engine {
                 }
             }
         }
+        let bounded_step = entry.1 == "byte" && owned.4 == 0
+            && matches!(owned.5.as_str(), "jbe" | "jae")
+            && (depth <= 128) == (owned.7 == 6)
+            && self.byte_step_else(pos);
         let mut single = HashMap::with_capacity(1);
         single.insert(depth, entry);
         let cond = s1a::if_cond_text(owned.clone(), &single, "");
+        if bounded_step {
+            if let Some(stop) = cond.as_deref().and_then(|text| self.commit_cond_else(pos, &owned, text)) {
+                return RowVerdict::Commit(stop);
+            }
+        }
         if self.ctx.g_plus && byte_test && owned.5 == "jne" && (depth <= 128) == (owned.7 == 6)
             && self.byte_remap_arms(pos, depth, owned.6).is_some()
         {
@@ -22228,6 +22237,9 @@ impl Engine {
 
     /// Twin of `attempt_incdec`: lone `Inc`/`Dec`.
     pub fn attempt_incdec(&mut self, pos: i64) -> RowVerdict {
+        if let Some(stop) = self.local_word_stride(pos) {
+            return RowVerdict::Commit(stop);
+        }
         let ins = crate::span::at(&self.insns, pos);
         if ins.reloc || ((ins.id != X86_INS_INC || has_pfx(&ins.raw, &[0xF0])) && (ins.id != X86_INS_DEC || has_pfx(&ins.raw, &[0xF0]))) {
             return RowVerdict::Next;
