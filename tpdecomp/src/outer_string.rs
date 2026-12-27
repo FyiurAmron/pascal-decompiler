@@ -6,6 +6,8 @@ use crate::s6::MInsn;
 
 #[path = "outer_row_shift.rs"]
 mod row_shift;
+#[path = "outer_prefix.rs"]
+mod prefix;
 
 struct Endpoint {
     next: i64,
@@ -233,18 +235,13 @@ impl Engine {
         if row.view.is_some() || row.next != pos + 15 { return None; }
         let (8, step) = self.outer_mod_step(pos + 18, &code[18..])? else { return None };
         let disp = self.outer_address_disp(pos + 3)?;
-        let (anchor, kind) = self.outer_local(disp)?;
-        if kind != "byte" { return None; }
         let cap = self.insns[..at].windows(6).rev().find_map(|arm| {
             if !self.is_helper(&arm[5], "str_insert")
                 || crate::nested::unit_arrays::fixed_strings::address_disp(&arm[..4])? != disp
             { return None; }
             s1b_help::push_immediate(&arm[4])
         })?;
-        if !(1..=255).contains(&cap) || cap >= -disp { return None; }
-        let name = format!("Prefix{}", -disp);
-        let decl = format!("string[{cap}] absolute {anchor}");
-        if self.ctx.index_views.get(&name).is_some_and(|old| *old != decl) { return None; }
+        let (name, decl) = self.prefix_view(disp, cap)?;
         let line = format!("  while ({index} <> {limit}) and (Pos({name}, {}) <> 1) do{}", row.text, &step[1..]);
         let stop = self.take_rtl(pos, back.end() - code[0].addr)?;
         self.straight_group(pos, 27)?;
@@ -481,7 +478,7 @@ mod tests {
     use crate::model::{HelperMirror, ParamSlotMirror};
     use crate::s1b::SpanCtx;
 
-    fn example(body: &[u8]) -> Engine {
+    pub(super) fn example(body: &[u8]) -> Engine {
         let mut code = body.to_vec();
         code.extend([0x9a, 8, 0, 3, 0]);
         let mut ctx = SpanCtx {

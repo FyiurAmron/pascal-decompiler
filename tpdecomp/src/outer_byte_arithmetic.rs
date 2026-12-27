@@ -26,7 +26,7 @@ impl Engine {
             && (code.get(1)?.raw.starts_with(&[0x36, 0x80])
                 || code[1].raw.starts_with(&[0x36, 0xc4]) && code.get(2)?.raw.starts_with(&[0x26, 0x80]))
         {
-            return self.outer_byte_exit(pos);
+            return self.outer_byte_exit(pos).or_else(|| self.prefix_append(pos));
         }
         if code.get(1)?.raw == [0x98] || code.get(3)?.raw == [0x8b, 0xd0] {
             if let Some(stop) = self.signed_local_guard(pos) {
@@ -38,7 +38,7 @@ impl Engine {
             return self.outer_inc_choice(pos);
         }
         if code.get(1)?.raw.first() == Some(&0x3a) {
-            return self.prefix_search(pos);
+            return self.prefix_search(pos).or_else(|| self.guarded_outer_clear(pos));
         }
         if code.get(2).is_some_and(|i| i.raw == [0x8b, 0xd0]) {
             return self.outer_sum_guard(pos);
