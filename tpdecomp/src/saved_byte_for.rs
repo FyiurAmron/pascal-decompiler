@@ -23,7 +23,139 @@ fn touches(ins: &MInsn, depth: i64) -> bool {
     })
 }
 
+fn changes_counter(ins: &MInsn, depth: i64) -> bool {
+    touches(ins, depth) && !matches!(ins.mnemonic.as_str(), "cmp" | "test")
+        && !(ins.mnemonic == "mov" && !ins.op_str.split(',').next().unwrap_or("").contains('['))
+}
+
 impl Engine {
+    // TPC 7 G+ saves the length byte directly from the enclosing frame.
+    // The JG guard selects ShortInt for both the counter and Length.
+    pub(super) fn captured_length_bound(&self, pos: i64) -> Option<(i64, String)> {
+        let code = self.insns.get(pos as usize..)?;
+        if !self.ctx.g_plus {
+            return None;
+        }
+        let hops = super::matrix_call::link(code)?;
+        let disp = super::matrix_call::ss(code.get(hops)?, 0x8a, 0x45)?;
+        if !matches!(code.get(hops + 4)?.raw.as_slice(), [0x7f, _]) || !self.has_link() {
+            return None;
+        }
+        let (name, _) = self.ancestor_string_slot(hops, disp)?;
+        Some((pos + hops as i64 + 1, format!("Length({name})")))
+    }
+
+    // Length of a captured string-array element. TPC leaves the length
+    // in AL for a saved Byte bound, but widens it before adding one.
+    fn row_length_bound(&self, pos: i64) -> Option<(i64, String)> {
+        let code = self.insns.get(pos as usize..)?;
+        if !self.ctx.g_plus || code.first()?.raw.first() != Some(&0x8a)
+            || code.get(1)?.raw != [0x30, 0xe4]
+        {
+            return None;
+        }
+        let load = 4 + super::matrix_call::link(code.get(3..)?)?;
+        let folded = -super::matrix_call::ss(code.get(load)?, 0x8a, 0x45)?;
+        let (row, _) = self.local_indexed_outer_row(&code[..load], folded)?;
+        Some((pos + load as i64 + 1, format!("Length({row})")))
+    }
+
+    pub(crate) fn row_length_start(&self, pos: i64) -> Option<(usize, String, u8, i64)> {
+        let (next, length) = self.row_length_bound(pos)?;
+        let start = next as usize + 4;
+        let [widen, inc, cmp, guard] = self.insns.get(next as usize..start)? else { return None };
+        let &[0x3c, limit] = cmp.raw.as_slice() else { return None };
+        if widen.raw != [0x30, 0xe4] || inc.raw != [0x40]
+            || !matches!(guard.raw.as_slice(), [0x77, _])
+        {
+            return None;
+        }
+        Some((start, format!("{length} + 1"), limit, guard.branch_target?))
+    }
+
+    // G+ loads a byte field of a power-of-two row into AL before saving
+    // the loop limit. CBW signs the row index independently of the JLE.
+    pub(super) fn signed_row_bound(&self, pos: i64) -> Option<(String, String, String)> {
+        let code = self.insns.get(pos as usize..)?.get(..9)?;
+        let &[0x8a, 0x85, lo, hi] = code[4].raw.as_slice() else { return None };
+        if !self.ctx.g_plus || code[2].raw != [0x8b, 0xf8]
+            || !code[3].raw.starts_with(&[0xc1, 0xe7]) || code[8].raw != [0x7e, 3]
+            || self.straight_group(pos, 5)? != pos + 5
+        {
+            return None;
+        }
+        let parsed = parse(&code[..4], LiveDi::None)?;
+        let Expr::Scale(index, stride) = parsed.expr else { return None };
+        let Expr::Leaf(Source::Frame(d), Widen::Signed) = *index else { return None };
+        if parsed.end != 4 || parsed.reg != 7 || d >= 0 || -d >= self.frame_disp(pos + 5, 0x88, 0)? {
+            return None;
+        }
+        let (name, kind) = self.ctx.frame_locals.get(&-d)?;
+        let index = match kind.as_str() {
+            "byte" => format!("ShortInt({name})"),
+            "shortint" => name.clone(),
+            _ => return None,
+        };
+        if i8::try_from(i16::from_le_bytes([lo, hi])).is_ok() { return None }
+        self.ds_index_view(i64::from(u16::from_le_bytes([lo, hi])), stride, 1, &index, "Byte", true)
+    }
+
+    // The outer byte loop skips its INC on entry. Its body consists
+    // of one saved-bound loop, whose zero-trip edge reaches our CMP.
+    pub(crate) fn byte_row_for(&mut self, pos: i64) -> Option<i64> {
+        let code = self.insns.get(pos as usize..)?;
+        let [init, skip, step, load, ..] = code else { return None };
+        let &[0xc6, 0x46, disp @ 128..=255, first] = init.raw.as_slice() else { return None };
+        if skip.raw != [0xeb, 3] || step.raw != [0xfe, 0x46, disp]
+            || load.raw != [0x8a, 0x46, disp] || skip.branch_target != Some(load.addr)
+            || self.jumpers.get(&load.addr)?.as_slice() != [skip.addr]
+            || self.label_addrs.contains(&skip.addr)
+        {
+            return None;
+        }
+        self.signed_row_bound(pos + 3)?;
+        let depth = 256 - i64::from(disp);
+        let (counter, kind) = self.ctx.frame_locals.get(&depth)?;
+        let &[origin] = self.jumpers.get(&step.addr)?.as_slice() else { return None };
+        let back = *self.by_addr.get(&origin)?;
+        let tail = back - 2;
+        if tail <= pos + 16 { return None }
+        let [cmp, done, jump] = self.insns.get(tail as usize..=back as usize)? else { return None };
+        let &[0x80, 0x7e, d, limit] = cmp.raw.as_slice() else { return None };
+        if kind != "byte" || d != disp || first > limit || code[12].branch_target != Some(cmp.addr)
+            || done.raw != [0x74, 3] || done.branch_target != Some(jump.end())
+            || jump.raw.first() != Some(&0xe9) || done.end() - step.addr <= 128
+            || self.label_addrs.contains(&done.addr) || self.label_addrs.contains(&jump.addr)
+            || self.take(pos, step.end() - init.addr)? != pos + 3
+            || self.take(tail, jump.end() - cmp.addr)? != back + 1
+            || [init, skip, step, cmp, done, jump].iter().any(|i| i.reloc || self.ctx.unlifted_sites.contains(&i.addr))
+            || self.insns[pos as usize..=back as usize].windows(2).any(|p| p[0].end() != p[1].addr)
+        {
+            return None;
+        }
+        for ins in &self.insns[pos as usize + 3..=tail as usize] {
+            if self.jumpers.get(&ins.addr).is_some_and(|sources| sources.iter().any(|&a| {
+                !(load.addr..cmp.addr).contains(&a) && !(ins.addr == load.addr && a == skip.addr)
+            })) || changes_counter(ins, depth)
+            {
+                return None;
+            }
+        }
+        let header = format!("  for {counter} := {first} to {limit} do");
+        if header.len() > crate::s1b::STATEMENT_CAP { return None }
+        let start = init.addr;
+        self.found.fors.insert(start, (load.addr, cmp.addr, jump.end(), header, Some(depth), false, None));
+        // The frame matcher accepts the skipped increment only from an
+        // enclosing for. Roll back that provisional row if the latch fails.
+        let crate::s1b::RowVerdict::Commit(body) = self.frame_for_with_bounds(pos + 3, None) else {
+            self.found.fors.shift_remove(&start);
+            return None;
+        };
+        self.consumed.extend(pos..pos + 3);
+        self.consumed.extend(tail..=back);
+        Some(body)
+    }
+
     pub(super) fn unsigned_byte_bounds(&self, pos: i64) -> Option<Bounds> {
         let code = self.insns.get(pos as usize..)?;
         if !self.ctx.g_plus || code.first()?.raw.first() != Some(&0x8a) {
@@ -31,6 +163,13 @@ impl Engine {
         }
         if matches!(code.get(2)?.raw.as_slice(), [0x2d, _, _]) {
             return filtered_prefix::bounds(self, pos, code);
+        }
+        if let Some((save, upper)) = self.row_length_bound(pos) {
+            let &[0xb0, lower] = self.insns.get(save as usize + 1)?.raw.as_slice() else { return None };
+            self.frame_disp(save, 0x88, 0)?;
+            return Some(Bounds {
+                save, compare: save + 2, lower: lower.to_string(), upper, prefix: None,
+            });
         }
         if let [_, save, first, _, _, ..] = code {
             if save.raw.first() == Some(&0x88) {
@@ -89,7 +228,8 @@ impl Engine {
             return false;
         }
         match (unsigned, guard.raw.as_slice(), back.raw.as_slice()) {
-            (true, [0x77, _], [0x75, _]) if guard.branch_target == Some(exit) => {}
+            (true, [0x77, _], [0x75, _]) | (false, [0x7f, _], [0x75, _])
+                if guard.branch_target == Some(exit) => {}
             (true, [0x76, 3], [0xe9, _, _]) | (false, [0x7e, 3], [0xe9, _, _]) => {
                 let escape = at(compare + 2);
                 // A short latch would end three bytes before this E9.
@@ -104,10 +244,7 @@ impl Engine {
         // The frame matcher checks bound aliases in the body. Permit
         // counter reads, but no store, address escape or second step.
         for i in body..tail {
-            let ins = at(i);
-            if touches(ins, counter) && !matches!(ins.mnemonic.as_str(), "cmp" | "test")
-                && !(ins.mnemonic == "mov" && !ins.op_str.split(',').next().unwrap_or("").contains('['))
-            {
+            if changes_counter(at(i), counter) {
                 return false;
             }
         }
@@ -197,6 +334,35 @@ mod tests {
         Engine::new(body, ctx, false)
     }
 
+    #[test]
+    fn signed_captured_length_preserves_string_workspace() {
+        // G+ saves the loop limit above a 256-byte Copy workspace.
+        // Abbreviate the body to a read of the counter and a byte store.
+        let code = b"\x8b\x7e\x04\x36\x8a\x85\x00\xff\x88\x46\xfe\xb0\x01\
+                     \x3a\x46\xfe\x7f\x16\x88\x46\xff\xeb\x03\xfe\x46\xff\
+                     \x8a\x46\xff\xa2\x50\x00\x8a\x46\xff\x3a\x46\xfe\x75\xef";
+        let mut e = scan(code, 258);
+        e.ctx.spans = vec![0];
+        e.ctx.frame_ws = vec![1];
+        e.ctx.slots = vec![ParamSlotMirror {
+            offset: 4, size: 2, typename: "Word".into(), is_var: false, is_link: true,
+            is_result: false, capacity: None,
+        }];
+        e.ctx.outer_frames.insert(0, crate::nested::frame_of(&[("L256".into(), "Byte".into(), 1)]));
+        assert_eq!(e.attempt_for_local(0), RowVerdict::Next);
+        e.ctx.outer_frames.insert(0, crate::nested::frame_of(&[("L256".into(), "string".into(), 256)]));
+        e.insns[1].reloc = true;
+        assert_eq!(e.attempt_for_local(0), RowVerdict::Next);
+        e.insns[1].reloc = false;
+        assert_eq!(e.attempt_for_local(0), RowVerdict::Commit(9));
+        assert_eq!(e.found.fors[&0].3, "  for ShortInt(L1) := 1 to ShortInt(Length(L256)) do");
+        assert!(!e.consumed.contains(&9));
+        let mut decls = vec![];
+        trim_local_declarations(&e.insns, &e.ctx, &e.found, &[], 0, &mut decls, true,
+            &FrameEvidence::default()).unwrap();
+        assert_eq!(decls, vec![("L1".into(), "Byte".into(), 1)]);
+    }
+
     // TPC 7 G+ signed DS limit, abbreviated body padded to require
     // both near transfers. The following unconditional jump is separate.
     fn signed() -> Vec<u8> {
@@ -212,6 +378,43 @@ mod tests {
         code[14..16].copy_from_slice(&(exit - 16).to_le_bytes());
         code.extend([0xe9, 0, 1]);
         code
+    }
+
+    #[test]
+    fn signed_row_limit_keeps_the_outer_and_inner_latches_separate() {
+        let mut code = vec![
+            0xc6, 0x46, 0xff, 1, 0xeb, 3, 0xfe, 0x46, 0xff,
+            0x8a, 0x46, 0xff, 0x98, 0x8b, 0xf8, 0xc1, 0xe7, 4, 0x8a, 0x85, 0x64, 1,
+        ];
+        let inner = signed();
+        code.extend_from_slice(&inner[3..inner.len() - 3]);
+        let latch = code.len() as i64;
+        code.extend([0x80, 0x7e, 0xff, 6, 0x74, 3, 0xe9]);
+        code.extend((6 - code.len() as i16 - 2).to_le_bytes());
+        let make = || {
+            let mut e = scan(&code, 20);
+            e.ctx.variables.insert(0x150, ("Data".into(), "byte".into()));
+            e.ctx.arrays.insert(0x150, ("Data".into(), 128));
+            e
+        };
+        let mut e = make();
+        assert_eq!(e.byte_row_for(0), Some(16));
+        assert_eq!(e.found.fors[&0].3, "  for L1 := 1 to 6 do");
+        assert_eq!(e.found.fors[&9].3, "  for ShortInt(L2) := 2 to ShortInt(Rows0150_16_1[ShortInt(L1),4]) do");
+        assert_eq!((e.found.fors[&0].1, e.found.fors[&9].2), (latch, latch));
+        assert_eq!(e.ctx.index_views.len(), 1);
+        for case in 0..5 {
+            let mut bad = make();
+            match case {
+                0 => bad.insns[4].raw = vec![0x30, 0xe4],
+                1 => bad.insns[7].reloc = true,
+                2 => bad.ctx.arrays.clear(),
+                3 => bad.insns[13].raw[2] = 0xff,
+                _ => bad.insns[10].raw[2] += 1,
+            }
+            assert_eq!(bad.byte_row_for(0), None);
+            assert!(bad.found.fors.is_empty() && bad.ctx.index_views.is_empty() && bad.consumed.is_empty());
+        }
     }
 
     #[test]

@@ -21437,6 +21437,8 @@ impl Engine {
         let bounds = bounds.or_else(|| self.unsigned_byte_bounds(pos));
         let word = self.saved_word_input(pos);
         let ordinal = self.outer_ordinal_bound(pos);
+        let captured = self.captured_length_bound(pos);
+        let row = self.signed_row_bound(pos);
         if let Some(ref w) = word {
             limit = Some(w.upper.clone());
             cur = w.save;
@@ -21448,6 +21450,14 @@ impl Engine {
             byte_kind = Some("byte");
             limit = Some(b.text.clone());
             cur = b.save;
+        } else if let Some((save, text)) = &captured {
+            byte_kind = Some("byte");
+            limit = Some(text.clone());
+            cur = *save;
+        } else if let Some((text, _, _)) = &row {
+            byte_kind = Some("byte");
+            limit = Some(text.clone());
+            cur += 5;
         } else if self.ctx.g_plus && !load.reloc && cur + 8 <= n
             && matches!(load.raw.as_slice(), [0xa0, _, _])
             && self.frame_disp(cur + 1, 0x88, 0).is_some()
@@ -21647,7 +21657,7 @@ impl Engine {
             }
         }
         let near_byte = byte && matches!(jcc.raw.as_slice(), [0x7e | 0x76, 3]);
-        if byte && (near_byte || bounds.is_some()) && !self.saved_byte_edges(
+        if byte && (near_byte || bounds.is_some() || captured.is_some()) && !self.saved_byte_edges(
             pos, head_stop, tail_pos, end_pos, compare, idepth, ldepth, bounds.is_some(),
         ) {
             return RowVerdict::Next;
@@ -21831,6 +21841,9 @@ impl Engine {
             return RowVerdict::Next;
         }
         if let Some((name, view)) = word.and_then(|w| w.view) {
+            self.ctx.index_views.insert(name, view);
+        }
+        if let Some((_, name, view)) = row {
             self.ctx.index_views.insert(name, view);
         }
         if let Some(prefix) = bounds.and_then(|b| b.prefix) {
