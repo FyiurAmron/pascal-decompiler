@@ -3,34 +3,45 @@ use super::{s1a, s1b_help, Engine};
 use crate::far_record::disp;
 
 impl Engine {
+    // TPC reloads the static link in each arm. The byte at BP-1 must
+    // belong to the result, even if a parent local is hidden by name.
+    fn parent_boolean_store(&self, pos: i64) -> Option<(String, &'static str)> {
+        let [link, write, ..] = self.insns.get(pos as usize..)? else { return None };
+        if link.raw != [0x8b, 0x7e, 4] || !self.has_link() { return None; }
+        let value = match write.raw.as_slice() {
+            [0x36, 0xc6, 0x45, 0xff, 0] => "False",
+            [0x36, 0xc6, 0x45, 0xff, 1] => "True",
+            _ => return None,
+        };
+        let child = self.own_start()?;
+        let owner = *self.ctx.nested_owners.get(&child)?;
+        if self.ctx.results.get(&owner)? != "Boolean"
+            || self.ctx.outer_frames.get(&child).is_some_and(|frame| frame.contains_key(&1))
+        {
+            return None;
+        }
+        self.far_span(pos, pos + 2)?;
+        Some((s1b_help::own_name(&self.ctx, owner), value))
+    }
+
     // Both arms reload the static link and set the parent's Boolean
     // result. Preserve the byte comparison even for a Boolean callee:
     // the immediate need not be a canonical Boolean value.
     fn captured_boolean_choice(&mut self, pos: i64) -> Option<i64> {
-        let [call, cmp, skip, link, yes, jump, again, no] =
+        let [call, cmp, skip, _, _, jump, again, no] =
             self.insns.get(pos as usize..pos as usize + 8)? else { return None };
         let &[0x3c, value] = cmp.raw.as_slice() else { return None };
-        if !call.reloc || value == 0 || !self.has_link()
+        if !call.reloc || value == 0
             || skip.raw != [0x75, 10] || skip.branch_target != Some(again.addr)
             || jump.raw != [0xeb, 8] || jump.branch_target != Some(no.end())
-            || link.raw != [0x8b, 0x7e, 4] || again.raw != link.raw
             || self.jumpers.get(&again.addr)?.as_slice() != [skip.addr]
         {
             return None;
         }
-        let boolean = |raw: &[u8]| match raw {
-            [0x36, 0xc6, 0x45, 0xff, 0] => Some("False"),
-            [0x36, 0xc6, 0x45, 0xff, 1] => Some("True"),
-            _ => None,
-        };
-        let (left, right) = (boolean(&yes.raw)?, boolean(&no.raw)?);
-        let owner = *self.ctx.nested_owners.get(&self.own_start()?)?;
-        if self.ctx.results.get(&owner)? != "Boolean" || self.outer_storage(-1).is_some() {
-            return None;
-        }
+        let (result, left) = self.parent_boolean_store(pos + 3)?;
+        let (_, right) = self.parent_boolean_store(pos + 6)?;
         let (_, args, 5, slots, function, Some(key)) = self.resolve_bool_call(pos)? else { return None };
         if !args.is_empty() || !slots.is_empty() { return None; }
-        let result = s1b_help::own_name(&self.ctx, owner);
         let line = format!("  if Byte({function}) = {value} then {result} := {left} else {result} := {right};");
         if line.len() > super::STATEMENT_CAP { return None; }
         self.straight_group(pos, 6)?;
@@ -64,6 +75,18 @@ impl Engine {
                 (pos, text)
             }
             [0x8b, 0x7e, 4] => {
+                // Other guards (e.g. a masked Word) already own the
+                // branches. Lift only a store spanning one whole arm.
+                if let Some((result, value)) = self.parent_boolean_store(pos) {
+                    let start = first.addr;
+                    let end = self.insn(pos + 1)?.end();
+                    if self.found.elses.iter().any(|(header, &(alt, join, skip))| {
+                        start == alt && end == join
+                            || end == skip && self.found.conds.get(header).is_some_and(|row| row.2 == start)
+                    }) {
+                        return self.commit_line(pos, pos + 2, format!("  {result} := {value};"));
+                    }
+                }
                 let base = self.far_base(pos)?;
                 if !base.is_var || base.typename != "Byte" { return None }
                 let field = |operand: &[u8]| {
@@ -133,6 +156,39 @@ impl Engine {
 mod tests {
     use super::*;
     use crate::{model::ParamSlotMirror, s1b::SpanCtx, s6::disassemble_rs};
+
+    #[test]
+    fn masked_word_arms_assign_the_parent_boolean_result() {
+        let bytes = b"\xa1\0\x02\x25\x04\0\x3d\x04\0\x75\x0a\
+                      \x8b\x7e\x04\x36\xc6\x45\xff\0\xeb\x08\x8b\x7e\x04\x36\xc6\x45\xff\x01\x90";
+        let sample = || {
+            let mut ctx = engine(bytes).ctx;
+            ctx.results.insert(256, "Boolean".into());
+            ctx.variables.insert(512, ("Flags".into(), "integer".into()));
+            Engine::new(disassemble_rs(bytes, 0, &Default::default()), ctx, false)
+        };
+        let mut e = sample();
+        assert_eq!(e.captured_flag(4), None);
+        assert_eq!(e.attempt_range_test(0), crate::s1b::RowVerdict::Commit(4));
+        assert_eq!(e.captured_flag(4), Some(6));
+        assert_eq!(e.captured_flag(7), Some(9));
+        assert_eq!(e.found.flats[&11].1, ["  P0100 := False;"]);
+        assert_eq!(e.found.flats[&21].1, ["  P0100 := True;"]);
+
+        for case in 0..5 {
+            let mut e = sample();
+            assert_eq!(e.attempt_range_test(0), crate::s1b::RowVerdict::Commit(4));
+            match case {
+                0 => e.ctx.results.clear(),
+                1 => e.insns[5].raw[4] = 2,
+                2 => e.insns[5].raw[3] = 0xfe,
+                3 => { e.label_addrs.insert(14); }
+                _ => { e.ctx.outer_frames.entry(0).or_default().insert(1, ("N".into(), "byte".into())); }
+            }
+            assert_eq!(e.captured_flag(4), None);
+            assert!(!e.consumed.contains(&4));
+        }
+    }
 
     #[test]
     fn compares_a_call_as_a_byte_before_setting_the_parent_result() {
