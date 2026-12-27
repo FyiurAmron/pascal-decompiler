@@ -109,12 +109,47 @@ pub(crate) fn field_access(access: &MInsn) -> Option<(i64, i64)> {
     (disp < 0 && !access.reloc).then_some((disp, width))
 }
 
+// A byte parameter indexes the immediately enclosing frame. When the
+// parameter itself is captured, TPC reloads DI before walking both links.
+pub(crate) fn byte_store(code: &[MInsn], hops: usize) -> Option<(i64, i64, u8)> {
+    let (param, tail) = match (hops, code) {
+        (1, [load, tail @ ..]) => {
+            let [0x8a, 0x46, d] = load.raw.as_slice() else { return None };
+            (*d, tail)
+        }
+        (2, [link, load, tail @ ..]) if link.raw == [0x8b, 0x7e, 4] => {
+            let [0x36, 0x8a, 0x45, d] = load.raw.as_slice() else { return None };
+            (*d, tail)
+        }
+        _ => return None,
+    };
+    let [extend, link, middle @ .., add, store] = tail else { return None };
+    if !(6..=127).contains(&param) || param % 2 != 0 || extend.raw != [0x30, 0xe4]
+        || link.raw != [0x8b, 0x7e, 4] || middle.len() != hops - 1
+        || middle.iter().any(|i| i.raw != [0x36, 0x8b, 0x7d, 4]) || add.raw != [3, 0xf8]
+    {
+        return None;
+    }
+    let [0x36, 0xc6, mode, .., value] = store.raw.as_slice() else { return None };
+    let (disp, 1) = field_access(store)? else { return None };
+    if (*mode == 0x45) != i8::try_from(disp).is_ok() { return None }
+    Some((i64::from(param), disp, *value))
+}
+
 // Walk backwards from the SS access. Do not search past arbitrary instructions
 // for a convenient pair of multiplies: DX must survive the row computation.
 fn address(code: &[MInsn], hops: usize) -> Option<(Key, i64)> {
     let (access, mut rest) = code.split_last()?;
     let (disp, width) = field_access(access)?;
     if hops == 0 { return None }
+    if access.raw[1] == 0xc6 && hops <= 2 {
+        let span = &code[code.len().saturating_sub(3 + 2 * hops)..];
+        if byte_store(span, hops).is_some() && !span.iter().any(|i| i.reloc)
+            && span.windows(2).all(|p| p[0].end() == p[1].addr)
+        {
+            return Some(((1, 0, disp), 1));
+        }
+    }
     // The high half of a CX:BX store reuses the already indexed DI.
     let high = matches!(access.raw.as_slice(), [0x36, 0x89, 0x5d | 0x9d, ..])
         && rest.last().is_some_and(|low| {
@@ -239,6 +274,19 @@ impl Evidence {
             if rows < 1 { continue }
             let Some(&(anchor, index)) = anchors.iter().find(|(d, _)| *d >= start)
                 else { continue };
+            if row == 1 {
+                // The byte index cannot reach beyond 255. Keep the folded
+                // lower bound when the displacement lies outside the frame.
+                let hi = (lo + rows - 1).min(255);
+                let name = format!("OuterBytes{}", -base);
+                if lo > hi || anchor != start || locals.iter().any(|(n, _, _)| n.eq_ignore_ascii_case(&name)) {
+                    continue;
+                }
+                let ty = format!("array[{lo}..{hi}] of Byte");
+                arrays.0.insert((row, 0, base), (name.clone(), 0, 1));
+                locals.push((name, absolute_view(&ty, &locals[index].0), 0));
+                continue;
+            }
             let name = format!("Grid{anchor}R{row}C{cell}D{}", -base);
             if locals.iter().any(|(n, _, _)| n.eq_ignore_ascii_case(&name)) { continue }
             let mut text = String::from("packed record\n");
@@ -287,6 +335,7 @@ impl Arrays {
     /// lower-bound bias, just as it does for a two-index element.
     pub fn row_field(&self, disp: i64, row_stride: i64, width: i64, row: &str) -> Option<String> {
         let (name, offset, size) = self.0.get(&(row_stride, 0, disp))?;
+        if row_stride == 1 { return (*size == width).then(|| format!("{name}[{row}]")) }
         (*size == width).then(|| format!("{name}.Rows[{row}].F{offset}"))
     }
 

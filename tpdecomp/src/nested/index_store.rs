@@ -136,6 +136,23 @@ impl Engine {
         Some((pos + at as i64 + 3, target, key))
     }
 
+    pub(super) fn unit_byte_literal(&mut self, pos: i64) -> Option<i64> {
+        let code = self.insns.get(pos as usize..)?;
+        let (hops, count) = match code.first()?.raw.as_slice() {
+            [0x8a, 0x46, _] => (1, 5),
+            [0x8b, 0x7e, 4] => (2, 7),
+            _ => return None,
+        };
+        let (param, disp, value) = crate::ancestor_arrays::byte_store(code.get(..count)?, hops)?;
+        let source = if hops == 1 { Source::Frame(param) } else { Source::Outer(1, param) };
+        let index = self.index_leaf(source, Widen::Unsigned)?;
+        let owner = super::ancestor(&self.ctx.nested_owners, self.own_start()?, hops)?;
+        let arrays = self.ctx.unit_arrays.get(&owner)?;
+        let key = self.unit_array_key(hops, arrays.alias(disp, 1, 0)?)?;
+        let target = arrays.row_field(disp, 1, 1, &index)?;
+        self.commit_cell_store(pos, pos + count as i64, &target, key, &value.to_string())
+    }
+
     pub(super) fn unit_literal_cell(&mut self, pos: i64) -> Option<i64> {
         if self.ctx.unit_arrays.is_empty() || self.insns.get(pos as usize)?.raw.first() != Some(&0x8a) {
             return None;
@@ -225,28 +242,49 @@ impl Engine {
         Some(stop)
     }
 
+    // TPC retains the selector's ES:DI on fallthrough into the first
+    // arm. Require the exact AL test and exclude alternate entries, even
+    // at the product itself. Later arms reload their own pointer.
+    fn first_arm_base(&self, pos: i64) -> Option<crate::far_record::Base> {
+        let [cmp, miss, product] = self.insns.get((pos - 2) as usize..=pos as usize)? else { return None };
+        if !matches!(cmp.raw.as_slice(), [0x3c, _]) || !matches!(miss.raw.as_slice(), [0x75, _]) {
+            return None;
+        }
+        let leaf = self.far_leaf(pos - 3)?;
+        let base = leaf.base;
+        let case = self.found.cases.get(&self.insns[base.start as usize].addr)?;
+        if !base.is_var || base.end != pos - 3 || leaf.width != 1 || leaf.reg != 0
+            || case.0 != cmp.addr || case.3.first()?.1 != product.addr
+        {
+            return None;
+        }
+        self.far_span(base.start, pos + 1)?;
+        Some(base)
+    }
+
     pub(super) fn unit_product_store(&mut self, pos: i64) -> Option<i64> {
         if !self.ctx.g_plus || !self.has_link() {
             return None;
         }
         // TPC saves the right operand in DX before fetching the far field.
         let code = self.insns.get(pos as usize..)?;
-        let (start, delta) = match code.first()?.raw.as_slice() {
-            [0x8b, 0x7e, 4] => (pos, None),
+        let (base, delta) = match code.first()?.raw.as_slice() {
+            [0x26, 0x6b | 0x69, ..] => (self.first_arm_base(pos)?, None),
+            [0x8b, 0x7e, 4] => (self.far_base(pos)?, None),
             [0x8a, ..] if code.get(2)?.raw == [0x8b, 0xd0] => {
                 let term = parse(&code[..2], LiveDi::None)?;
                 if term.end != 2 || !matches!(term.expr, Expr::Leaf(Source::Frame(d), Widen::Signed) if d < 0) {
                     return None;
                 }
-                (pos + 3, Some(self.render_index_expr(&term.expr)?))
+                (self.far_base(pos + 3)?, Some(self.render_index_expr(&term.expr)?))
             }
             _ => return None,
         };
-        let base = self.far_base(start)?;
         if base.hops == 0 || base.view.is_some() { return None }
+        let product = base.end.max(pos);
         // A signed far byte plus a constant is narrowed into CL before
         // the two index calculations reuse AX and DX.
-        if let Some(field) = self.far_leaf_at(&base, base.end) {
+        if let Some(field) = self.far_leaf_at(&base, product) {
             if field.index.is_some() || field.width != 1 || field.reg != 0 || field.disp < 0 {
                 return None;
             }
@@ -260,13 +298,13 @@ impl Engine {
             return self.commit_cell_store(pos, stop, &target, key, &src);
         }
         let (0, ImulSource::Es(disp @ 0..=32766), factor @ 2..=32767) =
-            imul_immediate(self.insns.get(base.end as usize)?)? else { return None };
+            imul_immediate(self.insns.get(product as usize)?)? else { return None };
         if (factor as u64).is_power_of_two() { return None; }
         // Word mixed with ShortInt promotes the arithmetic to LongInt.
         let kind = if delta.is_some() { "Integer" } else { "Word" };
         let address = if base.is_var { "@" } else { "" };
         let mut src = format!("{kind}((@PChar({address}{})[{disp}])^) * {factor}", base.name);
-        let mut at = base.end as usize + 1;
+        let mut at = product as usize + 1;
         if let Some(term) = delta {
             if let [op @ (5 | 0x2d), lo, hi] = self.insns.get(at)?.raw.as_slice() {
                 let bias = i16::from_le_bytes([*lo, *hi]);
@@ -325,6 +363,11 @@ pub(super) mod tests {
     }
 
     fn fixture(mut code: Vec<u8>, is_var: bool, composite: bool, byte: bool) -> Engine {
+        destination(&mut code, composite, byte);
+        engine(&code, is_var, 600)
+    }
+
+    fn destination(code: &mut Vec<u8>, composite: bool, byte: bool) {
         code.extend([0x8a, 0x46, 0xff, 0x98]);
         if composite {
             code.extend([0x8b, 0xd0, 0x8a, 0x46, 0xfe, 0x98, 0xc1, 0xe0, 2, 3, 0xc2, 0x40, 0x40]);
@@ -334,7 +377,6 @@ pub(super) mod tests {
             0x69, 0xc0, 200, 0, 0x8b, 0x7e, 4, 0x36, 0x8b, 0x7d, 4, 3, 0xf8, 3, 0xfa,
             0x36, if byte { 0x88 } else { 0x89 }, 0x8d, 0xa8, 0xfd,
         ]);
-        engine(&code, is_var, 600)
     }
 
     pub(in crate::nested::unit_arrays) fn engine(code: &[u8], is_var: bool, size: i64) -> Engine {
@@ -359,6 +401,56 @@ pub(super) mod tests {
         ctx.frame_locals.insert(2, ("J".into(), "byte".into()));
         ctx.unit_arrays.insert(160, evidence.declare(&mut locals, size));
         Engine::new(insns, ctx, false)
+    }
+
+    #[test]
+    fn first_product_reuses_only_an_uninterrupted_case_selector() {
+        let mut code = vec![0x8b, 0x7e, 4, 0x36, 0xc4, 0x7d, 12, 0x26, 0x8a, 0x45, 8,
+            0x3c, 2, 0x75, 0, 0x26, 0x6b, 0x45, 6, 20, 0x8b, 0xc8];
+        destination(&mut code, false, false);
+        code.extend([0xeb, 8]);
+        code[14] = (code.len() - 15) as u8;
+        code.extend([0x3c, 3, 0x75, 4, 0xfe, 6, 0, 0]);
+        let mut e = engine(&code, true, 600);
+        e.ctx.body_end = 4 + code.len() as i64;
+        assert!(e.unit_array_copy(5).is_none());
+        assert!(matches!(e.attempt_case(0), crate::s1b::RowVerdict::Commit(3)));
+        let addr = e.insns[5].addr;
+        e.jumpers.insert(addr, vec![1]);
+        assert!(e.unit_array_copy(5).is_none());
+        assert!(e.found.array_refs.is_empty());
+        e.jumpers.remove(&addr);
+        assert!(e.unit_array_copy(5).is_some());
+        let text = e.found.flats[&addr].1.join(" ");
+        assert!(text.contains(":= Word((@PChar(@") && text.ends_with("[6])^) * 20;"), "{text}");
+    }
+
+    #[test]
+    fn byte_literals_use_the_parameter_one_frame_below_the_array() {
+        let direct = b"\x8a\x46\x06\x30\xe4\x8b\x7e\x04\x03\xf8\x36\xc6\x85\x67\xfe\x01";
+        let captured = b"\x8b\x7e\x04\x36\x8a\x45\x06\x30\xe4\x8b\x7e\x04\x36\x8b\x7d\x04\x03\xf8\x36\xc6\x85\x6d\xfe\x01";
+        let mut e = engine(direct, false, 408);
+        let mut evidence = crate::ancestor_arrays::Evidence::default();
+        evidence.observe(&e.insns, 1);
+        let mut locals = vec![("Last".into(), "Byte".into(), 1)];
+        e.ctx.unit_arrays.insert(128, evidence.declare(&mut locals, 408));
+        assert_eq!(locals[1].1, "array[1..255] of Byte absolute Last");
+        e.ctx.slots = e.ctx.params[&128].clone();
+        assert_eq!(e.unit_array_copy(0), Some(5));
+        assert_eq!(e.found.flats[&4].1, ["  OuterBytes409[A1] := 1;"]);
+
+        let mut e = engine(captured, false, 403);
+        e.ctx.params.get_mut(&128).unwrap()[1].is_var = true;
+        assert_eq!(e.unit_array_copy(0), None);
+        e.ctx.params.get_mut(&128).unwrap()[1].is_var = false;
+        let inner = e.insns[3].addr;
+        e.label_addrs.insert(inner);
+        assert_eq!(e.unit_array_copy(0), None);
+        assert!(e.found.array_refs.is_empty());
+        e.label_addrs.remove(&inner);
+        assert_eq!(e.unit_array_copy(0), Some(7));
+        assert_eq!(e.found.flats[&4].1, ["  OuterBytes403[A1] := 1;"]);
+        assert!(e.found.array_refs.contains(&(160, "OuterBytes403".into())));
     }
 
     #[test]

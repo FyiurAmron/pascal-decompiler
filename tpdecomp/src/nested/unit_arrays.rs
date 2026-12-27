@@ -223,6 +223,7 @@ impl Engine {
             .or_else(|| self.unit_string_shift(pos))
             .or_else(|| self.unit_matrix_store(pos))
             .or_else(|| self.cell_matrix_store(pos))
+            .or_else(|| self.unit_byte_literal(pos))
             .or_else(|| self.unit_literal_cell(pos))
             .or_else(|| self.row_value_store(pos))
             .or_else(|| self.row_column_store(pos))
