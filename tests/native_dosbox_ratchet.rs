@@ -27,7 +27,6 @@ const LINK_RATCHET: &[(&str, &str)] = &[
     ("DIGIWARR.EXE", "TPD174C.PAS"),
     ("DIGIWARR.EXE", "TPD19FF.PAS"),
     ("DIGIWARR.EXE", "TPD1A2A.PAS"),
-    ("DIGIWARR.EXE", "SYSTEM.TPU"),
     ("DIGIWARR.EXE", "_TPD1A11.PAS"),
 ];
 
@@ -78,21 +77,18 @@ fn link_ratchet_only_improves() {
             assert_eq!(report.rounds, 1);
             assert!(report.rtl_unsafe.is_empty());
             let stock = report.stock_system.unwrap();
-            assert_eq!((stock.kept, stock.required), (11, 26));
-            assert_eq!(stock.missing, [1, 11, 14, 16, 19, 21, 25, 27, 28, 31, 33, 34, 35, 42, 44]);
-            assert_eq!((stock.calls_to_missing, stock.calls), (166, 1027));
-            assert!(!stock.byte_perfect);
-            assert!(linked.files.sources.contains_key("SYSLINK.PAS"));
+            assert_eq!((stock.kept, stock.required), (26, 26));
+            assert!(stock.missing.is_empty());
+            assert_eq!(stock.calls_to_missing, 0);
+            assert!(stock.byte_perfect);
+            assert!(!linked.files.sources.contains_key("SYSLINK.PAS"));
+            assert!(!linked.files.binaries.contains_key("SYSTEM.TPU"));
             assert!(!linked.files.sources.contains_key("TPD1A34.PAS"));
             let rows = &linked.verification.rows;
             assert!(!rows.iter().any(|row| row.filename == "SYSLINK.PAS"));
-            let system = rows.iter().find(|row| row.filename == "SYSTEM.TPU").unwrap();
-            assert_eq!((system.orig_relocs, system.new_relocs), (Some(7), Some(7)));
             let table = bundle_table(&linked.files.ledger_files(), rows, &linked.files.span_counts, true);
             assert!(!table.contains("SYSLINK.PAS"), "{table}");
-            let system_line = table.lines().find(|line| line.contains("SYSTEM.TPU")).unwrap();
-            assert!(system_line.contains("\x1b[38;2;0;255;255m[TPU req due to 11/26 blocks used]\x1b[0m"),
-                "{system_line}");
+            assert!(!table.contains("SYSTEM.TPU"), "{table}");
         }
 
         for &(game, expected) in LINK_RATCHET.iter().filter(|&&(game, _)| game == filename) {

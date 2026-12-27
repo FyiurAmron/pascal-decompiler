@@ -28,25 +28,18 @@ fn rebuilds_raw_digiwarr_byte_for_byte() {
         assert_eq!(rebuilt.report.rounds, 1);
         assert!(rebuilt.report.rtl_unsafe.is_empty());
         let stock = rebuilt.report.stock_system.as_ref().unwrap();
-        assert_eq!((stock.kept, stock.required), (11, 26));
-        assert_eq!((stock.calls_to_missing, stock.calls), (166, 1027));
+        assert_eq!((stock.kept, stock.required), (26, 26));
+        assert_eq!(stock.calls_to_missing, 0);
+        assert!(stock.byte_perfect);
     }
     let linked = rebuilt.outcome.unwrap_or_else(|failure| panic!("{}", failure.error));
     assert!(linked.verification.byte_exact);
     assert_eq!(linked.link.executable.as_slice(), raw);
-    assert!(linked.files.binaries.contains_key("SYSTEM.TPU"));
-    assert!(linked.files.sources.contains_key("SYSLINK.PAS"));
     if splice {
-        assert_eq!(
-            tpdecomp_rs::ledger::system_layout_marker(&linked.files.sources["SYSLINK.PAS"]),
-            "[TPU req due to 11/26 blocks used]",
-        );
-        let table = tpdecomp_rs::report::bundle_table(
-            &linked.files.ledger_files(), &linked.verification.rows, &Default::default(), true,
-        );
-        let system_row = table.lines().find(|line| line.contains("SYSTEM.TPU")).unwrap();
-        assert!(system_row.contains("\x1b[38;2;0;255;255m[TPU req due to 11/26 blocks used]\x1b[0m"));
-        assert!(!table.contains("SYSLINK.PAS"));
+        assert!(!linked.files.binaries.contains_key("SYSTEM.TPU"));
+        assert!(!linked.files.binaries.contains_key("SYSLINK.OBJ"));
+        assert!(!linked.files.sources.contains_key("SYSLINK.PAS"));
+        assert!(linked.files.sources.values().all(|text| !text.contains("call TPDR1A34")));
     }
     assert!(!linked.files.sources.contains_key("TPD1A34.PAS"));
     assert!(!linked.verification.rows.iter().any(|row| row.filename == "SYSLINK.PAS"));
@@ -55,7 +48,7 @@ fn rebuilds_raw_digiwarr_byte_for_byte() {
     // the recovered Pascal bodies.
     for expected in [
         "DIGIWARR.PAS", "TPD0176.PAS", "TPD0BB0.PAS", "TPD0C6B.PAS", "TPD174C.PAS",
-        "TPD19FF.PAS", "TPD1A2A.PAS", "SYSTEM.TPU", "_TPD1A11.PAS",
+        "TPD19FF.PAS", "TPD1A2A.PAS", "_TPD1A11.PAS",
     ] {
         let row = linked.verification.rows.iter().find(|row| row.filename == expected)
             .unwrap_or_else(|| panic!("missing ledger row {expected}"));
@@ -64,9 +57,6 @@ fn rebuilds_raw_digiwarr_byte_for_byte() {
         if expected.starts_with("TPD") {
             assert!(!linked.files.sources[expected].contains("{$L "), "{expected}");
             assert!(!linked.files.span_counts[expected].blocked, "{expected}");
-        }
-        if expected == "SYSTEM.TPU" {
-            assert_eq!((row.orig_relocs, row.new_relocs), (Some(7), Some(7)));
         }
     }
 }

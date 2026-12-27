@@ -245,6 +245,21 @@ fn verify_recovered_system(
             result.verification.byte_exact.then_some((candidate, result))
         })?;
     candidate.binaries.shift_remove("SYSTEM.TPU");
+    // Once the last raw helper call is gone, try the implicit stock
+    // System alone. Keep the recovered project intact on any difference.
+    let mut stock = candidate.clone();
+    stock.sources.shift_remove(crate::system_recovery::SYSTEM_LINK_FILE);
+    stock.binaries.shift_remove("SYSLINK.OBJ");
+    for source in stock.sources.values_mut() {
+        crate::system_recovery::SystemPlacement::Documentary.update_uses(source, "SYSLINK");
+    }
+    if let Ok(link) = link_prepared_bundle(original, &stock, toolchain) {
+        if link.verification.byte_exact {
+            let coverage = i64::from_str_radix(alias.strip_prefix("TPD")?, 16).ok()
+                .and_then(|seg| stock_coverage(original, &link.link.executable, seg, seg, &library));
+            return Some((link, coverage));
+        }
+    }
     let coverage = (|| {
         let control = link_prepared_bundle(original, &candidate, toolchain).ok()?;
         let executable = &control.link.executable;
@@ -300,7 +315,9 @@ fn verify_rounds(
         if let Some(alias) = aliases.first().filter(|_| aliases.len() == 1) {
             if let Some((result, coverage)) = recover(recovery_files, alias) {
                 report.verified = true;
-                report.aliases.insert("SYSLINK".into());
+                if result.files.sources.contains_key(crate::system_recovery::SYSTEM_LINK_FILE) {
+                    report.aliases.insert("SYSLINK".into());
+                }
                 report.stock_system = coverage;
                 break 'rounds Ok(result);
             }

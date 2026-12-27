@@ -122,7 +122,9 @@ fn compiler_errors_are_terminal_unless_the_whole_diagnostic_matches() {
 
 #[test]
 fn compiler_retry_preserves_rejection_and_reports_actual_artifact() {
-    for (object, recover_system) in [(false, false), (true, false), (true, true)] {
+    for (object, recover_system, shim) in [
+        (false, false, false), (true, false, false), (true, true, true), (true, true, false),
+    ] {
         let mut attempt = 0;
         let result = verify_rounds("P.PAS", 2, |unsafe_units, _, first| {
             let mut files = units(&["TPD0001"]);
@@ -143,12 +145,15 @@ fn compiler_retry_preserves_rejection_and_reports_actual_artifact() {
             Ok(linked(files, vec![row("TPD0001.PAS", Some(0), 100)]))
         }, |files, _| {
             let mut result = linked(files, vec![row("TPD0001.PAS", Some(0), 100)]);
+            if shim {
+                result.files.sources.insert("SYSLINK.PAS".into(), "unit SYSLINK;".into());
+            }
             result.verification.byte_exact = true;
             Some((result, None))
         }).unwrap();
         assert!(result.report.verified);
         assert_eq!(result.report.rounds, 2);
-        assert_eq!(result.report.aliases.contains("SYSLINK"), recover_system);
+        assert_eq!(result.report.aliases.contains("SYSLINK"), shim);
         let artifact = if object { "TPD0001.OBJ" } else { "TPD0001.PAS" };
         assert_eq!(result.report.escalated, [format!("{REJECTION} (retry: {artifact})")]);
     }
