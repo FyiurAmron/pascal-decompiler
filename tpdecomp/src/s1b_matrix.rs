@@ -112,23 +112,75 @@ impl<'a> Matrix<'a> {
         (self.next()?.raw == [0x03, 0xfa]).then_some((row, width, column, index))
     }
 
-    fn statement(&mut self) -> Option<String> {
-        // CL may come from a dependent pair of DS lookups, or from a
+    // A single scaled subscript leaves DX free for the source byte.
+    // For two-byte rows TPC doubles DI instead of multiplying AX.
+    fn row_store(&mut self, value: Option<String>) -> Option<String> {
+        let index = self.signed_index()?;
+        let stride = if self.code.first()?.raw == [0x8b, 0xf8] {
+            self.next()?;
+            if self.next()?.raw != [0xd1, 0xe7] { return None; }
+            2
+        } else {
+            self.scale(7)?
+        };
+        let (disp, rhs) = match (self.next()?.raw.as_slice(), value) {
+            ([0x88, 0x95, disp @ ..], Some(rhs)) => (disp, rhs),
+            ([0xc6, 0x85, disp @ .., literal], None) if stride == 2 => (disp, literal.to_string()),
+            _ => return None,
+        };
+        let dest = self.field(disp, stride, None, index)?;
+        Some(format!("  {dest} := {rhs};"))
+    }
+
+    fn statement(&mut self, engine: &Engine, pos: i64) -> Option<String> {
+        if self.code.first()?.raw.first() == Some(&0xc4) {
+            let leaf = engine.far_leaf(pos)?;
+            if leaf.base.start != pos || leaf.end != pos + 2 || leaf.reg != 2
+                || leaf.width != 1 || leaf.index.is_some() || leaf.disp < 0
+            {
+                return None;
+            }
+            let (name, view) = leaf.base.view?;
+            let rhs = format!("Ord({name}[{}])", leaf.disp);
+            self.views.insert(name, view);
+            self.code = self.code.get(2..)?;
+            return self.row_store(Some(rhs));
+        }
+        if let Some(depth) = engine.frame_disp(pos, 0x8a, 2) {
+            let (name, kind) = self.ctx.frame_locals.get(&depth)?;
+            if kind != "byte" || (depth <= 128) != (self.next()?.raw.len() == 3) {
+                return None;
+            }
+            return self.row_store(Some(name.clone()));
+        }
+        if self.code.get(2)?.raw == [0x8b, 0xf8] {
+            return self.row_store(None);
+        }
+        // CL may come from one or two dependent DS lookups, or from a
         // complete matrix read followed by a fresh destination calculation.
         let mut value = None;
         if matches!(imul_immediate(self.code.get(2)?)?, (7, ImulSource::Register(0), _)) {
             let subscript = self.signed_index()?;
             let stride = self.scale(7)?;
-            let [0x8a, 0x85, disp @ ..] = self.next()?.raw.as_slice() else { return None };
+            let [0x8a, mode @ (0x85 | 0x8d), disp @ ..] = self.next()?.raw.as_slice() else { return None };
             let first = self.field(disp, stride, None, subscript)?;
-            if self.next()?.raw != [0x98] {
-                return None;
-            }
-            let stride = self.scale(7)?;
-            let [0x8a, 0x8d, disp @ ..] = self.next()?.raw.as_slice() else { return None };
-            value = Some(self.field(disp, stride, None, format!("ShortInt({first})"))?);
+            value = Some(if *mode == 0x8d {
+                first
+            } else {
+                if self.next()?.raw != [0x98] { return None; }
+                let stride = self.scale(7)?;
+                let [0x8a, 0x8d, disp @ ..] = self.next()?.raw.as_slice() else { return None };
+                self.field(disp, stride, None, format!("ShortInt({first})"))?
+            });
         }
         let mut address = self.address()?;
+        if let [0x8a, 0x95, disp @ ..] = self.code.first()?.raw.as_slice() {
+            if value.is_some() { return None; }
+            self.next()?;
+            let (row, width, col, index) = address;
+            let rhs = self.field(disp, row, Some((width, col)), index)?;
+            return self.row_store(Some(rhs));
+        }
         if let [0x8a, 0x8d, disp @ ..] = self.code.first()?.raw.as_slice() {
             if value.is_some() {
                 return None;
@@ -231,6 +283,58 @@ impl Engine {
         Some(stop)
     }
 
+    // DI still holds the static link after loading a captured adjustment.
+    // The source address overwrites DI, so TPC reloads the link for the
+    // destination. Only DEC AX differs between the two index calculations.
+    fn previous_row_update(&self, reader: &mut Matrix<'_>, delta: &str) -> Option<Vec<String>> {
+        let c = reader.code.get(..23)?;
+        let op = match c[11].raw.as_slice() {
+            [3, 0xc1] => "+",
+            [0x2b, 0xc1] => "-",
+            _ => return None,
+        };
+        let [0x8a, 0x85, lo, hi] = c[9].raw.as_slice() else { return None };
+        if c[3].raw != [0x8b, 0xd0] || c[6].raw != [0x48] || c[8].raw != [3, 0xfa]
+            || c[10].raw != [0x98] || c[12].raw != [0x8a, 0xc8] || c[13].raw != [0x8b, 0x7e, 4]
+            || c[..6].iter().chain(&c[7..9]).zip(&c[14..22]).any(|(a, b)| a.raw != b.raw)
+            || c[22].raw != [0x88, 0x8d, *lo, *hi]
+        {
+            return None;
+        }
+        let column = self.signed_capture(reader)?;
+        let width = reader.scale(0)?;
+        reader.code = &c[4..];
+        let index = self.signed_capture(reader)?;
+        reader.code = &c[7..];
+        let row = reader.scale(7)?;
+        let inner = Some((width, column));
+        let disp = &c[9].raw[2..];
+        let src = reader.field(disp, row, inner.clone(), format!("{index} - 1"))?;
+        let dst = reader.field(disp, row, inner, index)?;
+        let lines = vec![format!("  {dst} :="), format!("    ShortInt({src}) {op} {delta};")];
+        lines.iter().all(|line| line.len() <= STATEMENT_CAP).then_some(lines)
+    }
+
+    pub(crate) fn outer_matrix_update(&mut self, pos: i64) -> Option<i64> {
+        let c = self.insns.get(pos as usize..)?.get(..27)?;
+        if c[0].raw != [0x8b, 0x7e, 4] || c[3].raw != [0x8b, 0xc8] || !self.ctx.g_plus || !self.has_link() {
+            return None;
+        }
+        let end = c[26].end();
+        let stop = self.take(pos, end - c[0].addr)?;
+        if stop != pos + 27 { return None; }
+        self.far_span(pos, stop)?;
+        let mut reader = Matrix { ctx: &self.ctx, code: &c[1..], views: IndexMap::new() };
+        let delta = self.signed_capture(&mut reader)?;
+        reader.code = &c[4..];
+        let lines = self.previous_row_update(&mut reader, &delta)?;
+        let views = reader.views;
+        self.ctx.index_views.extend(views);
+        self.found.flats.insert(c[0].addr, (end, lines));
+        self.consumed.extend(pos..stop);
+        Some(stop)
+    }
+
     // TPC retains the static link in DI across a while test. The first
     // statement reads a signed adjustment through that link, saves it in
     // CX, then adds it to the previous row and stores CL in the current row.
@@ -242,17 +346,11 @@ impl Engine {
             || c[7].branch_target != Some(c[9].addr) || c[8].raw.first() != Some(&0xe9)
             || c[10].raw != [0x98] || c[11].raw != [0x8b, 0xf8] || c[12].raw != [0xd1, 0xe7]
             || c[14].raw != [0x98] || c[15].raw != [0x8b, 0xc8]
-            || c[16].raw != c[0].raw || c[17].raw != c[9].raw || c[18].raw != [0x98]
-            || c[20].raw != [0x8b, 0xd0] || c[22].raw != [0x98] || c[23].raw != [0x48]
-            || c[25].raw != [3, 0xfa] || c[27].raw != [0x98] || c[28].raw != [3, 0xc1]
-            || c[29].raw != [0x8a, 0xc8]
-            || c[16..23].iter().chain(&c[24..26]).zip(&c[30..39]).any(|(a, b)| a.raw != b.raw)
+            || c[16].raw != c[0].raw || c[17].raw != c[9].raw || c[28].raw != [3, 0xc1]
         {
             return None;
         }
         let [0x8a, 0x85, lo, hi] = c[13].raw.as_slice() else { return None };
-        let [0x8a, 0x85, disp @ ..] = c[26].raw.as_slice() else { return None };
-        if !c[39].raw.starts_with(&[0x88, 0x8d]) || &c[39].raw[2..] != disp { return None; }
         let top = c[0].addr;
         let body = c[9].addr;
         let exit = c[8].branch_target?;
@@ -267,35 +365,18 @@ impl Engine {
         self.far_span(pos + 9, stop)?;
         let back = self.checked_loop_back(top, body, exit, Some(c[7].addr))?;
         if back < stop || self.consumed.contains(&back) { return None; }
-        let signed = |ins: &MInsn| {
-            let [0x36, 0x8a, operand @ ..] = ins.raw.as_slice() else { return None };
-            if operand.first()? & 0x38 != 0 { return None; }
-            let (name, kind) = self.outer_local(crate::far_record::disp(operand)?)?;
-            match kind.as_str() {
-                "byte" => Some(format!("ShortInt({name})")),
-                "shortint" => Some(name),
-                _ => None,
-            }
-        };
         let depth = self.frame_disp(pos + 4, 0x8a, 0)?;
         let (counter, ty) = self.ctx.frame_locals.get(&depth)?;
         if ty != "byte" || (depth <= 128) != (c[4].raw.len() == 3) { return None; }
-        let header = format!("  while {counter} >= {} do", signed(&c[1])?);
-        let column = signed(&c[9])?;
-        let index = signed(&c[21])?;
+        let mut reader = Matrix { ctx: &self.ctx, code: &c[1..], views: IndexMap::new() };
+        let header = format!("  while {counter} >= {} do", self.signed_capture(&mut reader)?);
+        reader.code = &c[9..];
+        let column = self.signed_capture(&mut reader)?;
         let base = i64::from(u16::from_le_bytes([*lo, *hi]));
         let (delta, name, view) = self.ds_index_view(base, 2, 1, &column, "ShortInt", true)?;
-        let mut reader = Matrix { ctx: &self.ctx, code: &c[19..], views: IndexMap::new() };
-        let width = reader.scale(0)?;
-        reader.code = &c[24..];
-        let row = reader.scale(7)?;
-        let inner = Some((width, column));
-        let src = reader.field(disp, row, inner.clone(), format!("{index} - 1"))?;
-        let dst = reader.field(disp, row, inner, index)?;
-        let lines = vec![format!("  {dst} :="), format!("    ShortInt({src}) + {delta};")];
-        if header.len() > STATEMENT_CAP || lines.iter().any(|line| line.len() > STATEMENT_CAP) {
-            return None;
-        }
+        reader.code = &c[17..];
+        let lines = self.previous_row_update(&mut reader, &delta)?;
+        if header.len() > STATEMENT_CAP { return None; }
         let views = reader.views;
         self.ctx.index_views.extend(views);
         self.ctx.index_views.insert(name, view);
@@ -304,6 +385,80 @@ impl Engine {
         self.consumed.extend(pos..stop);
         self.consumed.insert(back);
         self.found.dropped.insert(back);
+        Some(stop)
+    }
+
+    fn signed_capture(&self, reader: &mut Matrix<'_>) -> Option<String> {
+        let [0x36, 0x8a, op @ (0x45 | 0x85), d @ ..] = reader.next()?.raw.as_slice() else {
+            return None;
+        };
+        let offset = crate::span::i_le(d);
+        if (*op == 0x45) != i8::try_from(offset).is_ok() || reader.next()?.raw != [0x98] {
+            return None;
+        }
+        let (name, kind) = self.outer_local(offset)?;
+        match kind.as_str() {
+            "byte" => Some(format!("ShortInt({name})")),
+            "shortint" => Some(name),
+            _ => None,
+        }
+    }
+
+    fn captured_matrix_field(&self, reader: &mut Matrix<'_>, disp: &[u8]) -> Option<String> {
+        let column = self.signed_capture(reader)?;
+        let width = reader.scale(0)?;
+        if reader.next()?.raw != [0x8b, 0xd0] { return None; }
+        let index = self.signed_capture(reader)?;
+        let row = reader.scale(7)?;
+        if reader.next()?.raw != [3, 0xfa] { return None; }
+        reader.field(disp, row, Some((width, column)), index)
+    }
+
+    // TPC saves the threshold in BX and a signed table field in CX.
+    // The three true edges skip a near jump over the then-body.
+    pub(crate) fn outer_matrix_bounds(&mut self, pos: i64) -> Option<i64> {
+        let c = self.insns.get(pos as usize..)?.get(..51)?;
+        if c[0].raw != [0x8b, 0x7e, 4] || !self.ctx.g_plus || !self.has_link()
+            || c[3].raw != [0x8b, 0xd8] || c[6].raw != [0x8b, 0xf8] || c[7].raw != [0xd1, 0xe7]
+            || c[9].raw != [0x98] || c[10].raw != [0x8b, 0xc8] || c[11].raw != c[0].raw
+            || c[12].raw != c[4].raw || c[21].raw != [0x98] || c[22].raw != [0x2b, 0xc1]
+            || c[23].raw != [0x99] || c[24].raw != [0x31, 0xd0] || c[25].raw != [0x29, 0xd0]
+            || c[26].raw != [0x3b, 0xc3] || c[50].raw.first() != Some(&0xe9)
+        {
+            return None;
+        }
+        let [0x8a, 0x85, lo, hi] = c[8].raw.as_slice() else { return None };
+        let [0x8a, 0x85, disp @ ..] = c[20].raw.as_slice() else { return None };
+        let bound = |start: usize| {
+            if c[11..20].iter().zip(&c[start..]).any(|(a, b)| a.raw != b.raw) { return None; }
+            let [0x80, 0xbd, field @ .., limit] = c[start + 9].raw.as_slice() else { return None };
+            (field == disp).then_some(*limit as i8)
+        };
+        let low = bound(28)?;
+        let high = bound(39)?;
+        let body = c[50].end();
+        let target = c[50].branch_target?;
+        if target - body <= 127 || [(27usize, 0x7d), (38, 0x7c), (49, 0x7f)].iter().any(|&(i, op)| {
+            c[i].raw.first() != Some(&op) || c[i].branch_target != Some(body)
+        }) {
+            return None;
+        }
+        self.far_span(pos, pos + 51)?;
+        let mut reader = Matrix { ctx: &self.ctx, code: &c[1..], views: IndexMap::new() };
+        let threshold = self.signed_capture(&mut reader)?;
+        reader.code = &c[4..];
+        let column = self.signed_capture(&mut reader)?;
+        let base = i64::from(u16::from_le_bytes([*lo, *hi]));
+        let (reference, name, view) = self.ds_index_view(base, 2, 1, &column, "ShortInt", true)?;
+        reader.code = &c[12..];
+        let cell = self.captured_matrix_field(&mut reader, disp)?;
+        let views = reader.views;
+        let text = format!("(Abs(ShortInt({cell}) -\n      {reference}) >= {threshold}) or\n    \
+            (ShortInt({cell}) < {low}) or\n    (ShortInt({cell}) > {high})");
+        let got = ("table".into(), 0, 0, true, 1, "jg".into(), target, body - c[0].addr);
+        let stop = self.commit_cond(Some(got), pos, Some(&text))?;
+        self.ctx.index_views.extend(views);
+        self.ctx.index_views.insert(name, view);
         Some(stop)
     }
 
@@ -324,29 +479,8 @@ impl Engine {
             [0x7e, _] => ">",
             _ => return None,
         };
-        let signed = |reader: &mut Matrix<'_>| -> Option<String> {
-            let [0x36, 0x8a, op @ (0x45 | 0x85), d @ ..] = reader.next()?.raw.as_slice() else {
-                return None;
-            };
-            let offset = crate::span::i_le(d);
-            if (*op == 0x45) != i8::try_from(offset).is_ok() || reader.next()?.raw != [0x98] {
-                return None;
-            }
-            let (name, kind) = self.outer_local(offset)?;
-            match kind.as_str() {
-                "byte" => Some(format!("ShortInt({name})")),
-                "shortint" => Some(name),
-                _ => None,
-            }
-        };
         let mut reader = Matrix { ctx: &self.ctx, code: &code[1..9], views: IndexMap::new() };
-        let column = signed(&mut reader)?;
-        let width = reader.scale(0)?;
-        if reader.next()?.raw != [0x8b, 0xd0] { return None; }
-        let index = signed(&mut reader)?;
-        let row = reader.scale(7)?;
-        if reader.next()?.raw != [3, 0xfa] { return None; }
-        let cell = reader.field(disp, row, Some((width, column)), index)?;
+        let cell = self.captured_matrix_field(&mut reader, disp)?;
         let lines = vec![
             format!("  if ShortInt({cell}) {relation} {} then", *limit as i8),
             format!("    {cell} := {limit};"),
@@ -376,11 +510,11 @@ impl Engine {
         }
         let code = self.insns.get(pos as usize..)?;
         let mut reader = Matrix { ctx: &self.ctx, code, views: IndexMap::new() };
-        let line = reader.statement()?;
+        let line = reader.statement(self, pos)?;
         let used = &code[..code.len() - reader.code.len()];
         let stop = pos + used.len() as i64;
-        if line.len() > STATEMENT_CAP || used.iter().any(|i| i.reloc)
-            || used[1..].iter().any(|i| self.label_addrs.contains(&i.addr))
+        self.far_span(pos, stop)?;
+        if line.len() > STATEMENT_CAP
             || self.straight_group(pos, used.len())? != stop
         {
             return None;
@@ -469,6 +603,41 @@ mod tests {
     use crate::model::ParamSlotMirror;
     use crate::s6::disassemble_rs;
 
+    #[test]
+    fn signed_row_copies_reserve_dx_only_for_two_indices() {
+        let row = b"\x8a\x46\xff\x98\x6b\xf8\x0d";
+        let pair = b"\x8a\x46\xff\x98\x8b\xf8\xd1\xe7";
+        let grid = b"\x8a\x46\xff\x98\x6b\xc0\x0d\x8b\xd0\x8a\x46\xfe\x98\x6b\xf8\x75\x03\xfa";
+        let cases = [
+            ([row.as_slice(), b"\x8a\x8d\x07\x01", grid, b"\x88\x8d\x08\x01"].concat(),
+                "  M0100_117_13[ShortInt(J),ShortInt(I),8] := M0100_13[ShortInt(I),7];"),
+            ([grid.as_slice(), b"\x8a\x95\x08\x01", pair, b"\x88\x95\x01\x01"].concat(),
+                "  M0100_2[ShortInt(I),1] := M0100_117_13[ShortInt(J),ShortInt(I),8];"),
+            ([pair.as_slice(), b"\xc6\x85\x00\x01\x01"].concat(),
+                "  M0100_2[ShortInt(I),0] := 1;"),
+            ([b"\x8a\x56\xfe".as_slice(), row, b"\x88\x95\x02\x01"].concat(),
+                "  M0100_13[ShortInt(I),2] := J;"),
+            ([b"\xc4\x7e\xfa\x26\x8a\x55\x03".as_slice(), row, b"\x88\x95\x0b\x01"].concat(),
+                "  M0100_13[ShortInt(I),11] := Ord(Fields6[3]);"),
+        ];
+        for (bytes, expected) in cases {
+            let mut ctx = SpanCtx { g_plus: true, body_end: bytes.len() as i64, ..Default::default() };
+            ctx.program_gaps.insert(256, 234);
+            for (depth, name, ty) in [(1, "I", "byte"), (2, "J", "byte"), (4, "Hi", "word"), (6, "Lo", "word")] {
+                ctx.frame_locals.insert(depth, (name.into(), ty.into()));
+            }
+            let mut e = Engine::new(disassemble_rs(&bytes, 0, &Default::default()), ctx, false);
+            let stop = e.insns.len() as i64;
+            let store = e.insns.last_mut().unwrap();
+            store.raw[1] ^= 8;
+            assert!(e.matrix_byte_store(0).is_none());
+            assert!(e.ctx.index_views.is_empty());
+            e.insns.last_mut().unwrap().raw[1] ^= 8;
+            assert_eq!(e.attempt_byte_table_store(0), RowVerdict::Commit(stop));
+            assert_eq!(e.found.flats[&0].1, [expected]);
+        }
+    }
+
     fn clamp(branch: u8, limit: u8) -> Engine {
         let address = [
             0x8b, 0x7e, 4, 0x36, 0x8a, 0x45, 0xff, 0x98, 0x6b, 0xc0, 9, 0x8b, 0xd0,
@@ -491,6 +660,91 @@ mod tests {
             ("L1".into(), "Byte".into(), 1), ("L2".into(), "Byte".into(), 1),
         ]));
         Engine::new(disassemble_rs(&bytes, 0, &Default::default()), ctx, false)
+    }
+
+    #[test]
+    fn matrix_bounds_require_one_field_and_three_true_edges() {
+        let address = [
+            0x8b, 0x7e, 4, 0x36, 0x8a, 0x45, 0xff, 0x98, 0x6b, 0xc0, 9, 0x8b, 0xd0,
+            0x36, 0x8a, 0x45, 0xfe, 0x98, 0x6b, 0xf8, 27, 3, 0xfa,
+        ];
+        let mut bytes = vec![
+            0x8b, 0x7e, 4, 0x36, 0x8a, 0x45, 0xfe, 0x98, 0x8b, 0xd8,
+            0x36, 0x8a, 0x45, 0xff, 0x98, 0x8b, 0xf8, 0xd1, 0xe7,
+            0x8a, 0x85, 1, 0x30, 0x98, 0x8b, 0xc8,
+        ];
+        bytes.extend(address);
+        bytes.extend([0x8a, 0x85, 3, 0x20, 0x98, 0x2b, 0xc1, 0x99, 0x31, 0xd0,
+            0x29, 0xd0, 0x3b, 0xc3, 0x7d, 63]);
+        bytes.extend(address);
+        bytes.extend([0x80, 0xbd, 3, 0x20, 0xfe, 0x7c, 33]);
+        bytes.extend(address);
+        bytes.extend([0x80, 0xbd, 3, 0x20, 24, 0x7f, 3, 0xe9, 140, 0]);
+        let body = bytes.len() as i64;
+        bytes.resize(bytes.len() + 141, 0x90);
+        let mut ctx = clamp(0x7d, 0).ctx;
+        ctx.body_end = bytes.len() as i64;
+        ctx.program_gaps.insert(0x3000, 32);
+        for case in 0..6 {
+            let mut e = Engine::new(disassemble_rs(&bytes, 0, &Default::default()), ctx.clone(), false);
+            match case {
+                1 => e.insns[48].raw[2] ^= 1,
+                2 => e.insns[38].branch_target = Some(body + 1),
+                3 => e.insns[25].raw[1] ^= 1,
+                4 => e.insns[40].raw[3] ^= 1,
+                5 => e.insns[8].reloc = true,
+                _ => {}
+            }
+            if case == 0 {
+                assert_eq!(e.indexed_byte_guard(0), Some(51));
+                let (target, text, start) = &e.found.conds[&0];
+                assert_eq!((*target, *start), (body + 140, body));
+                assert_eq!(text.matches("M2000_27_9[ShortInt(L2),ShortInt(Outer0080_L1),3]").count(), 3);
+                assert!(text.contains("S3001.A[ShortInt(Outer0080_L1)].V) >= ShortInt(L2)"));
+                assert!(text.contains(" < -2) or") && text.ends_with(" > 24) then"));
+            } else {
+                assert_eq!(e.outer_matrix_bounds(0), None);
+                assert!(e.ctx.index_views.is_empty() && e.consumed.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn captured_delta_updates_the_same_column_from_the_previous_row() {
+        let indices = [0x36, 0x8a, 0x45, 0xff, 0x98, 0x6b, 0xc0, 9,
+            0x8b, 0xd0, 0x36, 0x8a, 0x45, 0xfe, 0x98];
+        for (opcode, op) in [(3, "+"), (0x2b, "-")] {
+            let mut bytes = vec![0x8b, 0x7e, 4, 0x36, 0x8a, 0x45, 0xfd, 0x98, 0x8b, 0xc8];
+            bytes.extend(indices);
+            bytes.extend([0x48, 0x6b, 0xf8, 27, 3, 0xfa, 0x8a, 0x85, 3, 0x20, 0x98,
+                opcode, 0xc1, 0x8a, 0xc8, 0x8b, 0x7e, 4]);
+            bytes.extend(indices);
+            bytes.extend([0x6b, 0xf8, 27, 3, 0xfa, 0x88, 0x8d, 3, 0x20]);
+            let mut ctx = clamp(0x7d, 0).ctx;
+            ctx.body_end = bytes.len() as i64;
+            ctx.outer_frames.get_mut(&0).unwrap().insert(3, ("Delta".into(), "byte".into()));
+            for case in 0..6 {
+                let mut e = Engine::new(disassemble_rs(&bytes, 0, &Default::default()), ctx.clone(), false);
+                match case {
+                    1 => e.insns[10].raw[0] = 0x40,
+                    2 => e.insns[18].raw[3] = 0xfe,
+                    3 => e.insns[26].raw[2] ^= 1,
+                    4 => { e.label_addrs.insert(e.insns[17].addr); }
+                    5 => e.insns[15].raw[1] = 0xc2,
+                    _ => {}
+                }
+                if case == 0 {
+                    assert_eq!(e.indexed_byte_guard(0), Some(27));
+                    assert_eq!(e.found.flats[&0].1, vec![
+                        "  M2000_27_9[ShortInt(L2),ShortInt(Outer0080_L1),3] :=".to_string(),
+                        format!("    ShortInt(M2000_27_9[ShortInt(L2) - 1,ShortInt(Outer0080_L1),3]) {op} ShortInt(Delta);"),
+                    ]);
+                } else {
+                    assert_eq!(e.outer_matrix_update(0), None);
+                    assert!(e.ctx.index_views.is_empty() && e.consumed.is_empty());
+                }
+            }
+        }
     }
 
     #[test]

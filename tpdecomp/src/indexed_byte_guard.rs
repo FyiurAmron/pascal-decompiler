@@ -21,6 +21,8 @@ impl Engine {
         if let Some(stop) = self.outer_matrix_clamp(pos).or_else(|| self.outer_field_negation(pos))
             .or_else(|| self.signed_lookup_copy(pos))
             .or_else(|| self.outer_matrix_loop(pos))
+            .or_else(|| self.outer_matrix_update(pos))
+            .or_else(|| self.outer_matrix_bounds(pos))
         {
             return Some(stop);
         }
