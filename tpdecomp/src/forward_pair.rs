@@ -143,6 +143,23 @@ impl Engine {
         }
     }
 
+    pub(super) fn signed_coordinate_arg(&self, code: &[MInsn]) -> Option<String> {
+        match code {
+            // TPC evaluates the right operand into DX first.
+            [right, sx, save, left, sy, add, bias @ .., push] if sx.raw == [0x98]
+                && save.raw == [0x8b, 0xd0] && sy.raw == [0x98] && add.raw == [3, 0xc2]
+                && push.raw == [0x50] =>
+            {
+                Some(format!("{} + {}{}", self.signed_coordinate(left)?, self.signed_coordinate(right)?,
+                    coordinate_bias(bias)?))
+            }
+            [load, extend, bias @ .., push] if extend.raw == [0x98] && push.raw == [0x50] => {
+                Some(format!("{}{}", self.signed_coordinate(load)?, coordinate_bias(bias)?))
+            }
+            _ => None,
+        }
+    }
+
     fn pair_scalar(&self, code: &[MInsn], slot: &Slot) -> Option<String> {
         let byte = slot.typename == "Byte" && !slot.is_var && slot.size == 2;
         if !byte && !word(slot) {
@@ -164,16 +181,8 @@ impl Engine {
                 let index = self.scalar_local_text(disp, &["word", "integer"])?;
                 self.frame_element_arg(&index, read)
             }
-            // TPC evaluates the right operand into DX first.
-            [right, sx, save, left, sy, add, bias @ .., push] if !byte && sx.raw == [0x98]
-                && save.raw == [0x8b, 0xd0] && sy.raw == [0x98] && add.raw == [3, 0xc2]
-                && push.raw == [0x50] =>
-            {
-                Some(format!("{} + {}{}", self.signed_coordinate(left)?, self.signed_coordinate(right)?,
-                    coordinate_bias(bias)?))
-            }
-            [load, extend, bias @ .., push] if !byte && extend.raw == [0x98] && push.raw == [0x50] => {
-                Some(format!("{}{}", self.signed_coordinate(load)?, coordinate_bias(bias)?))
+            [_, extend, ..] if !byte && extend.raw == [0x98] => {
+                self.signed_coordinate_arg(code)
             }
             [load, clear, rest @ ..] => {
                 let ("local", depth, 1) = crate::s1a::index_counter_load(load)? else { return None };

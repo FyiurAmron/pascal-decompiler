@@ -1074,9 +1074,36 @@ impl Engine {
         let last = header.last()?;
         let length = last.end() - header[0].addr;
         let got = ("frame".into(), 0, 0, false, 1, last.mnemonic.clone(), target, length);
-        if scan.link && header[0].raw == [0x8b, 0x7e, 4] && header.len() == 8
-            && header[5].raw == [0x98] && last.raw.first() == Some(&0x75)
-        {
+        let try_else = scan.link && header[0].raw == [0x8b, 0x7e, 4] && header.len() == 8
+            && header[5].raw == [0x98] && last.raw.first() == Some(&0x75);
+        // A local byte comparison leaves the parent BP in DI. The call
+        // may reuse it after pushing a literal and the widened local.
+        if let [load, link, cmp, skip] = header {
+            if load.raw.first() == Some(&0x8a) && link.raw == [0x8b, 0x7e, 4]
+                && cmp.raw.starts_with(&[0x36, 0x3a])
+                && matches!(skip.raw.as_slice(), [0x74 | 0x75, 1..=127])
+                && self.insns.get(scan.at).and_then(crate::s1b_help::push_immediate).is_some()
+                && self.insns.get(scan.at + 1).is_some_and(|i| i.raw == load.raw)
+                && self.insns.get(scan.at + 2).is_some_and(|i| i.raw == [0x30, 0xe4])
+            {
+                let (first, body) = (load.addr, skip.end());
+                let line = format!("  if {text} then");
+                if line.len() > crate::s1b::STATEMENT_CAP || !self.by_addr.contains_key(&target)
+                    || self.cond_crossed(first, target) || self.straight_group(pos, 5)? != pos + 5
+                    || self.insns[start..=scan.at].windows(2).any(|p| {
+                        p[0].end() != p[1].addr || self.label_addrs.contains(&p[1].addr)
+                    })
+                {
+                    return None;
+                }
+                if let Some(stop) = self.linked_string_body(pos + 4, Some(target)) {
+                    self.found.conds.insert(first, (target, line, body));
+                    self.consumed.extend(pos..pos + 4);
+                    return Some(stop);
+                }
+            }
+        }
+        if try_else {
             if let Some(stop) = self.commit_cond_else(pos, &got, &text) {
                 return Some(stop);
             }
