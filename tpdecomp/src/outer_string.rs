@@ -274,9 +274,6 @@ impl Engine {
         if let Some(stop) = self.outer_ordinal_literal(pos) {
             return Some(stop);
         }
-        if let Some(stop) = self.guarded_row_copy(pos) {
-            return Some(stop);
-        }
         if let Some(stop) = self.outer_string_pos(pos) {
             return Some(stop);
         }

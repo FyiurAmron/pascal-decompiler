@@ -99,7 +99,9 @@ impl Engine {
         let code = self.insns.get(pos as usize..)?;
         let [link, test, skip, ..] = code else { return None };
         let &[0x36, 0x80, 0x7d, offset @ 4..=127, 0] = test.raw.as_slice() else { return None };
-        if link.raw != LINK || !matches!(skip.raw.as_slice(), [0x74, 1..=127]) {
+        if link.raw != LINK || !matches!(skip.raw.as_slice(), [0x74, 1..=127])
+            || !self.ctx.g_plus || !self.has_link()
+        {
             return None;
         }
         let (flag, kind) = self.ancestor_scalar(1, i64::from(offset), 1)?;
@@ -323,8 +325,12 @@ impl Engine {
             }
             [0x36, 0xc6, 0x45 | 0x85, disp @ .., 1] => {
                 let (name, kind) = self.outer_local(crate::frame_layout::displacement(disp)?)?;
-                if kind != "boolean" { return None; }
-                (2, format!("  {name} := True;"))
+                let value = match kind.as_str() {
+                    "boolean" => "True",
+                    "byte" => "1",
+                    _ => return None,
+                };
+                (2, format!("  {name} := {value};"))
             }
             _ => {
                 if code.get(4)?.raw != LINK || code.get(5)?.raw != [0x36, 0x8b, 0x7d, 4] {
@@ -645,8 +651,10 @@ mod tests {
         e.insns[2].branch_target = Some(bytes.len() as i64);
         e.insns[20].raw[1] = 25;
         assert_eq!(e.guarded_row_copy(0), None);
+        assert!(e.consumed.is_empty());
         e.insns[20].raw[1] = 26;
-        assert_eq!(e.guarded_row_copy(0), Some(22));
+        assert_eq!(e.attempt_local_if(0), RowVerdict::Commit(22));
+        assert!(e.found.conds.is_empty());
         assert_eq!(e.found.flats[&0].1, ["  if A0 then Dest := L200[L254 + L256 - 1];"]);
     }
 
@@ -924,7 +932,7 @@ mod tests {
 
     #[test]
     fn summed_row_delete_reuses_only_an_uninterrupted_parent_link() {
-        for guarded in [true, false] {
+        for (guarded, kind) in [(true, "byte"), (false, "boolean"), (false, "byte")] {
             let mut bytes = LINK.to_vec();
             if guarded {
                 bytes.extend([0x36, 0x80, 0x7d, 0xfd, 0, 0x75, 3, 0xe9, 130, 0]);
@@ -950,7 +958,6 @@ mod tests {
             let frame = ctx.outer_frames.get_mut(&0).unwrap();
             frame.shift_remove(&512);
             frame.insert(2, ("J".into(), "byte".into()));
-            let kind = if guarded { "byte" } else { "boolean" };
             frame.insert(3, ("Mode".into(), kind.into()));
             ctx.outer_buffers.entry(0).or_default().insert(512, ("Pad".into(), 108));
             let mut e = Engine::new(crate::s6::disassemble_rs(&bytes, 0, &Default::default()), ctx, false);
@@ -968,7 +975,8 @@ mod tests {
                 assert_eq!(e.found.conds[&0].1, "  if Mode <> 0 then");
                 assert_eq!(e.found.elses[&0].0, body as i64 + 130);
             } else {
-                assert_eq!(e.found.flats[&0].1, ["  Mode := True;"]);
+                let value = if kind == "boolean" { "True" } else { "1" };
+                assert_eq!(e.found.flats[&0].1, [format!("  Mode := {value};")]);
             }
         }
     }

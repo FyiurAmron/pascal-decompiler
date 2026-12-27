@@ -2869,6 +2869,9 @@ impl Engine {
         .flatten();
         let Some(got) = got else {
             return self.deep_word_call_guard(pos).or_else(|| self.signed_frame_guard(pos))
+                // The copy reuses DI from the test. Match both before
+                // the standalone guard consumes the static link.
+                .or_else(|| self.guarded_row_copy(pos))
                 .or_else(|| self.ancestor_boolean_guard(pos))
                 .or_else(|| self.frame_relation_guard(pos))
                 .or_else(|| self.array_char_if(pos))
