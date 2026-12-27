@@ -54,6 +54,44 @@ pub fn expression(code: &[MInsn], ctx: &Facts) -> Option<(usize, String)> {
     Some((f.count, f.text))
 }
 
+/// Recover the predicate for entering the then arm of a Boolean call test.
+pub fn condition(code: &[MInsn], ctx: &Facts) -> Option<(usize, String, i64)> {
+    let f = function(code, ctx)?;
+    let call = &code[f.count - 1];
+    let callee = call.branch_target?;
+    let [test, jump, rest @ ..] = code.get(f.count..)? else { return None };
+    if ctx.results.get(&callee) != Some(&"Boolean") || test.raw != [0x08, 0xc0]
+        || test.addr != call.end() || test.reloc || test.branch_target.is_some()
+        || test.far_call.is_some() || jump.addr != test.end()
+    {
+        return None;
+    }
+    let &[op @ (0x74 | 0x75), disp] = jump.raw.as_slice() else { return None };
+    let forward = |insn: &MInsn, delta: i64| {
+        let target = insn.end() + delta;
+        (delta > 0 && target <= 0xffff && insn.branch_target == Some(target)
+            && !insn.reloc && insn.far_call.is_none()).then_some(target)
+    };
+    let mut target = forward(jump, i64::from(disp as i8))?;
+    let mut count = f.count + 2;
+    let mut negate = op == 0x75;
+    // In the long form the short branch skips the unconditional jump.
+    if let Some(long) = rest.first().filter(|i| disp == 3 && i.raw.first() == Some(&0xe9)) {
+        let &[_, lo, hi] = long.raw.as_slice() else { return None };
+        if long.addr != jump.end() {
+            return None;
+        }
+        target = forward(long, i64::from(i16::from_le_bytes([lo, hi])))?;
+        count += 1;
+        negate = !negate;
+    }
+    if (test.addr..code[count - 1].end()).contains(&callee) {
+        return None;
+    }
+    let predicate = if negate { format!("not {}", f.text) } else { f.text };
+    Some((count, predicate, target))
+}
+
 /// Accept only an immediate store of the entire result. The enclosing
 /// statement matcher checks for branches entering the matched sequence.
 pub fn statement(code: &[MInsn], ctx: &Facts) -> Option<(usize, String)> {
@@ -156,6 +194,32 @@ mod tests {
         bytes.extend(displacement.to_le_bytes());
         bytes.extend(suffix);
         disassemble_rs(&bytes, 0x100, &Default::default())
+    }
+
+    #[test]
+    fn boolean_call_test_uses_fallthrough_polarity() {
+        let ctx = facts(1, "Boolean");
+        let code = decode(b"\xff\x76\x04", b"\x08\xc0\x74\x32");
+        assert_eq!(condition(&code, &ctx), Some((4, "P00AB(A0004)".into(), 0x13c)));
+        let code = decode(b"\xff\x76\x04", b"\x08\xc0\x75\x04");
+        assert_eq!(condition(&code, &ctx), Some((4, "not P00AB(A0004)".into(), 0x10e)));
+        let code = decode(b"\xff\x76\x04", b"\x08\xc0\x75\x03\xe9\x00\x01");
+        assert_eq!(condition(&code, &ctx), Some((5, "P00AB(A0004)".into(), 0x20d)));
+    }
+
+    #[test]
+    fn rejects_non_boolean_and_bad_skips() {
+        let mut code = decode(&[], b"\x08\xc0\x74\x04");
+        for ty in ["Byte", "Integer"] {
+            assert!(condition(&code, &facts(0, ty)).is_none());
+        }
+        let ctx = facts(0, "Boolean");
+        code[2].reloc = true;
+        assert!(condition(&code, &ctx).is_none());
+        for suffix in [&b"\x09\xc0\x74\x04"[..], b"\x08\xc0\x74\xfa",
+                       b"\x08\xc0\x77\x02", b"\x08\xc0\x75\x03\xe9\xfa\xff"] {
+            assert!(condition(&decode(&[], suffix), &ctx).is_none());
+        }
     }
 
     #[test]

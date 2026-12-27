@@ -10,8 +10,8 @@ fn direct(raw: &[u8]) -> Option<String> {
             let addr = u16::from_le_bytes([lo, hi]);
             return (addr != u16::MAX).then(|| format!("G{addr:04X}"));
         }
-        [0xf7, 0x7e, d] | [0x89, 0x46, d] => i16::from(d as i8),
-        [0xf7, 0xbe, lo, hi] | [0x89, 0x86, lo, hi] => {
+        [0xf7, 0x7e, d] | [0x89 | 0x3b, 0x46, d] => i16::from(d as i8),
+        [0xf7, 0xbe, lo, hi] | [0x89 | 0x3b, 0x86, lo, hi] => {
             let d = i16::from_le_bytes([lo, hi]);
             if i8::try_from(d).is_ok() {
                 return None;
@@ -67,6 +67,34 @@ pub fn expression(code: &[MInsn]) -> Option<(usize, String)> {
     Some((n, format!("{lhs} {op} {rhs}")))
 }
 
+/// Match a signed quotient or remainder compared with a direct frame word.
+/// The returned predicate describes the fallthrough arm of a short skip.
+pub fn condition(code: &[MInsn], _ctx: &Facts) -> Option<(usize, String, i64)> {
+    let (n, expr) = expression(code)?;
+    let [cmp, jump, ..] = &code[n..] else { return None };
+    if !plain(cmp) || cmp.raw.first() != Some(&0x3b)
+        || code[n - 1].end() != cmp.addr || cmp.end() != jump.addr
+        || jump.reloc || jump.far_call.is_some() || code[0].addr < 0
+    {
+        return None;
+    }
+    let &[op, disp @ 1..=127] = jump.raw.as_slice() else { return None };
+    let target = jump.end() + i64::from(disp);
+    if target > 0xffff || jump.branch_target != Some(target) {
+        return None;
+    }
+    let relation = match op {
+        0x74 => "<>",
+        0x75 => "=",
+        0x7c => ">=",
+        0x7d => "<",
+        0x7e => ">",
+        0x7f => "<=",
+        _ => return None,
+    };
+    Some((n + 2, format!("{expr} {relation} {}", direct(&cmp.raw)?), target))
+}
+
 /// The caller checks incoming edges and confirms the Integer declarations.
 pub fn statement(code: &[MInsn], _ctx: &Facts) -> Option<(usize, String)> {
     assignment(code)
@@ -90,6 +118,23 @@ mod tests {
 
     fn decode(bytes: &[u8]) -> Vec<MInsn> {
         disassemble_rs(bytes, 0, &Default::default())
+    }
+
+    #[test]
+    fn signed_comparison_requires_a_direct_word_and_forward_skip() {
+        let ctx = Facts::default();
+        let mut code = decode(&[
+            0x8b, 0x46, 6, 0x99, 0xb9, 10, 0, 0xf7, 0xf9, 0x3b, 0x46, 4, 0x75, 7,
+        ]);
+        assert_eq!(condition(&code, &ctx), Some((6, "A0006 div 10 = A0004".into(), 21)));
+        code[4].reloc = true;
+        assert_eq!(condition(&code, &ctx), None);
+        code[4].reloc = false;
+        code[4].raw[2] = 2;
+        assert_eq!(condition(&code, &ctx), None);
+        code[4].raw[2] = 4;
+        code[5].branch_target = Some(0);
+        assert_eq!(condition(&code, &ctx), None);
     }
 
     #[test]
