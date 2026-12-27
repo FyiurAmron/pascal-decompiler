@@ -42,18 +42,15 @@ fn digiwarr_main_shell_procedures_keep_headers() {
 #[test]
 fn linked_loops_keep_branch_targets_across_new_pascal_statements() {
     let files = &digiwarr_source_plan().sources;
-    for (unit, edges) in [
-        ("TPD0176.PAS", &["je L9280"][..]),
-        ("TPD0C6B.PAS", &["jmp L8A3C"][..]),
-    ] {
-        let text = &files[unit];
-        for &edge in edges {
-            let (_, target) = edge.trim_end_matches(';').split_once(' ').unwrap();
-            let count = text.lines().filter(|line| line.trim() == edge).count();
-            assert_eq!(count, 1, "{unit}: {edge}");
-            assert!(text.contains(&format!(" {target}:\n")), "{unit}: {target}");
-        }
-    }
+    let text = &files["TPD0C6B.PAS"];
+    assert_eq!(text.matches("jmp L8A3C\n").count(), 1);
+    assert!(text.contains(" L8A3C:\n"));
+    assert!(files["TPD0176.PAS"].contains(concat!(
+        "if L9131 <> 2 then begin\n",
+        "      repeat until Byte(B85EF) <> B85DE;\n",
+        "      B85DE := B85EF;\n",
+        "    end;\n    P02E5(",
+    )));
     // The back edges at 180D, 3711 and 63AB are now structured loops.
     for (unit, local, limit, pad, count) in [
         ("TPD0176.PAS", "L16", 8, ' ', 1),
@@ -82,7 +79,7 @@ fn filename_workspace_is_reused_by_nested_byte_bounds() {
 
 #[test]
 fn digiwarr_goto_ratchet() {
-    gotos::assert_gotos(digiwarr_source_plan(), &[("TPD0176.PAS", 10), ("TPD0C6B.PAS", 32), ("TPD174C.PAS", 19)]);
+    gotos::assert_gotos(digiwarr_source_plan(), &[("TPD0176.PAS", 4), ("TPD0C6B.PAS", 21), ("TPD174C.PAS", 6)]);
 }
 
 #[test]
@@ -210,10 +207,13 @@ fn nested_calls_keep_their_result_and_string_arguments() {
 }
 
 #[test]
-fn shifted_dispatch_keeps_the_entry_label_and_child_arguments() {
+fn shifted_dispatch_follows_the_guarded_calls_and_keeps_child_arguments() {
     let files = &digiwarr_source_plan().sources;
     let unit = &files["TPD0176.PAS"];
-    assert!(unit.contains("L35F7:\n    case TriplesA0Left[A0_P357A * 3] of"));
+    assert!(unit.contains(concat!(
+        "if L9131 = 0 then begin\n      P173A(A0_P357A, A2);\n      P1291;\n",
+        "    end;\n    case TriplesA0Left[A0_P357A * 3] of",
+    )));
     assert!(unit.contains("P0422(ShortInt(P1EF5(RowsA0_P357A[A0_P357A, 1])))"));
     assert!(files["TPD0C6B.PAS"].contains("P5A0B := Boolean(P007B);"));
     assert!(files["TPD0C6B.PAS"].contains("in [13, 84, 116]) then Exit;"));
@@ -290,19 +290,52 @@ fn nested_calls_keep_hidden_links_out_of_argument_lists() {
 }
 
 #[test]
+fn saved_record_encloses_typed_reads_and_coordinate_retries() {
+    let files = &digiwarr_source_plan().sources;
+    let unit = &files["TPD0176.PAS"];
+    let body = unit.split_once("with RecordView do begin").unwrap().1.split_once("procedure P112A").unwrap().0;
+    for line in [
+        "Read(Typed138, Rows[Cells[1]]);",
+        "if (A1_P9FE5 = 255) or (A2_P9FE5 = 255) then",
+        "until (Cells[752] in [0..B04CD]) and (Cells[754] in [0..B04CD]) and",
+        "in [0, 5..7, 14, 18, 22, 26]);",
+    ] {
+        assert!(body.contains(line), "{line}");
+    }
+    assert!(!body.contains("asm") && !body.contains("goto "));
+    assert_eq!(body.matches("P0AA7('USTAW ' + A0);").count(), 2);
+}
+
+#[test]
+fn linked_byte_and_string_results_preserve_the_callers() {
+    let unit = &digiwarr_source_plan().sources["TPD0C6B.PAS"];
+    for line in [
+        "L3 := Ord(UpCase(Char(P5A81)));",
+        "L10 := P6914('fld', False);",
+        "L4198 := P6914('scn', Boolean(A2));",
+        "P9560(6, 9, L2528, (33 - Length(L2528)) * 3 + (-5), 254);",
+        "R3518_11.R[L765].S := L262;",
+        "P9ED9('Pole walki: ', L2276);",
+        "if not P088C(@L260, 1, False, False, True) then begin",
+    ] {
+        assert!(unit.contains(line), "{line}");
+    }
+}
+
+#[test]
 fn kept_system_refs_ratchet() {
     let files = &digiwarr_source_plan().sources;
     let mut total = 0;
     for (file, limit) in [
-        ("DIGIWARR.PAS", 0), ("TPD0176.PAS", 11), ("TPD0BB0.PAS", 0),
-        ("TPD0C6B.PAS", 22), ("TPD174C.PAS", 17), ("TPD19FF.PAS", 0),
+        ("DIGIWARR.PAS", 0), ("TPD0176.PAS", 0), ("TPD0BB0.PAS", 0),
+        ("TPD0C6B.PAS", 0), ("TPD174C.PAS", 10), ("TPD19FF.PAS", 0),
         ("TPD1A2A.PAS", 0),
     ] {
         let calls = files[file].matches("call TPDR1A34").count();
         assert!(calls <= limit, "{file}: {calls} > {limit}");
         total += calls;
     }
-    assert!(total <= 50);
+    assert!(total <= 10);
 }
 
 #[test]
