@@ -3,7 +3,7 @@
 
 use super::unit::ancestor;
 use crate::ancestor_arrays::field_access;
-use crate::index_expr::{parse, signed_byte_scale, Expr, LiveDi, Source, Widen};
+use crate::index_expr::{parse, Expr, LiveDi, Source, Widen};
 use crate::s1b::{Engine, STATEMENT_CAP};
 use crate::s1b_matrix::ByteRows;
 use crate::s6::MInsn;
@@ -127,12 +127,16 @@ impl Engine {
 
     fn row_byte_update(&self, pos: i64) -> Option<(RowField, Option<String>)> {
         let code = self.insns.get(pos as usize..)?;
-        let (index, stride) = signed_byte_scale(code, 0)?;
-        if !matches!(index, Expr::Leaf(Source::Frame(_), _)) { return None }
-        let dst = self.row_from_scale(pos, 0, 3, &index, stride, false)?;
-        if !matches!(dst.hops, 2 | 3) || dst.width != 1 { return None }
+        // TPC widens a local Byte with XOR AH,AH before IMUL. The shared
+        // row parser preserves that distinction from a ShortInt's CBW.
+        let dst = self.unit_row_field(pos)?;
+        if dst.width != 1 || !matches!(dst.hops, 1..=3) || dst.access != pos + 4 + dst.hops as i64
+            || dst.stride <= 6 {
+            return None;
+        }
         match self.insns[dst.access as usize].raw.as_slice() {
             [0x36, 0xc6, 0x45 | 0x85, .., value] => Some((dst, Some(value.to_string()))),
+            _ if !matches!(dst.hops, 2 | 3) || code[1].raw != [0x98] => None,
             [0x36, 0xfe, 0x45 | 0x85, ..] => Some((dst, None)),
             [0x36, 0x8a, 0x55 | 0x95, ..] => {
                 let target = self.row_dl_destination(dst.access + 1)?;
@@ -378,6 +382,22 @@ mod tests {
     }
 
     #[test]
+    fn immediate_row_in_parent_needs_only_the_frame_link() {
+        // TPC 7.0 {$G+}: IMUL precedes the single link load even for
+        // a signed subscript beyond the short BP displacement range.
+        let bytes = b"\x8a\x86\x6a\xff\x98\x69\xc0\x9d\x01\x8b\x7e\x04\x03\xf8\x36\xc6\x85\x7c\xfc\x00";
+        let mut e = example(bytes, 1);
+        e.ctx.frame_locals.insert(150, ("K".into(), "byte".into()));
+        e.label_addrs.insert(e.insns[3].addr);
+        assert_eq!(e.unit_row_store(0), None);
+        assert!(e.found.array_refs.is_empty() && e.consumed.is_empty());
+        e.label_addrs.clear();
+        assert_eq!(e.attempt_word_copy_frame(0), RowVerdict::Commit(6));
+        assert_eq!(e.found.flats[&0].1, ["  Grid750R413C0D900.Rows[ShortInt(K)].F0 := 0;"]);
+        assert!(e.found.array_refs.contains(&(64, "Grid750R413C0D900".into())));
+    }
+
+    #[test]
     fn immediate_rows_use_the_declared_byte_and_stop_after_one_store() {
         // Static TPC 7.0 {$G+}: packed 413-byte rows with lower bound 1.
         // Child and Deep each assign two different bytes of the same row.
@@ -407,12 +427,30 @@ mod tests {
     }
 
     #[test]
-    fn immediate_rows_require_private_signed_access_and_exact_field() {
+    fn immediate_parent_row_preserves_unsigned_index() {
+        let bytes = b"\x8a\x46\xff\x30\xe4\x69\xc0\x9d\x01\x8b\x7e\x04\x03\xf8\x36\xc6\x85\x12\xfd\x00";
+        let mut e = example(bytes, 1);
+        assert_eq!(e.attempt_word_copy_frame(0), RowVerdict::Commit(6));
+        assert_eq!(e.found.flats[&0].1, ["  Grid750R413C0D750.Rows[I].F0 := 0;"]);
+        let mut signed = example(bytes, 1);
+        signed.ctx.frame_locals.get_mut(&1).unwrap().1 = "shortint".into();
+        assert_eq!(signed.unit_row_store(0), Some(6));
+        assert_eq!(signed.found.flats[&0].1, ["  Grid750R413C0D750.Rows[Byte(I)].F0 := 0;"]);
+        for widen in [&[0x98][..], &[0x30, 0xe4]] {
+            for stride in [3, 5, 6] {
+                let short = [&bytes[..3], widen, &[0x6b, 0xc0, stride], &bytes[9..]].concat();
+                assert_eq!(example(&short, 1).unit_row_store(0), None);
+            }
+        }
+    }
+
+    #[test]
+    fn immediate_rows_require_private_access_and_exact_field() {
         let bytes = [&BYTE[12..BYTE.len() - 5], b"\x36\xc6\x85\x27\xdb\x01"].concat();
         for case in 0..7 {
             let mut e = example(&bytes, 3);
             match case {
-                0 => e.insns[1].raw = vec![0x30, 0xe4],
+                0 => e.insns[1].raw = vec![0x30, 0xc0],
                 1 => e.insns[5].raw[3] = 6,
                 2 => e.insns[6].raw[1] = 0xfa,
                 3 => e.insns[7].raw[3] += 1,
