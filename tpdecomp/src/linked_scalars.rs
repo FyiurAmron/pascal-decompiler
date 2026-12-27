@@ -271,6 +271,24 @@ impl Engine {
         self.finish_scalar_call(pos, args, pos + 10)
     }
 
+    // Byte casts of two captured Words use MOV AL / PUSH AX twice.
+    // The first push leaves DI pointing at the shared ancestor.
+    fn captured_low_bytes(&self, pos: i64) -> Option<(Vec<Argument<'_>>, i64)> {
+        let code = self.insns.get(pos as usize..)?;
+        let hops = matrix_call::link(code)?;
+        let [a, push, b, second, ..] = &code[hops..] else { return None };
+        if !self.has_link() || push.raw != [0x50] || second.raw != push.raw {
+            return None;
+        }
+        crate::nested::parameters::owners(&self.ctx, self.own_start()?).nth(hops - 1)?;
+        let byte = |load| {
+            let d = matrix_call::ss(load, 0x8a, 0x45)?;
+            let word = self.cell_scalar(hops, d)?;
+            Some(Argument::Scalar(format!("Byte({word})"), "byte".into()))
+        };
+        Some((vec![byte(a)?, byte(b)?], pos + hops as i64 + 4))
+    }
+
     pub(super) fn linked_scalar_call(&self, pos: i64) -> Option<(i64, String)> {
         if !self.ctx.g_plus || self.ctx.nested_owners.is_empty() {
             return None;
@@ -279,6 +297,8 @@ impl Engine {
             (args, pos + 20)
         } else if let Some(args) = self.captured_character_args(pos) {
             (args, pos + 23)
+        } else if let Some(pair) = self.captured_low_bytes(pos) {
+            pair
         } else {
             (Vec::new(), pos)
         };
@@ -394,6 +414,23 @@ mod tests {
         ctx.frame_locals.insert(1, ("L1".into(), "byte".into()));
         ctx.frame_locals.insert(4, ("L4".into(), "word".into()));
         Engine::new(disassemble_rs(code, base, &Default::default()), ctx, true)
+    }
+
+    #[test]
+    fn captured_low_bytes_require_byte_formals_and_intact_link() {
+        let mut e = scan(0x21, &[
+            0x8b, 0x7e, 4, 0x36, 0x8a, 0x45, 0xfc, 0x50,
+            0x36, 0x8a, 0x45, 0xfe, 0x50, 0x55, 0xe8, 0xce, 0xff,
+        ]);
+        e.ctx.nested_owners.insert(0, 0x1d);
+        e.ctx.outer_buffers.entry(0x1d).or_default().insert(4, ("Pad1".into(), 4));
+        e.ctx.params.get_mut(&0).unwrap().remove(0);
+        assert_eq!(e.linked_scalar_call(0), None);
+        e.ctx.params.get_mut(&0).unwrap()[0].typename = "Byte".into();
+        assert_eq!(e.linked_scalar_call(0), Some((7,
+            "  P0000(Byte(Word((@Pad1[0])^)), Byte(Word((@Pad1[2])^)));".into())));
+        e.insns[3].raw[3] = 0xff; // Word would cross the buffer boundary.
+        assert_eq!(e.linked_scalar_call(0), None);
     }
 
     #[test]

@@ -3,6 +3,7 @@
 use crate::far_record::disp;
 use crate::index_expr::{parse, Expr, LiveDi, Source, Widen};
 use crate::s1b::Engine;
+use crate::s1b_help::{imul_immediate, ImulSource};
 
 pub(crate) struct Indexed {
     pub text: String,
@@ -39,7 +40,8 @@ impl Engine {
             return None;
         }
         let selector = match code.first()?.raw.as_slice() {
-            [0x8b, 0x7e, 4] | [0xc4, ..] => self.triple_member(pos).or_else(|| self.grid_member(pos)),
+            [0x8b, 0x7e, 4] | [0xc4, ..] => self.triple_member(pos).or_else(|| self.grid_member(pos))
+                .or_else(|| self.captured_grid_member(start)),
             [0x8a, ..] => self.grid_member(pos),
             _ => None,
         }.or_else(|| {
@@ -142,6 +144,30 @@ impl Engine {
         self.grid_access(pos, false)
     }
 
+    // When both Word indices and the grid share an owner, TPC keeps
+    // DI on that frame through MOV DX and the memory-source IMUL.
+    fn captured_grid_member(&self, start: usize) -> Option<Indexed> {
+        let code = self.insns.get(start..)?;
+        let hops = crate::nested::row::links(code)?;
+        let [column, row, ax, dx, load, ..] = &code[hops..] else { return None };
+        let [0x36, 0x8b, y @ ..] = column.raw.as_slice() else { return None };
+        let (0, ImulSource::Outer(x), stride) = imul_immediate(row)? else { return None };
+        let [0x36, 0x8a, cell @ ..] = load.raw.as_slice() else { return None };
+        if !self.has_link() || y.first()? & 0x38 != 0x10 || cell.first()? & 0x38 != 0
+            || ax.raw != [3, 0xf8] || dx.raw != [3, 0xfa]
+            || stride <= 3 || (stride as u64).is_power_of_two()
+        {
+            return None;
+        }
+        let grid = self.byte_grid_view(hops, -disp(cell)?, stride)?;
+        let row = self.cell_scalar(hops, x)?;
+        let column = self.cell_scalar(hops, disp(y)?)?;
+        Some(Indexed {
+            text: format!("{}[{row}, {column}]", grid.expression), load: start + hops + 4,
+            view: Some((grid.name, grid.declaration)), key: None,
+        })
+    }
+
     // A case arm can recompute the selector's address to replace the byte.
     // Match each store independently, including its own link chain.
     pub(crate) fn far_grid_store(&mut self, pos: i64) -> Option<i64> {
@@ -232,6 +258,39 @@ impl Engine {
             view: Some((grid.name, grid.declaration)), key: None,
         })
     }
+}
+
+#[cfg(test)]
+#[test]
+fn captured_grid_range_needs_one_frame_and_one_miss() {
+    let bytes = [
+        0x8b, 0x7e, 4, 0x36, 0x8b, 0x55, 0x98, 0x36, 0x6b, 0x45, 0x9a, 10,
+        3, 0xf8, 3, 0xfa, 0x36, 0x8a, 0x45, 0x9c,
+        0x3c, 4, 0x72, 7, 0x3c, 6, 0x77, 3, 0xff, 0x46, 0xfa,
+    ];
+    let mut ctx = crate::s1b::SpanCtx {
+        g_plus: true, spans: vec![0, 64], body_end: bytes.len() as i64,
+        nested_owners: [(0, 64)].into(), ..Default::default()
+    };
+    ctx.slots.push(crate::model::ParamSlotMirror {
+        offset: 4, size: 2, typename: "Word".into(), capacity: None,
+        is_link: true, is_result: false, is_var: false,
+    });
+    ctx.outer_buffers.insert(0, crate::ancestor_arrays::byte_buffers(&[
+        ("L100".into(), "array[0..99] of Byte".into(), 100),
+        ("Pad2".into(), "array[0..3] of Byte".into(), 4),
+    ]));
+    let mut e = Engine::new(crate::s6::disassemble_rs(&bytes, 0, &Default::default()), ctx, false);
+    e.insns[7].branch_target = Some(30);
+    assert_eq!(e.commit_membership(0), None);
+    e.insns[7].branch_target = Some(bytes.len() as i64);
+    e.insns[1].raw[2] = 0x4d; // CX instead of DX
+    assert_eq!(e.commit_membership(0), None);
+    assert!(e.ctx.index_views.is_empty());
+    e.insns[1].raw[2] = 0x55;
+    assert_eq!(e.commit_membership(0), Some(10));
+    assert_eq!(e.found.conds[&0].1,
+        "  if OuterGrid100x10[Word((@Pad2[2])^), Word((@Pad2[0])^)] in [4..6] then");
 }
 
 #[cfg(test)]
