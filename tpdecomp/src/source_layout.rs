@@ -261,7 +261,7 @@ fn extend_arrays(sources: &mut IndexMap<String, String>) {
 }
 
 /// The bytes of a local, for the types that the reconstruction declares.
-fn local_size(kind: &str) -> Option<i64> {
+pub(crate) fn local_size(kind: &str) -> Option<i64> {
     static ARRAY: LazyLock<Regex> = LazyLock::new(|| regex(r"^array\[(\d+)\.\.(\d+)\] of ([\w\[\]]+)$"));
     if let Some(row) = ARRAY.captures(kind) {
         return Some((row[2].parse::<i64>().ok()? - row[1].parse::<i64>().ok()? + 1) * local_size(&row[3])?);

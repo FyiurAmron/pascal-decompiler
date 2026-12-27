@@ -295,6 +295,7 @@ fn reconstruct_bundle_attempt(
     let stock_system = matches.code.iter().any(|hit| hit.block.unit.eq_ignore_ascii_case("System"));
     let stock_note = matches.note();
     let mut sources = IndexMap::new();
+    let mut array_copies = Vec::new();
     let mut binaries = IndexMap::new();
     let mut span_counts = std::collections::BTreeMap::new();
     let mut decoded = HashSet::new();
@@ -867,6 +868,16 @@ fn reconstruct_bundle_attempt(
             }).map(|size| (size, format!("TSTR{size}"))).collect();
             for body in &unit.bodies.procedures {
                 let Some(name) = layout.entries.get(&paragraph).and_then(|entries| entries.get(&body.start)) else {
+                    // Private near procedures have no exported entry. Use
+                    // the same local name as the unit renderer.
+                    if !body.far && unit.objects.is_none() {
+                        let Some(slots) = unit.slots.get(&body.start) else { continue };
+                        if let Some(copy) = crate::source_types::array_copy::candidate(
+                            paragraph, &format!("P{:04X}", body.start), &body.instructions, slots,
+                        ) {
+                            array_copies.push(copy);
+                        }
+                    }
                     continue;
                 };
                 let slots = unit.slots.get(&body.start);
@@ -881,6 +892,11 @@ fn reconstruct_bundle_attempt(
                 let method = unit.objects.as_ref().is_some_and(|plan| plan.methods.contains_key(&body.start));
                 if method {
                     main_symbols.methods.insert((paragraph, body.start));
+                }
+                if body.far && !method && result.is_none() {
+                    if let Some(copy) = crate::source_types::array_copy::candidate(paragraph, name, &body.instructions, slots) {
+                        array_copies.push(copy);
+                    }
                 }
                 if body.far && !method && !declarations.contains_key(&(paragraph, name.clone())) {
                     main_symbols.procedure_interfaces.insert((paragraph, body.start), (slots.to_vec(), result));
@@ -1403,10 +1419,15 @@ fn reconstruct_bundle_attempt(
     unit_relocation_targets.insert(
         image.cs, crate::bundle_plan::main_base_references(&source, &layout.units),
     );
-    crate::bundle_plan::alias_unit_base_publics(
+    let aliases = crate::bundle_plan::alias_unit_base_publics(
         &mut sources, &mut source, &decoded, &layout.entries, &layout.units,
         &unit_relocation_targets, true,
     );
+    for (paragraph, old, public) in aliases {
+        if let Some(copy) = array_copies.iter_mut().find(|c| c.paragraph == paragraph && c.name == old) {
+            copy.name = public;
+        }
+    }
     crate::bundle_plan::fix_link_order(&mut sources, &mut source, &main_symbols.code_units, &demoted);
     sources.insert(main_program_file(path), source);
     if let Some(object) = prefix_object {
@@ -1464,6 +1485,7 @@ fn reconstruct_bundle_attempt(
     for (file, audit) in audits {
         sources[&file].push_str(&audit);
     }
+    crate::source_types::array_copy::refine(&mut sources, &array_copies);
     let (renamed_files, names) = tpu_dir.map(|directory| {
         crate::tpu_match::name_linked_sources(&image, &layout, &siblings, directory, &mut sources, &object_entry_names)
     }).unwrap_or_default();

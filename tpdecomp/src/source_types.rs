@@ -14,6 +14,8 @@ use regex::Regex;
 /// Longest source line that TPC reads.
 pub(crate) const LINE_CAP: usize = 126;
 
+pub(crate) mod array_copy;
+
 pub(crate) fn regex(pattern: &str) -> Regex {
     Regex::new(pattern).unwrap()
 }
