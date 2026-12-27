@@ -43,6 +43,29 @@ fn checked(code: &[MInsn], ctx: &Facts, calls: &[(usize, &str)]) -> bool {
     true
 }
 
+pub fn edited(code: &[MInsn], ctx: &Facts) -> Option<(i32, i32)> {
+    let span = code.get(..20)?;
+    let (20, _) = statement(span, ctx)? else { return None };
+    Some((pointer(&span[3..])?, local(&span[10].raw, 0x8a, 0)?))
+}
+
+pub fn char_argument(code: &[MInsn], ctx: &Facts) -> Option<(usize, String)> {
+    let end = code.iter().take(48).position(|i| i.reloc || i.branch_target.is_some())?;
+    let first = end.checked_sub(5)?;
+    let tail = code.get(first..end+2)?;
+    let temp = pointer(tail)?;
+    let key = local(&tail[3].raw, 0x8a, 0)?;
+    if temp < key + 256 || tail[4].raw != [0x50] || !checked(&tail[..6], ctx, &[(5, "str_of_char")])
+        || !tail[6].reloc || code[..end+2].windows(2).any(|p| p[0].end() != p[1].addr)
+    { return None; }
+    let target = tail[6].far_call?;
+    let mut args = crate::tp55_arg_math::arguments(&code[..first])?;
+    if !ctx.strings.contains(&target) || ctx.names.contains_key(&target)
+        || ctx.far.get(&target) != Some(&(args.len() + 2)) { return None; }
+    args.push(format!("Char(L{key:04X})"));
+    Some((end + 2, format!("U{:04X}.P{:04X}({});", target.0, target.1, args.join(", "))))
+}
+
 /// Match only edits that consume the whole helper chain and its arguments.
 pub fn statement(code: &[MInsn], ctx: &Facts) -> Option<(usize, String)> {
     let first = pointer(code)?;

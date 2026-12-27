@@ -13,6 +13,7 @@ pub(crate) struct Facts {
     pub helpers: BTreeMap<i64, &'static str>,
     pub pool: BTreeMap<i64, String>,
     pub data: Vec<u8>,
+    pub real_locals: BTreeSet<i64>,
 }
 
 /// One complete word load into AX. Do not treat a relocated segment

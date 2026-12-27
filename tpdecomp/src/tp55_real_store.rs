@@ -22,7 +22,7 @@ pub(crate) fn index(load: &[u8]) -> Option<String> {
 
 // Three adjacent local Integer assignments alone do not establish a Real.
 // Look for a nearby load of the same words into the Real argument registers.
-fn local(code: &[MInsn], d: u8) -> Option<(String, [u8; 6])> {
+fn local(code: &[MInsn], d: u8, known: bool) -> Option<(String, [u8; 6])> {
     let disp = i16::from(d as i8);
     if disp > -6 {
         return None;
@@ -43,10 +43,15 @@ fn local(code: &[MInsn], d: u8) -> Option<(String, [u8; 6])> {
             && w.windows(2).all(|p| p[0].end() == p[1].addr)
             && w.iter().map(|ins| ins.raw.as_slice()).eq(loads)
     });
-    found.then(|| (format!("L{:04X}", -disp), raw))
+    (known || found).then(|| (format!("L{:04X}", -disp), raw))
 }
 
+#[cfg(test)]
 fn immediate(code: &[MInsn]) -> Option<(usize, String)> {
+    statement(code, &Facts::default())
+}
+
+pub fn statement(code: &[MInsn], ctx: &Facts) -> Option<(usize, String)> {
     let first = code.first()?.raw.as_slice();
     let (start, mode, subscript) = match first {
         [0xc7, 0x46, _, _, _] => (0, 0x46, None),
@@ -68,7 +73,7 @@ fn immediate(code: &[MInsn]) -> Option<(usize, String)> {
         return None;
     }
     let (dst, raw) = if mode == 0x46 {
-        local(code, first[2])?
+        local(code, first[2], ctx.real_locals.contains(&-i64::from(first[2] as i8)))?
     } else {
         global(&span[start..], mode, subscript)?
     };
@@ -106,9 +111,6 @@ fn global(span: &[MInsn], mode: u8, subscript: Option<String>) -> Option<(String
 }
 
 /// The caller checks incoming edges and reconciles inferred storage types.
-pub fn statement(code: &[MInsn], _ctx: &Facts) -> Option<(usize, String)> {
-    immediate(code)
-}
 
 #[cfg(test)]
 mod tests {
