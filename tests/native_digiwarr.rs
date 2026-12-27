@@ -435,9 +435,10 @@ fn weighted_buffer_bytes_use_one_based_indices() {
     let unit = &digiwarr_source_plan().sources["TPD0BB0.PAS"];
     let body = unit.split("procedure P0015(").nth(2).unwrap().split("procedure P00DB;").next().unwrap();
     assert!(!body.lines().any(|line| line.trim() == "asm"));
-    assert!(unit.contains("while (Limits03BE[ShortInt(A0)].N >= Integer(L2)) and (Integer(L6) < 4092) do"));
+    assert!(body.starts_with("A0: ShortInt; A1: Word);"));
+    assert!(body.contains("while (Limits03BE[A0].N >= Integer(L2)) and (Integer(L6) < 4092) do"));
     assert_eq!(unit.matches("L6 := L2 + A1;").count(), 2);
-    assert!(unit.contains("PByteBlock(Buffers03B6[ShortInt(A0)].Buf)^[L2] - 256)"));
+    assert!(body.contains("PByteBlock(Buffers03B6[A0].Buf)^[L2] - 256)"));
     assert!(unit.contains("PByteBlock(G03BC)^[L6] := L4 + 128;"));
 }
 

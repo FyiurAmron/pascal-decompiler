@@ -438,7 +438,8 @@ fn helper_shapes_kept_system_move_fillchar() {
         let shape = &found[&offset];
         assert_eq!((shape.name.as_str(), shape.pops, shape.framed), (name, pops, false));
     }
-    assert!(helper_shape(system, 0xc94).is_none());
+    let copy = helper_shape(system, 0xc94).unwrap();
+    assert_eq!((copy.name.as_str(), copy.pops, copy.framed), ("block_assign", 10, false));
     assert!(helper_shape(system, 0xddc).is_none());
 }
 

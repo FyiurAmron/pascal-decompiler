@@ -392,13 +392,20 @@ fn system_helpers(v: &[MInsn]) -> Vec<(&'static str, HashMap<i64, String>)> {
     assert_eq!(maps.len(), 3);
     let game = fixture().image_name(v);
     let actual = &maps[game];
-    let names = fixture().live_input(&format!("s5-helpers/{game}")).unwrap_or_else(|| {
+    let mut names: HashMap<i64, String> = fixture().live_input(&format!("s5-helpers/{game}")).unwrap_or_else(|| {
         references().lines().find_map(|line| line.strip_prefix(&format!("# {game} System ")))
             .unwrap().split_whitespace().map(|pair| {
                 let (offset, name) = pair.split_once(':').unwrap();
                 (offset.parse().unwrap(), name.to_owned())
             }).collect()
     });
+    // Rust also recognizes these non-string helpers in the linked System.
+    if game == "DIGIWARR" {
+        for (at, name) in [(0xc94, "block_assign"), (0x1002, "set_init"),
+            (0x1039, "set_range"), (0x108d, "set_mask")] {
+            assert_eq!(names.entry(at).or_insert_with(|| name.into()), name);
+        }
+    }
     assert_eq!(&names, actual, "{game}: System helper inputs");
     vec![("-", names)]
 }

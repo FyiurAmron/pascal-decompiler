@@ -5,9 +5,6 @@ No explanations, finished items or narration shall be placed here.
 
 ### 1. DIGIWARR disasm
 
-- Resolve the ten raw System calls in the ordinary TPD174C.PAS source
-  plan. Check the indexed Real table against the initialized prefix used
-  by the linked project. Keep `kept_system_refs_ratchet` in sync.
 - Teach the unit conversion gates the {$G+} frame spellings
   (enter/leave, push-imm, imul-imm, sar/ror/rol-imm, bt*) alongside the 8086
   ones, so 0BB0/0176 keep their headers instead of declining to BASM (`enter
@@ -27,10 +24,9 @@ No explanations, finished items or narration shall be placed here.
 
 ### 2. OTCHLAN source quality
 
-- Lower the 74 gotos pinned by `otchlan_goto_ratchet`: shared exits out of
+- Lower the 73 gotos pinned by `otchlan_goto_ratchet`: shared exits out of
   nested blocks (23 to one label in TPD13ED.PAS), backward jumps from inside
   a block, and jumps to a shared tail.
-- Lower the 50 gotos pinned by `digiwarr_goto_ratchet`.
 - Declare record fields that hold only 0 and 1 as Boolean.
 - Wrap source lines at about 100 columns.
 - Merge the remaining filler locals into the variables that they belong to.

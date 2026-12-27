@@ -13289,6 +13289,134 @@ at (8, 0) and (25, 0) throughout and are omitted.
   default route retained its 84-difference ledger. The BOMBKI standalone
   splice trial still hit TPC error 124. The BOMBKI Python main smoke
   matched its baseline in 2.717 s wall.
+- 2026-12-27 DIGIWARR.EXE: the ordinary source plan went from 28 gotos
+  to zero. In P26DD the membership and string tests share a false edge.
+  Their common then arm jumps over P1B03. Joining the tests with `and`
+  gives the two arms one `else`. The same rule reduced OTCHLAN.PAS from
+  39 gotos to 38. The ordinary TPD174C plan replaced its ten raw System
+  calls with Real expressions. The R02C0 and R0332 views use F0052
+  from TPD0C6B through an implementation import. Swapping the adjacent
+  units in the main uses list restores paragraph order. The initialized
+  trial retains its own uses graph and views of LinkedDataPrefix.
+  In P2981 and unit initialization `Lo(Ofs(Ptr(0, $5D34)^))` in a byte
+  port assignment keeps the AX load at EXE offsets 1B343 and 1B4AB.
+  `Lo($5D34)` loads only AL. The following XCHG consumes AH.
+  Four short branches in TPD0176 now name their targets across Pascal
+  conditionals. These are still assembly. Keeping procedure labels inside
+  contiguous assembler runs also changes the number of delimiters.
+  At 020f1179 static TPC 7.0 reproduced SHA-256
+  `b30b936253dcc7d43d8f7ed370c433e5ac169871edd078d2b1dd5100af332b0d`.
+  The seven linked application sources have 821 assembly lines in 69
+  blocks, down from 1,671 in 251. Excluding labels and delimiters leaves
+  635 instructions: TPD0176 169, TPD0BB0 30, TPD0C6B 270, TPD174C 163,
+  TPD1A2A 3. OTCHLAN.EXE matched SHA-256
+  `616dc8e6b60281ecadf18745234f318ee79969650e0b58d5262a746314d620f2`
+  with zero application assembly lines. BOMBKI --only-main -v took 0.447 s.
+  A separate ordinary-plan control matched 1A340h bytes starting at file
+  offset 14F0h, including TPD174C. The ordinary control differs in System.
+  The standalone release suite passed 2,836 tests within 300 s with
+  backend overrides unset. Five serial opt-in tests passed with static
+  TPC. tests/de.sh reported byte-perfect for DIGIWARR.EXE and OTCHLAN.EXE.
+- 2026-12-27 DIGIWARR.EXE: TPC 7.0 compiler load-image offsets below
+  refer to TPC.EXE SHA-256
+  `970fa7aca0b85e773a9cabaca521b3790170297e797117d1312c00a30f2dd3e8`
+  (add 200h for file offsets). The procedure parser sets flag 80h at
+  2C26-2C2E for ASSEMBLER. At 70E4-7111 an ordinary procedure sets
+  frame bit 08h. A parameterless assembler procedure without locals can
+  skip it. The entry and exit paths test this bit at 7232 and 74B6.
+  P0000 and P006F in TPD174C start with PUSHF and end with POPF/RET.
+  Both assembler procedures and assembler Word functions with ignored
+  results reproduced those bytes. The near calls alone do not identify
+  the declaration: the E8 generator at A1D6 does not test flag 80h.
+  The 17 graphics loops with PUSHF and POPF use CL and CH as independent
+  counters. Turbo Pascal help requires DS and SP preservation across
+  an asm statement. The reconstructed fragments rely on the exact code
+  between saves and restores: keep SS:BP addressing while DS is changed
+  and preserve CX across the Pascal increments. The static byte checks
+  apply to the emitted project; editing those statements requires care.
+  A direct control-flow walk from 0000:169F reached the 17 graphics
+  PUSHF instructions immediately after complete BP-relative stores and
+  two cursor entries via near calls. In each case the saved registers
+  are popped in reverse order before POPF. Seven indirect transfers in
+  System remained unresolved in that walk.
+  The compiler manifest and direct instruction disassembly agreed on
+  91 transfers to the byte emitter at 213C and 168 to the word emitter
+  at 214D. The 259 caller records were checked against the actual E8/E9
+  displacements. At 7E74 and 7E68 the inline expansion path accepts
+  arbitrary bytes. BASM instead writes a literal tag at AB18, including
+  PUSHF and POPF through descriptors E1B8 and E18C. Object records can
+  also supply instruction bytes at 6D60 and 6DD1. These paths preserve
+  several possible origins. The inspected scalar zero assignment at
+  9F99-9FB8 uses XOR AX,AX before storing a Word, whereas the four
+  isolated TPD0176 resets use C7 46 disp8 00 00. This comparison alone
+  does not establish how the original source expressed the resets.
+- 2026-12-27 DIGIWARR.EXE: the `-B -GD` line map for the 8922eccd
+  reconstruction identifies 635 BASM operations. Decoding the original
+  bytes at those addresses gives one matching instruction per operation,
+  1,160 bytes in all. The other 186 lines are 48 labels and 138 block
+  delimiters. Exclude the compiler's RET at 174C:006E and 174C:00C6
+  when using the next line address to bound a block. Following the
+  outer register saves through their restores groups the 69 blocks into
+  27 regions, including 392 bytes generated by intervening Pascal.
+  The following offsets are hex. Compiler offsets refer to the 7.0
+  load image identified above; application file offsets include the
+  14F0h header. The argument assumes stock System symbols, well-formed
+  compiler records, the traced dispatch targets and normal instruction
+  boundaries. It concerns generation by the compiler, not authorship.
+
+  - 17 graphics regions and two cursor routines: all start with
+    `9C 50 53 51`. At the 23 ordinary word-emitter sites packing two
+    instructions, the second opcode is one of 06, 07, 1F, 50, 52, 53,
+    57, 58, 5A, 5B, 5F, 91. None supplies PUSHF or POPF. The conditional
+    emitter at 4DD8 always appends 01, inconsistent with both `9C 50`
+    and `9D C9` or `9D C3`. The interrupt save list at 752B starts at
+    50 and the restore at 7561 ends with IRET. At 70E4-7111 the ordinary
+    procedure path requires a frame before the first statement. The two
+    cursor near calls instead land directly on PUSHF. Stock Dos provides
+    a useful exception to the frame argument: the near target 1A11:00CA
+    is already present in the linked FIND.OBJ body in TURBO.TPL.
+  - P01DA: at file 18B98 and 18BA4, `EC E2 FD` reads a port and loops
+    back to the read. The 23 direct transfers to 215E supply EB or
+    conditions 72-77 and 7C-7F. Shortening at 2481 preserves the opcode
+    copied at 257B. BASM supplies E2 separately through AB90. The E2
+    emitted at 56AD is the ModRM byte of MUL DX.
+  - P2760 and P2777: the INT 1Ch handler at 174C:27F9 reaches these
+    routines via P279E. At files 1B11E and 1B145, the last OUT precedes
+    `1F 5A 5B 58`. The scalar restore at 55B6 chooses AX, DX, CX or BX;
+    its wide variants restore AX/DX or CX/BX. The interrupt restore
+    requires 07 before 1F. Stock Port writes end at EE here. In the
+    polling loop a small-set subset test can generate `24 80 75` without
+    retesting AL, but `repeat until s <= [0..6]` for a variable of type
+    `set of 0..7` loads memory. The actual backedge targets IN AL,DX.
+  - Timer writes at files 18F39, 1B314, 1B33E and 1B4A6 start with
+    `50 B0 36 E6 43` and end with `E6 40 58`. The immediate Port writer
+    at 7EDF closes the statement without returning an expression value.
+    The lone POP AX at 55EE restores a spill within an expression. Its
+    five enclosing paths pair the save and restore around an operand,
+    outside the statement dispatcher. The paired pops at 5607, 7579
+    and A0E1 require other adjacent instructions. `Swap` can generate
+    `86 C4` within an expression; a separate Port statement parses a
+    fresh right-hand side.
+  - TPD1A2A: at file 1B81D, CD 21 follows the complete `B2 00`.
+    TPC emits fixed CD 3C and CD 3D for floating-point support. The
+    variable vector at 5305 subtracts A4 from DL. Vector 21 requires
+    C5; the ordinary floating-point callers supply opcodes with bit 3
+    set. The System dispatcher at 21E4 emits a far call. Dos.SetCBreak
+    has the DL and AX loads in the opposite order.
+
+  A source ambiguity control used the generated project with 7.0
+  TURBO.TPL and DOS.TPU. In the 17 graphics loops, move the first
+  PUSHF and final POPF out of their asm statements and spell them as
+  `Inline($9C)` and `Inline($9D)`. In TPD1A2A replace the three
+  instructions with `Inline($B8/$01/$33/$B2/$00/$CD/$21)`. Leave the
+  two assembler cursor routines unchanged. Static TPC 7.0 and 7.01
+  each reproduced all 121,040 bytes, as did 7.01 with the unchanged
+  source and the 7.0 libraries. These controls supply machine code
+  explicitly and count as zero Pascal lifts. The EXE therefore cannot
+  distinguish these BASM and Inline spellings or identify which of
+  these compiler versions was used with those libraries. Using the
+  7.01 TURBO.TPL instead changed the linked System length from 1CDDh
+  to 1CF1h and changed the EXE.
 - 2026-12-27 DIGIWARR.EXE: static TPC 7.0 reproduced SHA-256
   `b30b936253dcc7d43d8f7ed370c433e5ac169871edd078d2b1dd5100af332b0d`
   using stock System without SYSTEM.TPU, SYSLINK.PAS or SYSLINK.OBJ.

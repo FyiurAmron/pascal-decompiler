@@ -1,5 +1,23 @@
 #![cfg(not(feature = "python"))]
 
+// Labels and block delimiters can move without lifting an instruction.
+// Count the instructions in the final, byte-verified application sources.
+fn assembly_instructions(source: &str) -> usize {
+    let mut in_asm = false;
+    let mut count = 0;
+    for line in source.lines().map(str::trim) {
+        let Some(token) = line.split([' ', '\t', '(']).next().filter(|s| !s.is_empty()) else { continue };
+        match token.to_ascii_lowercase().as_str() {
+            "asm" => in_asm = true,
+            "end" | "end;" => in_asm = false,
+            "inline" | "db" | "dw" | "dd" => panic!("raw data in application code: {line}"),
+            _ if in_asm && !token.ends_with(':') && !token.starts_with('{') => count += 1,
+            _ => {}
+        }
+    }
+    count
+}
+
 #[test]
 #[ignore = "requires the installed Turbo Pascal 7.0 compiler and a DOS emulator"]
 fn rebuilds_raw_digiwarr_byte_for_byte() {
@@ -40,6 +58,14 @@ fn rebuilds_raw_digiwarr_byte_for_byte() {
         assert!(!linked.files.binaries.contains_key("SYSLINK.OBJ"));
         assert!(!linked.files.sources.contains_key("SYSLINK.PAS"));
         assert!(linked.files.sources.values().all(|text| !text.contains("call TPDR1A34")));
+        for (file, limit) in [
+            ("DIGIWARR.PAS", 0), ("TPD0176.PAS", 169), ("TPD0BB0.PAS", 30),
+            ("TPD0C6B.PAS", 270), ("TPD174C.PAS", 163), ("TPD19FF.PAS", 0),
+            ("TPD1A2A.PAS", 3),
+        ] {
+            let actual = assembly_instructions(&linked.files.sources[file]);
+            assert!(actual <= limit, "{file}: {actual} assembly instructions, limit {limit}");
+        }
     }
     assert!(!linked.files.sources.contains_key("TPD1A34.PAS"));
     assert!(!linked.verification.rows.iter().any(|row| row.filename == "SYSLINK.PAS"));
