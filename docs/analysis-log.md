@@ -13290,6 +13290,22 @@ at (8, 0) and (25, 0) throughout and are omitted.
   splice trial still hit TPC error 124. The BOMBKI Python main smoke
   matched its baseline in 2.717 s wall.
 - 2026-12-27 DIGIWARR.EXE: static TPC 7.0 reproduced SHA-256
+  `b30b936253dcc7d43d8f7ed370c433e5ac169871edd078d2b1dd5100af332b0d`
+  using stock System without SYSTEM.TPU, SYSLINK.PAS or SYSLINK.OBJ.
+  The verifier retains the recovered project unless the stock control
+  matches the entire executable. The seven linked application sources
+  dropped from 2,652 assembly lines in 371 blocks at 9be789c9 to 1,671
+  in 251 at 7a750af7. TPD0176 had 513 lines, TPD0BB0 41, TPD0C6B 821,
+  TPD174C 291 and TPD1A2A 5. The ordinary plan had 28 gotos and ten
+  raw System calls in TPD174C. The linked project had zero raw System
+  calls. Pascal table reads kept the initialized prefix live after the
+  last numeric anchor was lifted. P153C retained the indexed WITH field
+  across a long case and a signed loop in the last arm. OTCHLAN.EXE
+  matched its original hash with zero application assembly lines.
+  Passed 1,013 Rust library tests, 274 focused tests, five serial opt-in
+  tests and tests/de.sh for DIGIWARR.EXE and OTCHLAN.EXE. The full suite
+  timed out compiling at 300 s. BOMBKI --only-main -v took 0.474 s.
+- 2026-12-27 DIGIWARR.EXE: static TPC 7.0 reproduced SHA-256
   `b30b936253dcc7d43d8f7ed370c433e5ac169871edd078d2b1dd5100af332b0d`.
   The seven linked application sources fell from 3,649 assembly lines in
   432 blocks at 51503dc8 to 2,652 in 371. TPD0176 had 848 lines, TPD0BB0

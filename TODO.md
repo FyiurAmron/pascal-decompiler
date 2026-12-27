@@ -5,10 +5,9 @@ No explanations, finished items or narration shall be placed here.
 
 ### 1. DIGIWARR disasm
 
-- Convert remaining raw `call TPDR1A34 + off` sites in the seven application
-  sources tracked by `kept_system_refs_ratchet`. Check the six linked sites in
-  TPD0C6B.PAS and two in TPD174C.PAS, then the ten extra source-plan sites.
-  Gate removal of the recovered `SYSTEM.TPU` on a byte-perfect stock link.
+- Resolve the ten raw System calls in the ordinary TPD174C.PAS source
+  plan. Check the indexed Real table against the initialized prefix used
+  by the linked project. Keep `kept_system_refs_ratchet` in sync.
 - Teach the unit conversion gates the {$G+} frame spellings
   (enter/leave, push-imm, imul-imm, sar/ror/rol-imm, bt*) alongside the 8086
   ones, so 0BB0/0176 keep their headers instead of declining to BASM (`enter

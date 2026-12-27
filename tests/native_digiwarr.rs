@@ -43,8 +43,10 @@ fn digiwarr_main_shell_procedures_keep_headers() {
 fn linked_loops_keep_branch_targets_across_new_pascal_statements() {
     let files = &digiwarr_source_plan().sources;
     let text = &files["TPD0C6B.PAS"];
-    assert_eq!(text.matches("jmp L8A3C\n").count(), 1);
-    assert!(text.contains(" L8A3C:\n"));
+    let (_, body) = text.split_once("if Byte(A0_P8A7D) <> 0 then begin\n").unwrap();
+    assert!(body.contains("P7D68(A0 + 6, A1, 'F' + L4, 254, 0);\n  end;\n  Str(A2:3, L4);"));
+    assert!(!text.contains("L8A3C"));
+    assert!(text.contains("if Byte(BC826) in [59..66] then P8A7D(0);"));
     assert!(files["TPD0176.PAS"].contains(concat!(
         "if L9131 <> 2 then begin\n",
         "      repeat until Byte(B85EF) <> B85DE;\n",
@@ -64,7 +66,21 @@ fn linked_loops_keep_branch_targets_across_new_pascal_statements() {
     }
 }
 
-/// Lower a count when a goto finds its structured form. Never raise one.
+#[test]
+fn dos_vectors_keep_the_saved_pointer_and_interrupt_entry() {
+    let unit = &digiwarr_source_plan().sources["TPD174C.PAS"];
+    for stmt in [
+        "Dos.SetIntVec(28, Pointer(F85E0));",
+        "procedure P27F9; interrupt;",
+        "Dos.GetIntVec(28, Pointer(F85E0));",
+        "Dos.SetIntVec(28, @P27F9);",
+        "Port[904] := A0;",
+        "Port[64] := Lo(GC822 div 1);",
+    ] {
+        assert_eq!(unit.matches(stmt).count(), 1, "{stmt}");
+    }
+}
+
 #[test]
 fn filename_workspace_is_reused_by_nested_byte_bounds() {
     let unit = &digiwarr_source_plan().sources["TPD0C6B.PAS"];
@@ -79,7 +95,7 @@ fn filename_workspace_is_reused_by_nested_byte_bounds() {
 
 #[test]
 fn digiwarr_goto_ratchet() {
-    gotos::assert_gotos(digiwarr_source_plan(), &[("TPD0176.PAS", 4), ("TPD0C6B.PAS", 21), ("TPD174C.PAS", 6)]);
+    gotos::assert_gotos(digiwarr_source_plan(), &[("TPD0C6B.PAS", 1)]);
 }
 
 #[test]
@@ -173,6 +189,11 @@ fn shared_prefix_and_descending_table_use_the_same_owner() {
     assert!(unit.contains(".F0 := W002E[0];"));
     assert!(unit.contains("Lookup001EC1.A[8 - ShortInt(L2)]"));
     assert!(trial.sources["TPD0C6B.PAS"].contains("P26DD := L763 shl 7 + 6;"));
+    let indexed = &trial.sources["TPD174C.PAS"];
+    assert_eq!(indexed.matches("case Ord(Fields18[3]) of").count(), 2);
+    assert!(indexed.contains("GC80E := Regs8612.CX shr 1;"));
+    assert!(!indexed.contains("call near ptr P006F"));
+    assert!(unit.contains("procedure P112A(A0: TP112AData; A1: Boolean);"));
 }
 
 #[test]
