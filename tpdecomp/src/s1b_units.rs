@@ -8,6 +8,7 @@
 //! the result of the left one.
 
 mod lookup_call;
+mod split_index_call;
 mod outer_pointer_call;
 mod signed_field_call;
 mod masked_wait;
@@ -84,6 +85,7 @@ impl Engine {
                 if let Some(stop) = self.outer_pointer_call(pos) {
                     return RowVerdict::Commit(stop);
                 }
+                if let Some(stop) = self.split_index_call(pos) { return RowVerdict::Commit(stop); }
                 if self.ctx.linked_prefix_end.is_some() {
                     if let Some(stop) = self.prefix_byte_statement(pos) {
                         return RowVerdict::Commit(stop);
