@@ -304,6 +304,9 @@ pub(crate) fn convert_span(
     }
     let (mut declarations, mut locals, partitioned) =
         frame_layout::prepare_local_declarations(&insns, context.sub_sp, temps, &mut evidence);
+    crate::nested::string_output::recover(
+        &insns, &context, frame.start, &mut declarations, &mut locals, &mut evidence,
+    );
     for (depth, kind, size) in &records {
         if let Some((_, tag)) = locals.get_mut(depth) {
             if tag == "buf" && evidence.buffers.get(depth) == Some(size) {

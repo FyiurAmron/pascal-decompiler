@@ -111,10 +111,20 @@ impl Engine {
         let code = self.insns.get(usize::try_from(pos).ok()?..)?;
         let mut actuals = Vec::new();
         let mut at = 0;
+        let output = if guard_end.is_none() && code.first()?.raw.first() == Some(&0x8a) {
+            self.own_start().and_then(|owner| crate::nested::string_output::arguments(code, &self.ctx, owner))
+        } else {
+            None
+        };
         if guard_end.is_some() {
             let (text, next) = self.biased_parent_byte(pos as usize)?;
             actuals.push(Actual::Scalar(text, "word".into()));
             at = next - pos as usize;
+        } else if let Some((index, _)) = output {
+            let (name, kind) = self.ctx.frame_locals.get(&index)?;
+            if kind != "byte" { return None; }
+            actuals.push(Actual::Scalar(name.clone(), kind.clone()));
+            at = 2;
         }
         loop {
             if let Some(value) = push_immediate(code.get(at)?) {
@@ -160,7 +170,12 @@ impl Engine {
             }
             _ => return None,
         };
-        actuals.push(Actual::Text);
+        if output.is_some() {
+            let (name, cap) = local.as_ref()?;
+            actuals.push(Actual::StringRef(name.clone(), *cap));
+        } else {
+            actuals.push(Actual::Text);
+        }
         let before_tail = actuals.len();
         at += 3;
         // A literal followed by a local var string and the owner's BP.
@@ -207,7 +222,7 @@ impl Engine {
             return None;
         }
         actuals.extend(values.into_iter().map(|(name, kind)| Actual::Scalar(name, kind)));
-        if actuals.len() == before_tail && !forwarded {
+        if actuals.len() == before_tail && !forwarded && output.is_none() {
             return None;
         }
         let stop = self.take(pos, end - code[0].addr)?;
@@ -340,6 +355,39 @@ mod tests {
         slots.reverse();
         ctx.params.insert(0, slots);
         Engine::new(crate::s6::disassemble_rs(&code, 32, &Default::default()), ctx, false)
+    }
+
+    #[test]
+    fn byte_selector_and_nested_string_output_preserve_the_frame() {
+        use crate::frame_layout::{prepare_local_declarations, FrameEvidence};
+        use crate::nested::string_output::recover;
+
+        let mut e = with_link(&[
+            0x8a, 0x86, 0x7e, 0xff, 0x50, 0x8d, 0xbe, 0x74, 0xff, 0x16, 0x57,
+        ], &["Byte", "var string"], true);
+        let mut body = e.insns.clone();
+        let end = body.last().unwrap().end();
+        body.extend(crate::s6::disassemble_rs(
+            &[0x80, 0xbe, 0x74, 0xff, 0, 0x74, 1, 0x90], end, &Default::default(),
+        ));
+        let mut evidence = FrameEvidence::default();
+        let (mut declarations, mut locals, _) = prepare_local_declarations(&body, 140, 128, &mut evidence);
+        e.ctx.params[&0][1].is_var = false;
+        recover(&body, &e.ctx, 32, &mut declarations, &mut locals, &mut evidence);
+        assert_eq!(locals[&140].1, "byte");
+        e.ctx.params[&0][1].is_var = true;
+        recover(&body, &e.ctx, 32, &mut declarations, &mut locals, &mut evidence);
+        assert_eq!(declarations.last().unwrap().1, "string[9]");
+        assert_eq!(declarations.iter().map(|d| d.2).sum::<i64>(), 12);
+        e.ctx.frame_locals = locals;
+        e.ctx.frame_caps.insert(140, evidence.caps[&140]);
+        e.label_addrs.insert(e.insns[2].addr);
+        assert_eq!(e.linked_string_tail(0), None);
+        assert!(e.ctx.vrelax.is_empty());
+        e.label_addrs.clear();
+        assert_eq!(e.linked_string_tail(0), Some(7));
+        assert_eq!(e.found.flats[&32].1, ["  P0000(L130, L140);"]);
+        assert_eq!(e.ctx.vrelax, [true]);
     }
 
     #[test]

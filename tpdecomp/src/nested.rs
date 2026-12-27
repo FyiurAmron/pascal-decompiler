@@ -18,6 +18,7 @@ pub(crate) mod parameters;
 pub(crate) mod literal_links;
 pub(crate) mod unit_arrays;
 pub(crate) mod row;
+pub(crate) mod string_output;
 pub mod word_copy;
 
 /// The frame of an owner by depth: (name, kind) of each known local.
