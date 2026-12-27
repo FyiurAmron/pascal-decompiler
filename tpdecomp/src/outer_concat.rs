@@ -68,7 +68,14 @@ impl Engine {
         let mut parts = Vec::new();
         let mut outer = false;
         loop {
-            let (kind, value, next) = self.fixed_string_arm(at)?;
+            let Some((kind, value, next)) = self.fixed_string_arm(at) else {
+                if parts.is_empty() { return None; }
+                let (append, _) = self.appended_outer_row(at)?;
+                parts.push(ChainPart::Append(AppendPart::Src("outer_row", at)));
+                outer = true;
+                at = append + 1;
+                continue;
+            };
             if kind == "lea" && value == temp {
                 return None;
             }

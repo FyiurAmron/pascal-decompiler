@@ -153,6 +153,18 @@ impl Engine {
         Some(Endpoint { next: pos + end as i64, text, capacity: stride - 1, outer: true, literal: None, view })
     }
 
+    // A row used by StrAppend has no capacity push. Resolve its stride
+    // from the array declaration, independently of the final destination.
+    pub(super) fn appended_outer_row(&self, pos: i64) -> Option<(i64, String)> {
+        let row = self.declared_row(pos)?;
+        if row.view.is_some() || !self.is_helper(self.insns.get(row.next as usize)?, "str_append")
+            || self.insns[pos as usize..row.next as usize].iter().any(|i| i.reloc)
+        {
+            return None;
+        }
+        Some((row.next, row.text))
+    }
+
     pub(super) fn outer_row_relation(&self, pos: i64) -> Option<(String, String, i64, i64, &'static str)> {
         if !self.ctx.g_plus || self.ctx.outer_frames.is_empty() || !self.has_link() {
             return None;
@@ -260,6 +272,9 @@ impl Engine {
             return Some(stop);
         }
         if let Some(stop) = self.outer_ordinal_literal(pos) {
+            return Some(stop);
+        }
+        if let Some(stop) = self.guarded_row_copy(pos) {
             return Some(stop);
         }
         if let Some(stop) = self.outer_string_pos(pos) {
@@ -557,6 +572,13 @@ mod tests {
         assert_eq!(e.found.conds[&0], (13, "  while Length(L22) < 5 do".into(), 10));
         code[12] = 0xf6;
         assert!(matches!(example(&code).attempt_while(0), RowVerdict::Next));
+
+        let wide = [0x8b, 0x7e, 4, 0x36, 0x80, 0xbd, 0, 0xff, 5, 0x73, 3, 0x90, 0xeb, 0xf2];
+        let mut e = example(&wide);
+        assert!(matches!(e.attempt_while(0), RowVerdict::Next));
+        e.ctx.outer_frames.get_mut(&0).unwrap().insert(256, ("Buf".into(), "string[5]".into()));
+        assert!(matches!(e.attempt_while(0), RowVerdict::Commit(3)));
+        assert_eq!(e.found.conds[&0], (14, "  while Length(Buf) < 5 do".into(), 11));
 
         let mut e = example(&[0x80, 0x7e, 0xea, 5, 0x73, 3, 0x90, 0xeb, 0xf7]);
         e.ctx.frame_locals.insert(22, ("S".into(), "byte".into()));

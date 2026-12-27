@@ -317,17 +317,31 @@ pub(crate) fn convert_span(
     context.funct = frame.result.map(str::to_owned);
     context.slots = slots;
     context.frame_locals = locals;
-    // An anonymous trailing pad can hide the anchor of a captured matrix.
+    // An anonymous trailing pad can hide the anchor of a captured array.
     // Rename only unused padding, before deriving any local buffer views.
     let mut renamed_pad = None;
     if context.g_plus {
         if let Some((name, _, size)) = declarations.last_mut() {
-            if name.starts_with("Pad") && *size <= 2
+            if name.starts_with("Pad")
                 && !context.frame_locals.values().any(|(id, _)| id == name)
-                && context.outer_buffers.values().any(|buffers| buffers.values()
-                    .any(|(anchor, bytes)| anchor == name && *bytes > *size))
-                && insns.windows(3).any(|w| w[0].raw == [3, 0xf8] && w[1].raw == [3, 0xfa]
-                    && w[2].raw.starts_with(&[0x36, 0x8a]))
+                && context.outer_buffers.values().any(|buffers| buffers.values().any(|(anchor, bytes)| {
+                    anchor == name && (*size == 256 || *bytes > *size)
+                }))
+                && match *size {
+                    1 | 2 => insns.windows(3).any(|w| w[0].raw == [3, 0xf8] && w[1].raw == [3, 0xfa]
+                        && w[2].raw.starts_with(&[0x36, 0x8a])),
+                    // A Char converted to a local short string reserves a
+                    // workspace until the statement scan can trim it. Keep
+                    // the outer anchor visible for subsequent row edits.
+                    256 => context.allow_temps && insns.windows(12).any(|w| {
+                        w[3].raw == [0x8b, 0x7e, 4] && w[5].raw == [0x50]
+                            && context.system_call(&w[6], "str_of_char")
+                            && context.system_call(&w[11], "str_insert")
+                            && crate::m1::lea_str_arm(w, 0).is_some_and(|(d, _)| d == context.sub_sp)
+                            && crate::m1::lea_str_arm(w, 7).is_some()
+                    }),
+                    _ => false,
+                }
             {
                 renamed_pad = Some(name.clone());
                 name.insert_str(0, "Local");

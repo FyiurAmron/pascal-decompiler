@@ -225,6 +225,11 @@ impl Engine {
             (true, &[0x36, 0x80, 0x7d, d @ 128..=255, n]) => {
                 (self.outer_string_slot(i64::from(d as i8))?.0, n)
             }
+            (true, &[0x36, 0x80, 0xbd, lo, hi, n]) => {
+                let disp = i16::from_le_bytes([lo, hi]);
+                if disp >= -128 { return None; }
+                (self.outer_string_slot(i64::from(disp))?.0, n)
+            }
             _ => return None,
         };
         Some((format!("Length({name}) < {bound}"), skip.branch_target?, skip.end() - first.addr))

@@ -210,51 +210,72 @@ impl Engine {
         ])
     }
 
-    // Two scaled coordinates share DI. TPC saves the column in DX
-    // before walking the static links to the array of short strings.
+    // Both scaled arguments use the parent frame already in DI.
+    fn captured_coordinates(&self, code: &[MInsn]) -> Option<(String, String, Vec<Argument<'_>>)> {
+        let [col, wide, mul, add, push, row, extend, shl, sub, second, ..] = code else {
+            return None;
+        };
+        if push.raw != [0x50] || second.raw != [0x50] {
+            return None;
+        }
+        let x = self.row_index_byte(col, wide)?;
+        let y = self.row_index_byte(row, extend)?;
+        let (0, ImulSource::Register(0), k) = imul_immediate(mul)? else { return None };
+        let k = multiplier(k)?;
+        let shift = shift_immediate(shl)?;
+        if shift.op != "shl" || shift.rm != 0xc0 || shift.width != 2 || !(2..=14).contains(&shift.count) {
+            return None;
+        }
+        let &[5, a, b] = add.raw.as_slice() else { return None };
+        let &[0x2d, c, d] = sub.raw.as_slice() else { return None };
+        let dx = i16::from_le_bytes([a, b]);
+        let dy = i16::from_le_bytes([c, d]);
+        if dx <= 2 || dy <= 2 { return None; }
+        let args = vec![
+            Argument::Product(format!("{x} * {k} + {dx}")),
+            Argument::Product(format!("{y} * {} - {dy}", 1 << shift.count)),
+        ];
+        Some((x, y, args))
+    }
+
+    // TPC saves the column in DX before walking the static links to the array.
     fn captured_character_args(&self, pos: i64) -> Option<Vec<Argument<'_>>> {
         let v = self.insns.get(pos as usize..)?.get(..23)?;
         if matrix_call::link(v)? != 1 || matrix_call::link(&v[17..])? != 2
-            || v[5].raw != [0x50] || v[10].raw != [0x50] || v[22].raw != [0x50]
+            || v[22].raw != [0x50]
             || v[11].raw != v[1].raw || v[12].raw != v[2].raw || v[13].raw != [0x8b, 0xd0]
             || v[14].raw != v[6].raw || v[15].raw != v[7].raw
             || v[19].raw != [3, 0xf8] || v[20].raw != [3, 0xfa]
         {
             return None;
         }
-        let x = self.row_index_byte(&v[1], &v[2])?;
-        let y = self.row_index_byte(&v[6], &v[7])?;
-        let (0, ImulSource::Register(0), k) = imul_immediate(&v[3])? else { return None };
-        let k = multiplier(k)?;
-        let shift = shift_immediate(&v[8])?;
-        if shift.op != "shl" || shift.rm != 0xc0 || shift.width != 2 || !(2..=14).contains(&shift.count) {
-            return None;
-        }
-        let &[5, a, b] = v[4].raw.as_slice() else { return None };
-        let &[0x2d, c, d] = v[9].raw.as_slice() else { return None };
-        let dx = i16::from_le_bytes([a, b]);
-        let dy = i16::from_le_bytes([c, d]);
-        if dx <= 2 || dy <= 2 { return None; }
+        let (x, y, mut args) = self.captured_coordinates(&v[1..])?;
         let stride = super::outer_string::row_stride(&v[16])?;
         let rows = self.outer_string_array(2, -matrix_call::ss(&v[21], 0x8a, 0x45)?, stride)?;
-        Some(vec![
-            Argument::Product(format!("{x} * {k} + {dx}")),
-            Argument::Product(format!("{y} * {} - {dy}", 1 << shift.count)),
-            Argument::Scalar(format!("Ord({rows}[{y}][{x}])"), "byte".into()),
-        ])
+        args.push(Argument::Scalar(format!("Ord({rows}[{y}][{x}])"), "byte".into()));
+        Some(args)
+    }
+
+    pub(super) fn retained_coordinate_call(&self, pos: i64) -> Option<(i64, String)> {
+        let (_, _, args) = self.captured_coordinates(self.insns.get(pos as usize..)?)?;
+        self.finish_scalar_call(pos, args, pos + 10)
     }
 
     pub(super) fn linked_scalar_call(&self, pos: i64) -> Option<(i64, String)> {
         if !self.ctx.g_plus || self.ctx.nested_owners.is_empty() {
             return None;
         }
-        let (mut args, mut at) = if let Some(args) = self.positioned_character(pos) {
+        let (args, at) = if let Some(args) = self.positioned_character(pos) {
             (args, pos + 20)
         } else if let Some(args) = self.captured_character_args(pos) {
             (args, pos + 23)
         } else {
             (Vec::new(), pos)
         };
+        self.finish_scalar_call(pos, args, at)
+    }
+
+    fn finish_scalar_call<'a>(&'a self, pos: i64, mut args: Vec<Argument<'a>>, mut at: i64) -> Option<(i64, String)> {
         loop {
             let insn = self.insns.get(at as usize)?;
             if push_immediate(insn).is_some() {
@@ -386,6 +407,37 @@ mod tests {
         e.ctx.slots.insert(0, byte);
         assert_eq!(e.linked_scalar_call(0), Some((e.insns.len() as i64,
             "  P0000(L1 * 10 + 10, A0 * 16 - 4, 32);".into())));
+    }
+
+    #[test]
+    fn row_guard_keeps_parent_link_for_scaled_call() {
+        let mut bytes = b"\x8b\x7e\x04\x36\x8a\x45\xfe\x98\x6b\xc0\x09\
+            \x8b\x7e\x04\x36\x8b\x7d\x04\x03\xf8\x36\x8a\x45\xd3\x30\xe4\
+            \x8b\xd0\x8b\x7e\x04\x36\x8a\x45\xff\x98\x3b\xc2\x7e\x25\
+            \x36\x8a\x45\xff\x98\x6b\xc0\x0a\x05\x0a\x00\x50\
+            \x36\x8a\x45\xfe\x98\xc1\xe0\x04\x2d\x04\x00\x50\x6a\x20\
+            \x8b\x7e\x04\x36\x8b\x7d\x04\x57\xe8".to_vec();
+        bytes.extend_from_slice(&(-(0x21 + bytes.len() as i16 + 2)).to_le_bytes());
+        bytes.push(0x90);
+        let mut e = scan(0x21, &bytes);
+        e.ctx.nested_owners.extend([(0x72, 0x90), (0, 0x90)]);
+        e.ctx.outer_frames.entry(0x1d).or_default().extend([
+            (1, ("Col".into(), "byte".into())), (2, ("Row".into(), "byte".into())),
+        ]);
+        e.ctx.outer_frames.insert(0x72, [(36, ("Rows".into(), "array:45:9:1".into()))].into());
+        for (i, j) in [(3, 2), (9, 1), (12, 0), (19, 0), (27, 3)] {
+            e.insns[i].raw[j] ^= 1;
+            assert_eq!(e.outer_row_delete(0), None);
+            e.insns[i].raw[j] ^= 1;
+        }
+        let body = e.insns[15].addr;
+        e.label_addrs.insert(body);
+        assert_eq!(e.outer_row_delete(0), None);
+        assert!(e.consumed.is_empty());
+        e.label_addrs.remove(&body);
+        assert_eq!(e.attempt_expr_chain(0), RowVerdict::Commit(30));
+        assert_eq!(e.found.conds[&0x21].1, "  if ShortInt(Col) > Length(Rows[ShortInt(Row)]) then");
+        assert_eq!(e.found.flats[&body].1, ["  P0000(ShortInt(Col) * 10 + 10, ShortInt(Row) * 16 - 4, 32);"]);
     }
 
     #[test]

@@ -59,6 +59,9 @@ impl Engine {
             if code.get(1)?.raw.starts_with(&[0x36, 0x80]) {
                 return self.outer_char_scan(pos);
             }
+            if code[1].raw.starts_with(&[0x36, 0xc6]) {
+                return self.outer_row_edit(pos);
+            }
             let (cell, value) = self.outer_row_char(code.get(1..16)?, false, &mut views)?;
             if !self.ctx.compose && views.is_empty() {
                 return None;

@@ -1,5 +1,5 @@
-//! G+ nested `Rows[I] := Rows[I] + literal`. The copy and assignment
-//! evaluate the same address independently on opposite sides of the append.
+//! G+ nested short-string row edits. Match repeated address calculations
+//! against the same captured array and index.
 
 use super::{Engine, MInsn, s1b_help};
 use crate::span::i_le;
@@ -28,6 +28,100 @@ pub(super) struct Row<'a> {
 }
 
 impl Engine {
+    // TPC reuses the link from the flag store for the mode test.
+    // Insert passes a row address; overwrite folds the same bias into
+    // the BL store after adding the column saved in CX.
+    pub(super) fn outer_row_edit(&mut self, pos: i64) -> Option<i64> {
+        use super::matrix_call::ss;
+        let code = self.insns.get(pos as usize..)?.get(..43)?;
+        let [0x36, 0xc6, 0x45 | 0x85, flag @ .., value] = code[1].raw.as_slice() else { return None };
+        let [0x36, 0x80, 0x7d | 0xbd, mode @ .., 0] = code[2].raw.as_slice() else { return None };
+        let end = code[42].end();
+        if [0usize, 7, 21, 27].iter().any(|&i| code[i].raw != LINK)
+            || code[3].raw.first() != Some(&0x74) || code[3].branch_target != Some(code[27].addr)
+            || code[26].raw.first() != Some(&0xeb) || code[26].branch_target != Some(end)
+            || self.jumpers.get(&code[27].addr)?.as_slice() != [code[3].addr]
+            || code.iter().enumerate().any(|(i, ins)| (i != 25 && ins.reloc)
+                || self.ctx.unlifted_sites.contains(&ins.addr)
+                || (i != 0 && i != 27 && self.label_addrs.contains(&ins.addr)))
+            || code.windows(2).any(|p| p[0].end() != p[1].addr)
+            || !self.is_helper(&code[25], "str_insert_stmt")
+            || self.take_rtl(pos, end - code[0].addr)? != pos + 43
+        {
+            return None;
+        }
+        let [0x81, 0xc7, lo, hi] = code[17].raw.as_slice() else { return None };
+        let bias = i64::from(i16::from_le_bytes([*lo, *hi]));
+        if ss(&code[42], 0x88, 0x5d)? != bias || bias >= -128
+            || code[10].raw != [0x8b, 0xd0] || code[14].raw != [0x48]
+            || code[24].raw != [0x50] || code[31].raw != [0x8b, 0xc8] || code[41].raw != [3, 0xf9]
+            || code[22].raw != code[29].raw || code[23].raw != code[30].raw
+            || !code[8..17].iter().zip(&code[32..41]).all(|(a, b)| a.raw == b.raw)
+        {
+            return None;
+        }
+        let byte = |disp| {
+            let (name, kind) = self.ancestor_local(1, disp)?;
+            (kind == "byte").then_some(name)
+        };
+        let (flag, kind) = self.ancestor_local(1, crate::frame_layout::displacement(flag)?)?;
+        let value = match (kind.as_str(), *value) {
+            ("byte", n) => n.to_string(),
+            ("boolean", 0) => "False".into(),
+            ("boolean", 1) => "True".into(),
+            _ => return None,
+        };
+        let mode = byte(crate::frame_layout::displacement(mode)?)?;
+        let ch = byte(ss(&code[28], 0x8a, 0x5d)?)?;
+        let (depth, _) = crate::m1::lea_str_arm(code, 4)?;
+        let (_, source) = self.frame_string(depth)?;
+        let col = self.row_index_byte(&code[22], &code[23])?;
+        let cap = s1b_help::push_immediate(&code[20])?;
+        let mut views = Vec::new();
+        let row = self.row_with_view(&code[7..20], cap + 1, Some(&mut views))?.text;
+        let lines = vec![
+            format!("  {flag} := {value};"),
+            format!("  if {mode} <> 0 then Insert({source}, {row}, {col})"),
+            format!("  else {row}[{col}] := Chr({ch});"),
+        ];
+        if lines.iter().any(|line| line.len() > crate::s1b::STATEMENT_CAP) {
+            return None;
+        }
+        self.ctx.index_views.extend(views);
+        self.found.flats.insert(code[0].addr, (end, lines));
+        self.consumed.extend(pos..pos + 43);
+        Some(pos + 43)
+    }
+
+    // The Boolean test establishes DI for the row index. Its taken
+    // branch bypasses the entire assignment, including the helper.
+    pub(super) fn guarded_row_copy(&mut self, pos: i64) -> Option<i64> {
+        let code = self.insns.get(pos as usize..)?;
+        let [link, test, skip, ..] = code else { return None };
+        let &[0x36, 0x80, 0x7d, offset @ 4..=127, 0] = test.raw.as_slice() else { return None };
+        if link.raw != LINK || !matches!(skip.raw.as_slice(), [0x74, 1..=127]) {
+            return None;
+        }
+        let (flag, kind) = self.ancestor_scalar(1, i64::from(offset), 1)?;
+        let target = 3 + code[3..].iter().take(32).position(|i| i.raw == [0x16])? + 2;
+        let hops = crate::nested::row::links(code.get(target..)?)?;
+        let end = target + hops + 5;
+        let [base, ss, di, cap, call] = code.get(target + hops..end)? else { return None };
+        let &[0x81, 0xc7, lo, hi] = base.raw.as_slice() else { return None };
+        let (name, capacity) = self.ancestor_string_slot(hops, i64::from(i16::from_le_bytes([lo, hi])))?;
+        if kind != "boolean" || ss.raw != [0x16] || di.raw != [0x57]
+            || s1b_help::push_immediate(cap)? != capacity || !self.ctx.system_call(call, "str_insert")
+            || skip.branch_target != Some(call.end()) || self.straight_group(pos, end)? != pos + end as i64
+            || code[..end].windows(2).any(|p| p[0].end() != p[1].addr || self.label_addrs.contains(&p[1].addr))
+        {
+            return None;
+        }
+        let arm = [&code[..1], &code[3..target]].concat();
+        let row = self.outer_row(&arm, capacity + 1)?.text;
+        let stop = self.take_rtl(pos, call.end() - link.addr)?;
+        self.commit_line(pos, stop, format!("  if {flag} then {name} := {row};"))
+    }
+
     // A local index is widened and scaled before DI walks the static links.
     // The length comparison uses the same prefix as both address arms.
     pub(crate) fn local_indexed_outer_row(&self, prefix: &[MInsn], folded: i64) -> Option<(String, i64)> {
@@ -77,35 +171,210 @@ impl Engine {
         Some(())
     }
 
-    // Delete(Rows[I], J - 1, count). The row lives two links up;
-    // TPC reloads the immediate parent's link for the position.
-    pub(super) fn outer_row_delete(&mut self, pos: i64) -> Option<i64> {
-        let at = usize::try_from(pos).ok()?;
-        let code = self.insns.get(at..at + 17)?;
-        if code[0].raw != LINK || !self.ctx.g_plus || !self.has_link()
-            || code[4].raw != LINK || code[5].raw != [0x36, 0x8b, 0x7d, 4]
-            || code[10].raw != LINK || code[13].raw != [0x48] || code[14].raw != [0x50]
-            || !self.helper_named(pos + 16, "str_delete")
-            || code[..16].iter().any(|i| i.reloc)
-            || code.windows(2).any(|p| p[0].end() != p[1].addr
-                || self.label_addrs.contains(&p[1].addr) || self.jumpers.contains_key(&p[1].addr)
-                || self.ctx.unlifted_sites.contains(&p[1].addr))
+    // Length(row) = 0 compares the length byte directly. In the OR
+    // form both successful tests branch over the same forward jump.
+    fn empty_row_guard(&mut self, pos: i64) -> Option<i64> {
+        let code = self.insns.get(pos as usize..)?;
+        let [_, index, extend, mul, parent, ancestor, add, cmp, branch, tail @ ..] = code else {
+            return None;
+        };
+        let [0x36, 0x80, 0x7d | 0xbd, disp @ .., 0] = cmp.raw.as_slice() else { return None };
+        if parent.raw != LINK || ancestor.raw != [0x36, 0x8b, 0x7d, 4] || add.raw != [3, 0xf8] {
+            return None;
+        }
+        let stride = super::outer_string::row_stride(mul)?;
+        let folded = -crate::frame_layout::displacement(disp)?;
+        let rows = self.outer_string_array(2, folded, stride)?;
+        let index = self.row_index_byte(index, extend)?;
+        let test = format!("Length({rows}[{index}]) = 0");
+        let (count, header, jump) = match branch.raw.as_slice() {
+            [0x75, 1..=127] => (9, format!("  if {test} then"), branch),
+            [0x74, 1..=127] => {
+                let [link, compare, hit, skip, ..] = tail else { return None };
+                let [0x36, 0x80, 0x7d | 0xbd, disp @ .., value] = compare.raw.as_slice() else { return None };
+                let (name, ty) = self.outer_local(crate::frame_layout::displacement(disp)?)?;
+                if ty != "byte" || link.raw != LINK || hit.raw.first() != Some(&0x74)
+                    || branch.branch_target != Some(skip.end()) || hit.branch_target != branch.branch_target
+                    || !matches!(skip.raw.as_slice(), [0xeb, 1..=127] | [0xe9, _, _])
+                    || (skip.branch_target? - skip.end() > 127) != (skip.raw[0] == 0xe9)
+                {
+                    return None;
+                }
+                (13, format!("  if ({test}) or ({name} = {value}) then"), skip)
+            }
+            _ => return None,
+        };
+        let target = jump.branch_target?;
+        let start = code[0].addr;
+        if target <= jump.end() || !self.by_addr.contains_key(&target) || self.cond_crossed(start, target)
+            || header.len() > crate::s1b::STATEMENT_CAP
+            || code.get(count)?.addr != jump.end()
+            || code[..count].windows(2).any(|p| p[0].end() != p[1].addr || self.label_addrs.contains(&p[1].addr))
+        {
+            return None;
+        }
+        let stop = self.straight_group(pos, count)?;
+        self.found.conds.insert(start, (target, header, jump.end()));
+        self.consumed.extend(pos..stop);
+        Some(stop)
+    }
+
+    // Comparing a captured column with the length of a grandparent
+    // string leaves DI pointing at the parent for the first statement.
+    fn row_length_operands(&self, code: &[MInsn]) -> Option<(String, String)> {
+        let code = code.get(..15)?;
+        let raw = |i: usize| code[i].raw.as_slice();
+        if raw(4) != LINK || raw(5) != [0x36, 0x8b, 0x7d, 4] || raw(6) != [3, 0xf8]
+            || raw(8) != [0x30, 0xe4] || raw(9) != [0x8b, 0xd0] || raw(10) != LINK
+            || raw(12) != [0x98] || raw(13) != [0x3b, 0xc2]
         {
             return None;
         }
         let stride = super::outer_string::row_stride(&code[3])?;
-        let row = self.outer_row(&code[..10], stride)?.text;
-        let index = self.row_index_byte(&code[11], &code[12])?;
-        let count = s1b_help::push_immediate(&code[15])?;
-        let line = format!("  Delete({row}, {index} - 1, {count});");
-        if !(1..=255).contains(&count) || line.len() > crate::s1b::STATEMENT_CAP {
+        let rows = self.outer_string_array(2, -super::matrix_call::ss(&code[7], 0x8a, 0x45)?, stride)?;
+        let index = self.row_index_byte(&code[1], &code[2])?;
+        let col = self.row_index_byte(&code[11], &code[12])?;
+        Some((col, format!("{rows}[{index}]")))
+    }
+
+    fn guarded_coordinate_call(&mut self, pos: i64) -> Option<i64> {
+        let code = self.insns.get(pos as usize..)?;
+        let (col, row) = self.row_length_operands(code)?;
+        let target = code[14].branch_target?;
+        let body = code[14].end();
+        let (stop, call) = self.retained_coordinate_call(pos + 15)?;
+        let end = self.insns.get(stop as usize - 1)?.end();
+        let header = format!("  if {col} > Length({row}) then");
+        if target < end || !self.by_addr.contains_key(&target) || self.cond_crossed(code[0].addr, target)
+            || header.len() > crate::s1b::STATEMENT_CAP
+            || code[..16].windows(2).any(|p| p[0].end() != p[1].addr || self.label_addrs.contains(&p[1].addr))
+            || self.straight_group(pos, (stop - pos) as usize)? != stop
+        {
             return None;
         }
-        let stop = self.take_rtl(pos, code[16].end() - code[0].addr)?;
-        if stop != pos + 17 {
+        self.found.conds.insert(code[0].addr, (target, header, body));
+        self.found.flats.insert(body, (end, vec![call]));
+        self.consumed.extend(pos..stop);
+        Some(stop)
+    }
+
+    fn guarded_row_delete(&mut self, pos: i64) -> Option<i64> {
+        let code = self.insns.get(pos as usize..)?.get(..30)?;
+        let call = &code[29];
+        let raw = |i: usize| code[i].raw.as_slice();
+        if !matches!(raw(14), [0x7f, 1..=127]) || code[14].branch_target != Some(call.end())
+            || (1..=6).any(|i| raw(i) != raw(i + 14))
+            || !matches!(raw(21), [0x81, 0xc7, _, _] | [0x83, 0xc7, _])
+            || raw(22) != [0x16] || raw(23) != [0x57]
+            || (10..=12).any(|i| raw(i) != raw(i + 14)) || raw(27) != [0x50]
+            || !self.helper_named(pos + 29, "str_delete")
+            || code.iter().any(|i| self.ctx.unlifted_sites.contains(&i.addr))
+            || code.windows(2).any(|p| p[0].reloc || p[0].end() != p[1].addr
+                || self.label_addrs.contains(&p[1].addr) || self.jumpers.contains_key(&p[1].addr))
+            || self.take_rtl(pos, call.end() - code[0].addr)? != pos + 30
+        {
             return None;
         }
-        self.commit_flat(pos, stop, line);
+        let bias = super::matrix_call::ss(&code[7], 0x8a, 0x45)?;
+        let count = s1b_help::push_immediate(&code[28])?;
+        if bias != i_le(&raw(21)[2..]) || !(1..=255).contains(&count) {
+            return None;
+        }
+        let (col, row) = self.row_length_operands(code)?;
+        let lines = vec![
+            format!("  if {col} <= Length({row}) then"),
+            format!("    Delete({row}, {col}, {count});"),
+        ];
+        if lines.iter().any(|line| line.len() > crate::s1b::STATEMENT_CAP) {
+            return None;
+        }
+        self.found.flats.insert(code[0].addr, (call.end(), lines));
+        self.consumed.extend(pos..pos + 30);
+        Some(pos + 30)
+    }
+
+    // TPC can reuse DI from a captured flag store or a mode test for
+    // the row address. The position always reloads the parent's link.
+    pub(super) fn outer_row_delete(&mut self, pos: i64) -> Option<i64> {
+        let at = usize::try_from(pos).ok()?;
+        let code = self.insns.get(at..)?;
+        if code.first()?.raw != LINK || !self.ctx.g_plus || !self.has_link() {
+            return None;
+        }
+        if code.get(7)?.raw.starts_with(&[0x36, 0x80]) && code[6].raw == [3, 0xf8] {
+            return self.empty_row_guard(pos);
+        }
+        if code.get(14)?.raw.first() == Some(&0x7f) { return self.guarded_row_delete(pos); }
+        if code.get(14)?.raw.first() == Some(&0x7e) {
+            return self.guarded_coordinate_call(pos);
+        }
+        let mut views = Vec::new();
+        let (start, prefix) = match code.get(1)?.raw.as_slice() {
+            [0x36, 0x80, 0x7d | 0xbd, disp @ .., 0] => {
+                let (name, kind) = self.outer_local(crate::frame_layout::displacement(disp)?)?;
+                let jump = code.get(3)?;
+                if kind != "byte" || code[2].raw != [0x75, 3] || code[2].branch_target != Some(jump.end())
+                    || !matches!(jump.raw.as_slice(), [0xe9, _, _]) || jump.branch_target? - jump.end() <= 127
+                    || self.jumpers.get(&jump.end())?.as_slice() != [code[2].addr]
+                {
+                    return None;
+                }
+                (4, format!("{name} <> 0"))
+            }
+            [0x36, 0xc6, 0x45 | 0x85, disp @ .., 1] => {
+                let (name, kind) = self.outer_local(crate::frame_layout::displacement(disp)?)?;
+                if kind != "boolean" { return None; }
+                (2, format!("  {name} := True;"))
+            }
+            _ => {
+                if code.get(4)?.raw != LINK || code.get(5)?.raw != [0x36, 0x8b, 0x7d, 4] {
+                    return None;
+                }
+                (0, String::new())
+            }
+        };
+        // The summed row arm has twelve instructions after the shared link.
+        let reload = if start == 0 { 10 } else { start + 12 };
+        let decrement = code.get(reload + 3)?.raw == [0x48];
+        let call = reload + 5 + usize::from(decrement);
+        let code = code.get(..=call)?;
+        if code[reload].raw != LINK || (start == 0 && !decrement)
+            || code[call - 2].raw != [0x50] || !self.helper_named(pos + call as i64, "str_delete")
+            || code[..call].iter().any(|i| i.reloc)
+            || code.windows(2).enumerate().any(|(i, p)| p[0].end() != p[1].addr
+                || self.ctx.unlifted_sites.contains(&p[1].addr)
+                || (!(start == 4 && i + 1 == start) && (self.label_addrs.contains(&p[1].addr)
+                    || self.jumpers.contains_key(&p[1].addr))))
+        {
+            return None;
+        }
+        let row = if start == 0 {
+            self.outer_row(&code[..reload], super::outer_string::row_stride(&code[3])?)?.text
+        } else {
+            let arm = [&code[..1], &code[start..reload]].concat();
+            let stride = super::outer_string::row_stride(&arm[8])?;
+            self.row_with_view(&arm, stride, Some(&mut views))?.text
+        };
+        let mut index = self.row_index_byte(&code[reload + 1], &code[reload + 2])?;
+        if decrement { index.push_str(" - 1"); }
+        let count = s1b_help::push_immediate(&code[call - 1])?;
+        let line = format!("  Delete({row}, {index}, {count});");
+        if !(1..=255).contains(&count) || line.len().max(prefix.len()) > crate::s1b::STATEMENT_CAP {
+            return None;
+        }
+        let stop = self.take_rtl(pos, code[call].end() - code[0].addr)?;
+        if stop != pos + call as i64 + 1 { return None; }
+        let body = pos + start as i64;
+        if start == 4 {
+            let target = code[3].branch_target?;
+            let header = ("frame".into(), 0, 0, true, 1, code[2].mnemonic.clone(), target,
+                code[start].addr - code[0].addr);
+            self.commit_cond_else(pos, &header, &prefix)?;
+        } else if start == 2 {
+            self.commit_flat(pos, body, prefix);
+        }
+        self.ctx.index_views.extend(views);
+        self.commit_flat(body, stop, line);
         Some(stop)
     }
 
@@ -328,6 +597,60 @@ mod tests {
     }
 
     #[test]
+    fn append_summed_row_to_literal_checks_stride_and_destination_separately() {
+        let code = [
+            0x8d, 0xbe, 0xfe, 0xfe, 0x16, 0x57, 0xbf, 17, 0, 0x0e, 0x57, 0x9a, 1, 0, 8, 0,
+            0x8a, 0x46, 0xff, 0x30, 0xe4, 0x8b, 0xd0, 0x8b, 0x7e, 4,
+            0x36, 0x8a, 0x85, 2, 0xff, 0x30, 0xe4, 3, 0xc2, 0x48,
+            0x6b, 0xc0, 27, 3, 0xf8, 0x81, 0xc7, 0xe5, 0xfd, 0x16, 0x57, 0x9a, 2, 0, 8, 0,
+            0x8b, 0x7e, 4, 0x81, 0xc7, 0x80, 0xfd, 0x16, 0x57, 0x6a, 30, 0x9a, 3, 0, 8, 0,
+        ];
+        let mut ctx = scan(true).ctx.clone();
+        ctx.body_end = code.len() as i64;
+        ctx.sub_sp = 258;
+        ctx.frame_locals.insert(1, ("I".into(), "byte".into()));
+        ctx.outer_frames.get_mut(&0).unwrap().insert(640, ("Buf".into(), "string[30]".into()));
+        let mut e = Engine::new(crate::s6::disassemble_rs(&code, 0, &Default::default()), ctx, false);
+        e.insns[15].raw[2] = 28;
+        assert!(matches!(e.attempt_expr_chain(0), RowVerdict::Next));
+        e.insns[15].raw[2] = 27;
+        e.insns[25].raw[1] = 29;
+        assert!(matches!(e.attempt_expr_chain(0), RowVerdict::Next));
+        e.insns[25].raw[1] = 30;
+        assert!(matches!(e.attempt_expr_chain(0), RowVerdict::Commit(27)));
+        assert_eq!(e.found.flats[&0].1, ["  Buf := 'ab' + L200[L254 + I - 1];"]);
+    }
+
+    #[test]
+    fn guarded_copy_checks_boolean_join_and_outer_capacity() {
+        let mut bytes = vec![
+            0x8b, 0x7e, 4, 0x36, 0x80, 0x7d, 6, 0, 0x74, 0,
+            0x36, 0x8a, 0x85, 0, 0xff, 0x30, 0xe4, 0x8b, 0xd0,
+            0x36, 0x8a, 0x85, 2, 0xff, 0x30, 0xe4, 3, 0xc2, 0x48,
+            0x6b, 0xc0, 27, 3, 0xf8, 0x81, 0xc7, 0xe5, 0xfd, 0x16, 0x57,
+            0x8b, 0x7e, 4, 0x36, 0x8b, 0x7d, 4, 0x81, 0xc7, 0xe0, 0xff, 0x16, 0x57,
+            0x6a, 26, 0x9a, 3, 0, 8, 0,
+        ];
+        bytes[9] = (bytes.len() - 10) as u8;
+        let mut ctx = scan(true).ctx.clone();
+        ctx.body_end = bytes.len() as i64;
+        ctx.params.insert(1, vec![ParamSlotMirror {
+            offset: 6, size: 2, is_var: false, typename: "Boolean".into(),
+            capacity: None, is_link: false, is_result: false,
+        }]);
+        ctx.outer_frames.insert(1, [(32, ("Dest".into(), "string[26]".into()))].into());
+        let mut e = Engine::new(crate::s6::disassemble_rs(&bytes, 0, &Default::default()), ctx, false);
+        e.insns[2].branch_target = None;
+        assert_eq!(e.guarded_row_copy(0), None);
+        e.insns[2].branch_target = Some(bytes.len() as i64);
+        e.insns[20].raw[1] = 25;
+        assert_eq!(e.guarded_row_copy(0), None);
+        e.insns[20].raw[1] = 26;
+        assert_eq!(e.guarded_row_copy(0), Some(22));
+        assert_eq!(e.found.flats[&0].1, ["  if A0 then Dest := L200[L254 + L256 - 1];"]);
+    }
+
+    #[test]
     fn local_byte_indexes_grandparent_row_in_length_loop_and_append() {
         let prefix = [0x8a, 0x86, 0xff, 0xfe, 0x30, 0xe4, 0x6b, 0xc0, 29,
             0x8b, 0x7e, 4, 0x36, 0x8b, 0x7d, 4, 3, 0xf8];
@@ -370,6 +693,106 @@ mod tests {
         e.insns[write].raw[2] ^= 1;
         assert_eq!(e.outer_string_concat(8), None);
         assert!(e.found.order.is_empty());
+    }
+
+    fn row_edit() -> Engine {
+        let row = [
+            0x36, 0x8a, 0x85, 0, 0xff, 0x30, 0xe4, 0x8b, 0xd0,
+            0x36, 0x8a, 0x85, 2, 0xff, 0x30, 0xe4, 3, 0xc2, 0x48, 0x6b, 0xc0, 27, 3, 0xf8,
+        ];
+        let col = [0x36, 0x8a, 0x45, 0xfd, 0x30, 0xe4];
+        let mut bytes = vec![
+            0x8b, 0x7e, 4, 0x36, 0xc6, 0x45, 0xff, 1, 0x36, 0x80, 0x7d, 0xfe, 0, 0x74, 0,
+            0x8d, 0x7e, 0xfe, 0x16, 0x57,
+        ];
+        bytes.extend(LINK);
+        bytes.extend(row);
+        bytes.extend([0x81, 0xc7, 0xe5, 0xfd, 0x16, 0x57, 0x6a, 26]);
+        bytes.extend(LINK);
+        bytes.extend(col);
+        bytes.extend([0x50, 0x9a, 1, 0, 8, 0, 0xeb, 0]);
+        let alternate = bytes.len();
+        bytes[14] = (alternate - 15) as u8;
+        bytes.extend(LINK);
+        bytes.extend([0x36, 0x8a, 0x5d, 0xfc]);
+        bytes.extend(col);
+        bytes.extend([0x8b, 0xc8]);
+        bytes.extend(row);
+        bytes.extend([3, 0xf9, 0x36, 0x88, 0x9d, 0xe5, 0xfd]);
+        bytes[alternate - 1] = (bytes.len() - alternate) as u8;
+        let mut ctx = scan(true).ctx.clone();
+        ctx.body_end = bytes.len() as i64;
+        ctx.bundle_rows = true;
+        ctx.frame_locals.insert(2, ("Text".into(), "string".into()));
+        for (depth, name) in [(1, "Dirty"), (2, "Mode"), (3, "J"), (4, "Key")] {
+            ctx.outer_frames.get_mut(&0).unwrap().insert(depth, (name.into(), "byte".into()));
+        }
+        ctx.outer_frames.get_mut(&0).unwrap().shift_remove(&512);
+        ctx.outer_buffers.entry(0).or_default().insert(512, ("Pad".into(), 108));
+        Engine::new(crate::s6::disassemble_rs(&bytes, 0, &Default::default()), ctx, false)
+    }
+
+    #[test]
+    fn char_workspace_does_not_hide_the_parent_row_buffer() {
+        let e = row_edit();
+        let mut bytes = vec![
+            0x8d, 0xbe, 0xfe, 0xfe, 0x16, 0x57, 0x8b, 0x7e, 4, 0x36, 0x8a, 0x45, 0xfc, 0x50,
+            0x9a, 2, 0, 8, 0, 0x8d, 0x7e, 0xfe, 0x16, 0x57, 0x6a, 1, 0x9a, 3, 0, 8, 0,
+        ];
+        bytes.extend(e.insns.iter().flat_map(|i| i.raw.iter().copied()));
+        let mut ctx = e.ctx;
+        ctx.body_end = bytes.len() as i64;
+        ctx.sub_sp = 258;
+        ctx.code_units.insert(8, ("System".into(), "Sys".into()));
+        ctx.helpers.get_mut(&1).unwrap().name = "str_insert_stmt".into();
+        ctx.helpers.get_mut(&2).unwrap().name = "str_of_char".into();
+        ctx.outer_buffers.get_mut(&0).unwrap().insert(512, ("Pad1".into(), 108));
+        let slots = ctx.slots.clone();
+        let insns = crate::s6::disassemble_rs(&bytes, 0, &Default::default());
+        let span = crate::span_text::convert_span(
+            insns, ctx, &Default::default(), slots, false, crate::span_text::SpanOrigin::LinkedUnit,
+        ).unwrap();
+        assert_eq!(span.declarations, [
+            ("L2".into(), "string[1]".into(), 2),
+            ("OuterStrings539x27".into(), "array[1..4] of string[26] absolute Pad1".into(), 0),
+        ]);
+        assert!(span.lines.iter().any(|line| line.contains("Insert(L2, OuterStrings539x27[")));
+    }
+
+    #[test]
+    fn row_edit_requires_a_canonical_boolean_flag_store() {
+        let mut e = row_edit();
+        e.ctx.helpers.get_mut(&1).unwrap().name = "str_insert_stmt".into();
+        e.ctx.outer_frames.get_mut(&0).unwrap().insert(1, ("Dirty".into(), "boolean".into()));
+        e.insns[1].raw[4] = 2;
+        assert_eq!(e.outer_char_store(0), None);
+        assert!(e.ctx.index_views.is_empty() && e.consumed.is_empty());
+        e.insns[1].raw[4] = 1;
+        assert!(matches!(e.attempt_upcase(0), RowVerdict::Commit(43)));
+        assert_eq!(e.found.flats[&0].1[0], "  Dirty := True;");
+    }
+
+    #[test]
+    fn insert_and_overwrite_require_the_same_row_and_column() {
+        let mut e = row_edit();
+        assert_eq!(e.outer_char_store(0), None);
+        e.ctx.helpers.get_mut(&1).unwrap().name = "str_insert_stmt".into();
+        for (i, operand) in [(20usize, 1usize), (29, 3), (32, 3), (42, 3)] {
+            e.insns[i].raw[operand] ^= 1;
+            assert_eq!(e.outer_char_store(0), None);
+            e.insns[i].raw[operand] ^= 1;
+        }
+        e.label_addrs.insert(e.insns[28].addr);
+        assert_eq!(e.outer_char_store(0), None);
+        e.label_addrs.remove(&e.insns[28].addr);
+        assert!(e.ctx.index_views.is_empty() && e.consumed.is_empty());
+        assert!(matches!(e.attempt_upcase(0), RowVerdict::Commit(43)));
+        assert_eq!(e.ctx.index_views["OuterStrings539x27"], "array[1..4] of string[26] absolute Pad");
+        assert_eq!(e.found.flats[&0].1, [
+            "  Dirty := 1;",
+            "  if Mode <> 0 then Insert(Text, OuterStrings539x27[L254 + L256 - 1], J)",
+            "  else OuterStrings539x27[L254 + L256 - 1][J] := Chr(Key);",
+        ]);
     }
 
     #[test]
@@ -444,6 +867,110 @@ mod tests {
         assert_eq!(e.unit_row_split(0), Some(74));
         assert!(e.found.flats[&0].1[0].starts_with("  L200[ShortInt(I) + 1] := Copy("));
         assert!(e.found.flats[&0].1[2].starts_with("  Delete(L200[ShortInt(I)], ShortInt(J),"));
+    }
+
+    #[test]
+    fn empty_row_and_short_circuit_byte_require_consistent_targets() {
+        let row = b"\x8b\x7e\x04\x36\x8a\x45\xfe\x98\x6b\xc0\x1d\x8b\x7e\x04\
+            \x36\x8b\x7d\x04\x03\xf8\x36\x80\xbd\xe3\xfd\x00";
+        for (tail, stop, header) in [
+            (&b"\x75\x01\x90\x90"[..], 9, "  if Length(L200[L2]) = 0 then"),
+            (&b"\x74\x0c\x8b\x7e\x04\x36\x80\x7d\xff\x01\x74\x02\xeb\x01\x90\x90"[..],
+                13, "  if (Length(L200[L2]) = 0) or (J = 1) then"),
+        ] {
+            let bytes = [&row[..], tail].concat();
+            let mut ctx = scan(false).ctx.clone();
+            ctx.body_end = bytes.len() as i64;
+            ctx.outer_frames.get_mut(&0).unwrap().insert(1, ("J".into(), "byte".into()));
+            let mut e = Engine::new(crate::s6::disassemble_rs(&bytes, 0, &Default::default()), ctx, false);
+            let target = e.insns[8].branch_target;
+            e.insns[8].branch_target = Some(e.insns[7].addr);
+            assert_eq!(e.outer_row_delete(0), None);
+            e.insns[8].branch_target = target;
+            e.insns[3].raw[2] ^= 1;
+            assert_eq!(e.outer_row_delete(0), None);
+            e.insns[3].raw[2] ^= 1;
+            assert_eq!(e.attempt_expr_chain(0), RowVerdict::Commit(stop));
+            assert_eq!(e.found.conds[&0].1, header);
+        }
+    }
+
+    #[test]
+    fn guarded_delete_requires_same_row_position_and_join() {
+        let row = b"\x36\x8a\x45\xfe\x98\x6b\xc0\x1d\x8b\x7e\x04\x36\x8b\x7d\x04\x03\xf8";
+        let col = b"\x8b\x7e\x04\x36\x8a\x45\xff\x98";
+        let body = [&row[..], b"\x81\xc7\xe3\xfd\x16\x57", col, b"\x50\x6a\x01\x9a\x01\x00\x08\x00"].concat();
+        let bytes = [&LINK[..], row, b"\x36\x8a\x85\xe3\xfd\x30\xe4\x8b\xd0", col,
+            &[0x3b, 0xc2, 0x7f, body.len() as u8], &body, &[0x90]].concat();
+        let mut ctx = scan(false).ctx.clone();
+        ctx.body_end = bytes.len() as i64;
+        ctx.outer_frames.get_mut(&0).unwrap().insert(1, ("J".into(), "byte".into()));
+        ctx.helpers.get_mut(&1).unwrap().name = "str_delete".into();
+        let mut e = Engine::new(crate::s6::disassemble_rs(&bytes, 0, &Default::default()), ctx, false);
+        for (i, j) in [(14, 0), (15, 3), (21, 2), (25, 3)] {
+            e.insns[i].raw[j] ^= 1;
+            assert_eq!(e.outer_row_delete(0), None);
+            e.insns[i].raw[j] ^= 1;
+        }
+        e.insns[14].branch_target = Some(e.insns[29].addr);
+        assert_eq!(e.outer_row_delete(0), None);
+        e.insns[14].branch_target = Some(e.insns[29].end());
+        assert!(matches!(e.attempt_expr_chain(0), RowVerdict::Commit(30)));
+        assert_eq!(e.found.flats[&0].1, [
+            "  if ShortInt(J) <= Length(L200[L2]) then",
+            "    Delete(L200[L2], ShortInt(J), 1);",
+        ]);
+    }
+
+    #[test]
+    fn summed_row_delete_reuses_only_an_uninterrupted_parent_link() {
+        for guarded in [true, false] {
+            let mut bytes = LINK.to_vec();
+            if guarded {
+                bytes.extend([0x36, 0x80, 0x7d, 0xfd, 0, 0x75, 3, 0xe9, 130, 0]);
+            } else {
+                bytes.extend([0x36, 0xc6, 0x45, 0xfd, 1]);
+            }
+            let body = bytes.len();
+            bytes.extend([
+                0x36, 0x8a, 0x85, 0, 0xff, 0x30, 0xe4, 0x8b, 0xd0,
+                0x36, 0x8a, 0x85, 2, 0xff, 0x30, 0xe4, 3, 0xc2, 0x48,
+                0x6b, 0xc0, 27, 3, 0xf8, 0x81, 0xc7, 0xe5, 0xfd, 0x16, 0x57,
+                0x8b, 0x7e, 4, 0x36, 0x8a, 0x45, 0xfe, 0x30, 0xe4,
+            ]);
+            if guarded { bytes.push(0x48); }
+            bytes.extend([0x50, 0x6a, 1, 0x9a, 1, 0, 8, 0]);
+            if guarded {
+                bytes.resize(body + 128, 0x90);
+                bytes.extend([0xeb, 1, 0x90]);
+            }
+            let mut ctx = scan(true).ctx.clone();
+            ctx.body_end = bytes.len() as i64;
+            ctx.helpers.get_mut(&1).unwrap().name = "str_delete".into();
+            let frame = ctx.outer_frames.get_mut(&0).unwrap();
+            frame.shift_remove(&512);
+            frame.insert(2, ("J".into(), "byte".into()));
+            let kind = if guarded { "byte" } else { "boolean" };
+            frame.insert(3, ("Mode".into(), kind.into()));
+            ctx.outer_buffers.entry(0).or_default().insert(512, ("Pad".into(), 108));
+            let mut e = Engine::new(crate::s6::disassemble_rs(&bytes, 0, &Default::default()), ctx, false);
+            e.jumpers.entry(body as i64).or_default().push(999);
+            assert_eq!(e.outer_row_delete(0), None);
+            assert!(e.ctx.index_views.is_empty() && e.consumed.is_empty());
+            e.jumpers.get_mut(&(body as i64)).unwrap().pop();
+            if !guarded { e.jumpers.remove(&(body as i64)); }
+            assert_eq!(e.outer_row_delete(0), Some(if guarded { 23 } else { 20 }));
+            let index = if guarded { "J - 1" } else { "J" };
+            assert_eq!(e.found.flats[&(body as i64)].1, [
+                format!("  Delete(OuterStrings539x27[L254 + L256 - 1], {index}, 1);")
+            ]);
+            if guarded {
+                assert_eq!(e.found.conds[&0].1, "  if Mode <> 0 then");
+                assert_eq!(e.found.elses[&0].0, body as i64 + 130);
+            } else {
+                assert_eq!(e.found.flats[&0].1, ["  Mode := True;"]);
+            }
+        }
     }
 
     #[test]

@@ -22867,6 +22867,11 @@ impl Engine {
                     rendered.push(name);
                     continue;
                 }
+                if kind == "outer_row" {
+                    let Some((_, row)) = self.appended_outer_row(val) else { return RowVerdict::Next };
+                    rendered.push(row);
+                    continue;
+                }
                 if kind == "string_view" {
                     let Some(view) = self.concat_string_view(val) else { return RowVerdict::Next };
                     rendered.push(view.0.clone());
