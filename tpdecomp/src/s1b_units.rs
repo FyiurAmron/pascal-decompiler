@@ -69,6 +69,8 @@ impl Engine {
     pub fn attempt_bundle_rows(&mut self, pos: i64, tests: bool) -> RowVerdict {
         if !tests {
             if self.ctx.g_plus {
+                if let Some(stop) = self.signed_byte_result(pos) { return RowVerdict::Commit(stop); }
+                if let Some(stop) = self.guarded_return(pos) { return RowVerdict::Commit(stop); }
                 if let Some(stop) = self.flag_loop_else(pos) { return RowVerdict::Commit(stop); }
                 if let Some(stop) = self.frame_stock_call(pos) { return RowVerdict::Commit(stop); }
                 if let Some(stop) = self.outer_buffer_call(pos) { return RowVerdict::Commit(stop); }
@@ -209,17 +211,46 @@ impl Engine {
 
     /// A parameterless child receives just the caller's frame and returns AL.
     pub(crate) fn child_byte_function(&self, pos: i64) -> Option<String> {
+        self.child_function(pos, "Byte")
+    }
+
+    fn child_function(&self, pos: i64, kind: &str) -> Option<String> {
         let [push, call] = self.insns.get(pos as usize..pos as usize + 2)? else { return None };
         let target = call.branch_target?;
         let [link] = self.ctx.params.get(&target)?.as_slice() else { return None };
         if push.raw != [0x55] || !matches!(call.raw.as_slice(), [0xe8, _, _])
-            || push.reloc || call.reloc || self.ctx.results.get(&target)? != "Byte"
+            || push.reloc || call.reloc || self.ctx.results.get(&target)? != kind
             || !link.is_link || link.offset != 4 || link.size != 2 || link.is_var || link.is_result
             || self.ctx.nested_owners.get(&target) != Some(&self.own_start()?)
         {
             return None;
         }
         Some(s1b_help::own_name(&self.ctx, target))
+    }
+
+    fn guarded_return(&mut self, pos: i64) -> Option<i64> {
+        let code = self.insns.get(pos as usize..)?;
+        let (count, test, skip) = match code.first()?.raw.as_slice() {
+            [0x55] if code.get(2)?.raw == [0x08, 0xc0] =>
+                (3, self.child_function(pos, "Boolean")?, 0x74),
+            [0x80, mode @ (0x7e | 0xbe), disp @ .., 0] => {
+                let offset = crate::frame_layout::displacement(disp)?;
+                if offset >= 0 || (*mode == 0x7e) != (disp.len() == 1)
+                    || i8::try_from(offset).is_ok() != (disp.len() == 1) { return None }
+                let (_, name) = self.frame_string(-offset)?;
+                (1, format!("{name} = ''"), 0x75)
+            }
+            _ => return None,
+        };
+        let [branch, jump] = code.get(count..count + 2)? else { return None };
+        if branch.raw != [skip, 3] || branch.branch_target != Some(jump.end())
+            || !matches!(jump.raw.as_slice(), [0xe9, _, _]) || jump.branch_target != Some(self.ctx.body_end)
+            || self.ctx.body_end - jump.end() <= 127
+        {
+            return None;
+        }
+        let stop = self.straight_group(pos, count + 2)?;
+        self.commit_line(pos, stop, format!("  if {test} then Exit;"))
     }
 
     fn byte_return_move(&mut self, pos: i64) -> Option<i64> {

@@ -11614,6 +11614,10 @@ impl Engine {
             let private_result;
             let (name, kind) = if let Some((name, kind)) = self.ctx.frame_locals.get(&depth) {
                 (name.as_str(), kind.as_str())
+            } else if depth == 1 && first.raw.len() == 4 && self.ctx.funct.as_deref() == Some("Byte") {
+                let Some(name) = self.unit_result_name(pos, "Byte") else { return RowVerdict::Skip };
+                self.commit_flat(pos, pos + 1, format!("  {name} := {value};"));
+                return RowVerdict::Commit(pos + 1);
             } else if depth == 1 && value <= 1 && first.raw.len() == 4 {
                 if let Some(name) = self.boolean_result_name() {
                     (name, "boolean")

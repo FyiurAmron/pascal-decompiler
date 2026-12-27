@@ -16,6 +16,70 @@ fn signed_field(raw: &[u8]) -> Option<u16> {
 }
 
 impl Engine {
+    // A far function with one Integer input returns AL. A field argument
+    // is sign extended before PUSH; two calls instead save AX between them.
+    pub(super) fn signed_byte_result(&mut self, pos: i64) -> Option<i64> {
+        let code = self.insns.get(pos as usize..)?;
+        let function = |i: usize| {
+            let call = code.get(i)?;
+            let key = call.far_call?;
+            let [slot] = self.ctx.cross_slots.get(&key)?.as_slice() else { return None };
+            if !call.reloc || call.raw.first() != Some(&0x9a) || slot.is_var || slot.is_link || slot.is_result
+                || slot.offset != 6 || slot.size != 2 || slot.typename != "Integer"
+                || self.ctx.cross_results.get(&key)? != "Byte" || self.ctx.declined_calls.contains_key(&call.addr)
+            {
+                return None;
+            }
+            self.ctx.cross_names.get(&key)
+        };
+        match code.first()?.raw.as_slice() {
+            [0xff, 0x76, _] => {
+                let [_, _, save, _, _, pop, cmp, jump] = code.get(..8)? else { return None };
+                let local = |i: usize| {
+                    let &[0xff, 0x76, d @ 128..=254] = code[i].raw.as_slice() else { return None };
+                    let (name, kind) = self.ctx.frame_locals.get(&(256 - i64::from(d)))?;
+                    match kind.as_str() {
+                        "integer" => Some(name.clone()),
+                        "word" => Some(format!("Integer({name})")),
+                        _ => None,
+                    }
+                };
+                if save.raw != [0x50] || pop.raw != [0x5a] || cmp.raw != [0x3a, 0xc2]
+                    || !matches!(jump.raw.as_slice(), [0x74 | 0x75, _]) || function(1)? != function(4)?
+                {
+                    return None;
+                }
+                let op = if jump.raw[0] == 0x74 { "<>" } else { "=" };
+                let name = function(1)?;
+                let text = format!("{name}({}) {op} {name}({})", local(3)?, local(0)?);
+                self.straight_group(pos, 8)?;
+                let got = ("call".into(), 0, 0, false, 1, jump.mnemonic.clone(), jump.branch_target?,
+                    jump.end() - code[0].addr);
+                self.commit_cond(Some(got), pos, Some(&text))
+            }
+            [0x8b, 0x7e, 4] | [0xc4, 0x7e, _] => {
+                let src = self.far_leaf(pos)?;
+                if src.base.start != pos || src.reg != 0 || src.width != 1 || src.index.is_some()
+                    || !src.base.is_var || src.base.typename != "Byte" || src.base.view.is_some() || src.disp < 0
+                {
+                    return None;
+                }
+                let at = (src.end - pos) as usize;
+                let [extend, push, _, _, store] = code.get(at..at + 5)? else { return None };
+                let dest = self.far_base(src.end + 3)?;
+                if !dest.is_var || dest.typename != "Byte" || dest.end != src.end + 4 { return None }
+                if extend.raw != [0x98] || push.raw != [0x50] || store.raw != [0x26, 0x88, 5] { return None }
+                let arg = if src.disp == 0 { src.base.name } else {
+                    format!("PChar(@{})[{}]", src.base.name, src.disp)
+                };
+                let line = format!("  {} := {}(ShortInt({arg}));", dest.name, function(at + 2)?);
+                let stop = self.straight_group(pos, at + 5)?;
+                self.commit_line(pos, stop, line)
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn signed_field_call(&mut self, pos: i64) -> Option<i64> {
         if !self.ctx.g_plus || self.insn(pos)?.raw.first() != Some(&0xbf) {
             return None;
@@ -113,6 +177,31 @@ impl Engine {
 mod tests {
     use super::*;
     use crate::{model::ParamSlotMirror, s1b::SpanCtx};
+
+    #[test]
+    fn signed_partition_returns_an_unmodified_byte() {
+        let body = b"\x83\x7e\x06\0\x7d\x04\xc6\x46\xff\xff\
+            \x83\x7e\x06\0\x75\x04\xc6\x46\xff\0\
+            \x83\x7e\x06\0\x7e\x04\xc6\x46\xff\x01\x8a\x46\xff";
+        let mut code = crate::s6::disassemble_rs(body, 0, &Default::default());
+        let param = ParamSlotMirror {
+            offset: 6, size: 2, typename: "Integer".into(), capacity: None,
+            is_var: false, is_link: false, is_result: false,
+        };
+        assert_eq!(crate::exe::result_type(&code, &[param.clone()]), Some("Byte"));
+        code[4].raw[0] = 0x74;
+        assert_eq!(crate::exe::result_type(&code, &[param.clone()]), None);
+        let call = b"\xc4\x7e\x06\x26\x8a\x05\x98\x50\x9a\x10\0\x08\0\xc4\x7e\x06\x26\x88\x05";
+        let mut ctx = SpanCtx { g_plus: true, body_end: call.len() as i64, ..Default::default() };
+        ctx.slots.push(ParamSlotMirror { is_var: true, size: 4, typename: "Byte".into(), ..param.clone() });
+        ctx.cross_slots.insert((8, 16), vec![param]);
+        ctx.cross_names.insert((8, 16), "Sign".into());
+        let mut e = Engine::new(crate::s6::disassemble_rs(call, 0, &[11].into()), ctx, false);
+        assert_eq!(e.signed_byte_result(0), None);
+        e.ctx.cross_results.insert((8, 16), "Byte".into());
+        assert_eq!(e.signed_byte_result(0), Some(7));
+        assert_eq!(e.found.flats[&0].1, ["  A0 := Sign(ShortInt(A0));"]);
+    }
 
     fn fixture() -> Engine {
         // Static TPC 7.0 {$G+,S-,R-}, procedure Outer(var A0: Byte);

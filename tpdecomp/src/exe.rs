@@ -169,6 +169,21 @@ pub fn result_type(insns: &[MInsn], slots: &[crate::model::ParamSlotMirror]) -> 
             "Boolean"
         });
     }
+    if immediate && !boolean_only && load.raw == [0x8a, 0x46, 0xff] && body.len() == 9 {
+        // The signed comparisons partition every value of one parameter
+        // into less, equal and greater. Each path defines the returned AL.
+        let [slot] = slots else { return None };
+        if slot.size == 2 && !slot.is_var && !slot.is_link && (4..=127).contains(&slot.offset)
+            && matches!(slot.typename.as_str(), "Word" | "Integer")
+            && body.chunks_exact(3).zip([0x7d, 0x75, 0x7e]).all(|(arm, branch)| {
+                arm[0].raw == [0x83, 0x7e, slot.offset as u8, 0] && arm[1].raw == [branch, 4]
+                    && matches!(arm[2].raw.as_slice(), [0xc6, 0x46, 0xff, _])
+                    && arm.iter().all(|i| !i.reloc)
+            })
+        {
+            return Some("Byte");
+        }
+    }
     (immediate && boolean_only).then_some("Boolean")
 }
 
