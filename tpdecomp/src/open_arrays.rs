@@ -142,7 +142,7 @@ pub fn actual_size(name: &str) -> Option<i64> {
 /// Declare the actual types that `lines` name.
 pub fn actual_declarations<'a>(lines: impl IntoIterator<Item = &'a str>) -> Vec<String> {
     static NAME: std::sync::LazyLock<regex::Regex> =
-        std::sync::LazyLock::new(|| regex::Regex::new(r"\bTA([0-9]+)(Byte|Word|LongInt)\b").unwrap());
+        std::sync::LazyLock::new(|| regex::Regex::new(r"(?:\b|_)TA([0-9]+)(Byte|Word|LongInt)\b").unwrap());
     let mut found = indexmap::IndexSet::new();
     for line in lines {
         for capture in NAME.captures_iter(line) {
@@ -201,6 +201,7 @@ mod native_tests {
         retype(&body, &mut slots);
         assert_eq!(slots, [slot(4, 6, "array of Word")]);
         assert_eq!(actual_declarations(["  P(TA3Word(F0052));"]), ["  TA3Word = array[0..2] of Word;"]);
+        assert_eq!(actual_declarations(["  P(V0052_TA3Byte);"]), ["  TA3Byte = array[0..2] of Byte;"]);
         assert_eq!(actual_size("TA3Word"), Some(6));
     }
 }

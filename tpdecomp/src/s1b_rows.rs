@@ -16947,11 +16947,7 @@ impl Engine {
                 cursor += 3;
             }
         }
-        let right = format!(
-            "{}({})",
-            s1b_help::own_name(&self.ctx, target),
-            texts.join(", ")
-        );
+        let right = s1b_help::call_text(&s1b_help::own_name(&self.ctx, target), &texts);
         let stop = self.take(pos, byte_length);
         let Some(stop) = stop else {
             return RowVerdict::Next;
@@ -22747,11 +22743,7 @@ impl Engine {
                     }
                     texts.push(text.unwrap());
                 }
-                rendered.push(format!(
-                    "{}({})",
-                    s1b_help::own_name(&self.ctx, *callee),
-                    texts.join(", ")
-                ));
+                rendered.push(s1b_help::call_text(&s1b_help::own_name(&self.ctx, *callee), &texts));
             } else if tag == "table" || tag == "ptable" {
                 let text = self.chain_src_text(part);
                 if text.is_none() {
@@ -23380,11 +23372,7 @@ impl Engine {
                     }
                     texts.push(text.unwrap());
                 }
-                rendered.push(format!(
-                    "{}({})",
-                    s1b_help::own_name(&self.ctx, *callee),
-                    texts.join(", ")
-                ));
+                rendered.push(s1b_help::call_text(&s1b_help::own_name(&self.ctx, *callee), &texts));
             } else if tag == "call" {
                 let (target, texts) = match &items[..] {
                     [_, Val::Int(target), Val::Tuple(texts)] => {
@@ -23402,11 +23390,7 @@ impl Engine {
                         _ => return RowVerdict::Next,
                     }
                 }
-                rendered.push(format!(
-                    "{}({})",
-                    s1b_help::own_name(&self.ctx, *target),
-                    names.join(", ")
-                ));
+                rendered.push(s1b_help::call_text(&s1b_help::own_name(&self.ctx, *target), &names));
             } else if tag == "table" || tag == "ptable" {
                 let text = self.chain_src_text(part);
                 if text.is_none() {

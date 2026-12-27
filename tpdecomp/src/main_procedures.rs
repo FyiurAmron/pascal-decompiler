@@ -245,6 +245,7 @@ pub(crate) fn recover(
         let own: Vec<_> = bodies.procedures.iter().map(|body| (body.start, body.instructions.as_slice())).collect();
         let callers: Vec<_> = std::iter::once(body).chain(own.iter().map(|&(_, code)| code)).collect();
         crate::const_strings::retype(&own, &callers, &mut slots);
+        crate::param_recovery::unused_bytes(&own, &callers, &mut slots);
         records.clear();
         constructors = bodies.procedures.iter().filter(|body| crate::value_records::is_constructor(&body.instructions, system))
             .map(|body| body.start).collect();

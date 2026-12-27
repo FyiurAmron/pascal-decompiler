@@ -13563,6 +13563,22 @@ at (8, 0) and (25, 0) throughout and are omitted.
   and the full executable. Against a81f41d0 the linked TPD0C6B source
   fell from 4,678 to 4,571 assembly lines. The source plan dropped five
   gotos. The BOMBKI main smoke took 0.482 s.
+- 2026-12-28 Synthetic links: P162 and P228 rebuild exactly, which leaves
+  36 inexact probe EXEs, two of them without a build (P043, P094). A byte
+  constant takes the type that receives it: 'z' for a Char parameter, -7
+  for a ShortInt. A string expression names a function without parameters
+  without parentheses. P087 links with that, but its unit is demoted and
+  not exact yet, which adds 24 assembly instructions. The probe programs
+  hold 5,604 of them. OTCHLAN.EXE, DIGIWARR.EXE and BOMBKI.EXE rebuilt
+  exactly.
+- 2026-12-28 Synthetic links: P156, P169, P234 and P278 rebuild exactly,
+  which leaves 38 inexact probe EXEs, five of them without a build. The
+  source type passes did not see calls of TPD_CODE_PREFIX routines,
+  because the word scan stopped at an underscore. A 256-byte global that
+  is only passed as a string is a string (P169, P234), a sized string
+  passed to a var string needs {$V-} (P278), and an unread parameter that
+  every caller loads in AL alone is a Byte (P234). OTCHLAN.EXE,
+  DIGIWARR.EXE and BOMBKI.EXE rebuilt exactly.
 - 2026-12-27 Squashed history: entries of this date for DIGIWARR.EXE
   and BUBBLE.EXE name the squashed commit that contains each measured change.
   Their figures were measured on the original commits, so a checkout of

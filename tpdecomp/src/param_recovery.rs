@@ -498,6 +498,55 @@ pub fn long_value_idiom(body: &[MInsn], offset: i64) -> bool {
     })
 }
 
+/// A word parameter that the routine never reads is a Byte if every caller
+/// loads only AL with a constant for it.
+pub(crate) fn unused_bytes(
+    own: &[(i64, &[MInsn])], callers: &[&[MInsn]], slots: &mut indexmap::IndexMap<i64, Vec<ParamSlotMirror>>,
+) {
+    for &(start, body) in own {
+        let Some(found) = slots.get_mut(&start) else { continue };
+        let after = |index: usize, found: &[ParamSlotMirror]| -> Option<usize> {
+            // Pushes that follow the parameter: one for a word, a segment
+            // and an offset for an address.
+            found[index + 1..].iter().filter(|slot| !slot.is_result).map(|slot| match (slot.size, slot.typename.as_str()) {
+                (2, _) => Some(1),
+                (4, "string") => Some(2),
+                (4, _) if slot.is_var => Some(2),
+                _ => None,
+            }).sum()
+        };
+        for index in 0..found.len() {
+            let slot = &found[index];
+            if slot.size != 2 || slot.is_var || slot.is_link || slot.is_result || slot.typename != "Word"
+                || body.iter().any(|insn| parameter_operands(insn).iter().any(|&(at, size)| {
+                    at < slot.offset + 2 && slot.offset < at + size
+                }))
+            {
+                continue;
+            }
+            let Some(after) = after(index, found) else { continue };
+            let mut sites = callers.iter().flat_map(|code| {
+                code.iter().enumerate().filter(|(_, insn)| {
+                    insn.raw.first() == Some(&0xe8) && insn.branch_target == Some(start)
+                }).map(move |(at, _)| &code[..at])
+            }).peekable();
+            let byte = sites.peek().is_some() && sites.all(|before| {
+                let mut left = after;
+                for (at, insn) in before.iter().enumerate().rev() {
+                    if insn.far_call.is_some() || insn.branch_target.is_some() { return false }
+                    if insn.id != X86_INS_PUSH { continue }
+                    if left == 0 {
+                        return insn.raw == [0x50] && at > 0 && matches!(before[at - 1].raw.as_slice(), [0xb0, _]);
+                    }
+                    left -= 1;
+                }
+                false
+            });
+            if byte { found[index].typename = "Byte".into(); }
+        }
+    }
+}
+
 /// Join two Word value slots into one LongInt where the body uses them as
 /// one (`long_value_idiom`). Slots are sorted from the highest offset.
 pub fn join_long_values(body: &[MInsn], slots: &mut Vec<ParamSlotMirror>) {
@@ -869,4 +918,27 @@ pub fn recover_parameters(
     }
     slots.sort_by_key(|parameter| std::cmp::Reverse(parameter.offset));
     Ok((slots, reasons.join("; ")))
+}
+
+#[cfg(all(test, not(feature = "python")))]
+mod unused_byte_tests {
+    use super::{slot, unused_bytes};
+
+    fn kind(push: &[u8]) -> String {
+        // PUSH the word, then the address of a string, and CALL 0.
+        let code = [push, &[0x50, 0xbf, 0x50, 0, 0x1e, 0x57, 0xe8]].concat();
+        let next = 0x100 + code.len() as i64 + 2;
+        let code = [code, (-next as i16).to_le_bytes().to_vec()].concat();
+        let caller = crate::s6::disassemble_rs(&code, 0x100, &Default::default());
+        let body = crate::s6::disassemble_rs(&[0xc4, 0x7e, 4], 0, &Default::default());
+        let mut slots = [(0, vec![slot(8, 2, false, "Word", None), slot(4, 4, true, "string", None)])].into();
+        unused_bytes(&[(0, &body)], &[&caller], &mut slots);
+        slots[&0][0].typename.clone()
+    }
+
+    #[test]
+    fn an_unread_word_loaded_in_al_is_a_byte() {
+        assert_eq!(kind(&[0xb0, 0]), "Byte");
+        assert_eq!(kind(&[0x31, 0xc0]), "Word");
+    }
 }

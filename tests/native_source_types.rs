@@ -204,3 +204,33 @@ fn sign_follows_the_evidence_of_all_uses() {
     assert_eq!(kind("Byte", "  if B0100 > 5 then Exit;\n  if ShortInt(B0100) < 3 then Exit;\n"), ("Byte".into(), true));
     assert_eq!(kind("Byte", "  B0100 := 200;\n  if ShortInt(B0100) < 3 then Exit;\n"), ("Byte".into(), true));
 }
+
+const STRING_PROGRAM: &str = "program P;\nvar\n  G0050: KIND;\nprocedure TPD_CODE_PREFIX_00(var A0: string);\n\
+begin\n  A0 := 'x';\nend;\nbegin\n  TPD_CODE_PREFIX_00(G0050);\nEXTRAend.\n";
+
+fn string_program(kind: &str, extra: &str) -> String {
+    let mut sources = files(&[("P.PAS", &STRING_PROGRAM.replace("KIND", kind).replace("EXTRA", extra))]);
+    refine(&mut sources);
+    sources.swap_remove("P.PAS").unwrap()
+}
+
+#[test]
+fn a_file_that_is_only_a_string_argument_is_a_string() {
+    assert_eq!(string_program("Text", ""), STRING_PROGRAM.replace("KIND", "string").replace("EXTRA", ""));
+    assert!(string_program("Text", "  Close(G0050);\n").contains("G0050: Text;"));
+}
+
+#[test]
+fn a_sized_string_reference_relaxes_var_strings() {
+    assert!(string_program("string[80]", "").starts_with("program P;\n{$V-}\nvar\n"));
+    assert!(!string_program("string", "").contains("{$V-}"));
+}
+
+#[test]
+fn byte_constants_take_the_type_that_receives_them() {
+    let mut sources = files(&[("P.PAS", "program P;\nvar\n  B0050: ShortInt;\n\
+procedure TPD_CODE_PREFIX_00(A0: Char);\nbegin\n  if A0 = 'a' then Halt;\nend;\n\
+begin\n  B0050 := 249;\n  TPD_CODE_PREFIX_00(122);\nend.\n")]);
+    refine(&mut sources);
+    assert!(sources["P.PAS"].ends_with("begin\n  B0050 := -7;\n  TPD_CODE_PREFIX_00('z');\nend.\n"), "{}", sources["P.PAS"]);
+}

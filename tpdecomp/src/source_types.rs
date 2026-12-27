@@ -133,7 +133,7 @@ impl<'a> Model<'a> {
         static BEGIN: LazyLock<Regex> = LazyLock::new(|| regex(r"(?m)^begin$"));
         static END: LazyLock<Regex> = LazyLock::new(|| regex(r"(?m)^end;$"));
         static FIELD: LazyLock<Regex> = LazyLock::new(|| regex(r"(?m)^  (\w+): ([^;\n]+);"));
-        static WORD: LazyLock<Regex> = LazyLock::new(|| regex(r"\b[A-Z][A-Za-z]*[0-9][0-9A-F]*\w*\b"));
+        static WORD: LazyLock<Regex> = LazyLock::new(|| regex(r"\b[A-Z][A-Za-z_]*[0-9][0-9A-F]*\w*\b"));
         let texts: Vec<_> = sources.values().map(String::as_str).collect();
         let blanks: Vec<_> = texts.iter().map(|text| blank(text)).collect();
         let mut model = Self {
@@ -380,6 +380,43 @@ fn unused_references(model: &Model) -> Vec<Vec<Edit>> {
     }).collect()
 }
 
+/// The arguments of every string parameter, and whether it is a reference.
+fn string_arguments(model: &Model) -> HashMap<(usize, usize), (Range<usize>, bool)> {
+    model.variables().filter(|(_, declared, _)| declared.kind == "string")
+        .filter_map(|(_, declared, _)| declared.slot.as_ref())
+        .flat_map(|slot| model.arguments(slot).into_iter().flatten().map(|(file, span)| {
+            ((file, span.start), (span, slot.by_reference))
+        })).collect()
+}
+
+/// A 256-byte global that is only passed as a string is no Text.
+fn string_files(model: &Model) -> Vec<Vec<Edit>> {
+    let arguments = string_arguments(model);
+    model.variables().filter_map(|(name, declared, scope)| {
+        if declared.kind != "Text" || declared.slot.is_some() { return None }
+        let uses = model.uses(name, scope);
+        let passed = uses.iter().all(|&(file, at)| {
+            arguments.get(&(file, model.start(file, at))).is_some_and(|(span, _)| span.end == at + name.len())
+        });
+        if uses.is_empty() || !passed { return None }
+        model.retype(declared, "string", false)
+    }).collect()
+}
+
+/// TPC takes a sized string for a `var` string parameter only without `$V`.
+fn open_strings(model: &Model) -> Vec<Vec<Edit>> {
+    static HEAD: LazyLock<Regex> = LazyLock::new(|| regex(r"(?m)^(?:program|unit) \w+;\n"));
+    let sized: HashSet<usize> = string_arguments(model).into_iter().filter(|((file, at), (span, by_reference))| {
+        *by_reference && model.lookup(*file, *at, &model.texts[*file][span.clone()])
+            .is_some_and(|found| found.kind.starts_with("string["))
+    }).map(|((file, _), _)| file).collect();
+    sized.into_iter().filter(|&file| !model.texts[file].contains("{$V-}")).filter_map(|file| {
+        let head = HEAD.find(&model.blanks[file])?;
+        let text = format!("{}{{$V-}}\n", head.as_str());
+        Some(vec![Edit::new(file, head.range(), text)])
+    }).collect()
+}
+
 /// `n` as a character constant.
 fn character(value: u8) -> String {
     match value {
@@ -432,6 +469,39 @@ fn characters(model: &Model) -> Vec<Vec<Edit>> {
         edits.extend(model.retype(declared, "Char", false)?);
         Some(edits)
     }).collect()
+}
+
+/// Spell a byte constant as a value of the type that receives it.
+fn byte_constants(model: &Model) -> Vec<Vec<Edit>> {
+    static STORE: LazyLock<Regex> = LazyLock::new(|| regex(r"^ := (\d+);"));
+    let spelled = |kind: &str, text: &str| {
+        let value: u8 = text.parse().ok()?;
+        match kind {
+            "Char" => Some(character(value)),
+            "ShortInt" if value > 127 => Some((value as i8).to_string()),
+            _ => None,
+        }
+    };
+    let mut out = Vec::new();
+    for (name, declared, scope) in model.variables() {
+        if !matches!(declared.kind.as_str(), "Char" | "ShortInt") { continue }
+        for (file, at) in model.uses(name, scope) {
+            let end = at + name.len();
+            let Some(found) = STORE.captures(&model.blanks[file][end..]).and_then(|found| found.get(1)) else { continue };
+            // A local of the same name hides the global.
+            if model.lookup(file, at, name).is_none_or(|row| row.kind != declared.kind) { continue }
+            if let Some(text) = spelled(&declared.kind, found.as_str()) {
+                out.push(vec![Edit::new(file, end + found.start()..end + found.end(), text)]);
+            }
+        }
+        let Some(slot) = declared.slot.as_ref().filter(|slot| !slot.by_reference) else { continue };
+        for (file, span) in model.arguments(slot).into_iter().flatten() {
+            if let Some(text) = spelled(&declared.kind, &model.texts[file][span.clone()]) {
+                out.push(vec![Edit::new(file, span, text)]);
+            }
+        }
+    }
+    out
 }
 
 /// `ShortInt(S[1]) = 107` is `S[1] = 'k'`.
@@ -681,7 +751,7 @@ pub(crate) fn refine_types(sources: &mut IndexMap<String, String>) {
     if sources.values().any(|source| source.contains("{$R+}") || source.contains(",R+")) { return }
     for _ in 0..8 {
         let mut changed = false;
-        for pass in [cast_everywhere, unused_references, characters, string_elements, flags, signedness, idle_casts] {
+        for pass in [cast_everywhere, unused_references, string_files, open_strings, characters, string_elements, flags, signedness, idle_casts, byte_constants] {
             let mut groups = pass(&Model::new(sources));
             groups.sort_by_key(|group| group.iter().map(|edit| (edit.file, edit.span.start)).min());
             changed |= apply(sources, groups);

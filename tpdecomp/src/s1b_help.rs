@@ -136,6 +136,11 @@ pub(crate) fn index_operand(segment: Option<u8>, operand: &[u8]) -> Option<(u8, 
     Some(((modrm >> 3) & 7, source))
 }
 
+/// A call as an expression. TPC takes no empty parentheses.
+pub(crate) fn call_text(name: &str, arguments: &[String]) -> String {
+    if arguments.is_empty() { name.to_owned() } else { format!("{name}({})", arguments.join(", ")) }
+}
+
 /// Twin of `reconstruct.param_slot_name`: Pascal name of the
 /// index-th recovered parameter.
 pub fn param_slot_name(index: i64) -> String {
@@ -3890,7 +3895,7 @@ pub fn render_write(
                     &ctx.string_caps,
                     &mut ctx.vrelax,
                 )?;
-                args.push(format!("{callee}({})", items.join(", ")));
+                args.push(call_text(&callee, &items));
             }
             WriteGroup::Table(space, ident, adjust, factor, base) => {
                 let text = table_source_text(
