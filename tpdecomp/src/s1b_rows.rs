@@ -235,6 +235,39 @@ mod parameter_condition_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod boolean_param_tests {
+    use crate::model::ParamSlotMirror;
+    use crate::s1b::{Engine, RowVerdict, SpanCtx};
+    use crate::s6::disassemble_rs;
+
+    #[test]
+    fn boolean_parameter_allows_a_nested_exit_before_the_join() {
+        let scan = |dest| {
+            let code = [
+                0x80, 0x7e, 6, 0, 0x74, 9,
+                0x80, 0x7e, 0xff, 0, 0x75, 2, 0xeb, dest,
+                0x90, 0x90, 0x90,
+            ];
+            let ctx = SpanCtx {
+                slots: vec![ParamSlotMirror {
+                    offset: 6, size: 2, is_var: false, typename: "Boolean".into(),
+                    capacity: None, is_link: false, is_result: false,
+                }],
+                body_end: code.len() as i64,
+                ..SpanCtx::default()
+            };
+            Engine::new(disassemble_rs(&code, 0, &Default::default()), ctx, false)
+        };
+        let mut e = scan(3);
+        assert_eq!(e.attempt_param_cond(0), RowVerdict::Commit(2));
+        assert_eq!(e.found.conds[&0], (15, "  if A0 then".into(), 6));
+        let mut past = scan(2);
+        assert_eq!(past.attempt_param_cond(0), RowVerdict::Next);
+        assert!(past.consumed.is_empty());
+    }
+}
 use crate::x86_ids::{X86_INS_CALL, X86_INS_CMP, X86_INS_DEC, X86_INS_INC, X86_INS_JA, X86_INS_JAE, X86_INS_JB, X86_INS_JBE, X86_INS_JE, X86_INS_JG, X86_INS_JGE, X86_INS_JL, X86_INS_JLE, X86_INS_JMP, X86_INS_JNE, X86_INS_LCALL, X86_INS_LES, X86_INS_MOV, X86_INS_PUSH, X86_INS_XOR};
 
 #[cfg(test)]
@@ -3867,18 +3900,32 @@ impl Engine {
         Some(tail)
     }
 
-    // Match equal call sequences or a call and a poll. Leave argument
-    // recovery to the call rows.
-    fn boolean_call_arms(&self, pos: i64) -> Option<()> {
-        let head = self.insns.get(pos as usize)?;
-        let jump = self.insns.get(pos as usize + 1)?;
-        let &[0x80, 0x7e, depth @ 1..=127, 0] = head.raw.as_slice() else { return None };
-        let (_, slot) = s1b_help::value_param(&self.ctx, i64::from(depth))?;
+    fn boolean_param_skip(&self, pos: i64) -> Option<&MInsn> {
+        let [head, jump] = self.insns.get(pos as usize..pos as usize + 2)? else { return None };
+        let &[0x80, 0x7e, off @ 1..=127, 0] = head.raw.as_slice() else { return None };
+        let (_, slot) = s1b_help::value_param(&self.ctx, i64::from(off))?;
         if slot.typename != "Boolean" || slot.size != 2 || head.reloc || jump.reloc
             || !matches!(jump.raw.as_slice(), [0x74, 1..=127])
         {
             return None;
         }
+        Some(jump)
+    }
+
+    // A Boolean parameter can guard a block containing an early Exit
+    // followed by more statements. Leave a trailing jump for else recovery.
+    fn boolean_block_exit(&self, pos: i64) -> Option<()> {
+        let join = self.boolean_param_skip(pos)?.branch_target?;
+        let end = *self.by_addr.get(&join)? as usize;
+        let body = self.insns.get(pos as usize + 2..end)?;
+        (body.last()?.id != X86_INS_JMP && body.iter().any(|i| i.id == X86_INS_JMP
+            && !i.reloc && i.branch_target == Some(self.ctx.body_end))).then_some(())
+    }
+
+    // Match equal call sequences or a call and a poll. Leave argument
+    // recovery to the call rows.
+    fn boolean_call_arms(&self, pos: i64) -> Option<()> {
+        let jump = self.boolean_param_skip(pos)?;
         let other = jump.branch_target?;
         let split = *self.by_addr.get(&other)?;
         let skip = self.insns.get(split.checked_sub(1)? as usize)?;
@@ -4047,7 +4094,8 @@ impl Engine {
             && s1b_help::value_param(&self.ctx, i64::from(first.raw[2]))
                 .is_some_and(|(_, slot)| slot.typename == "Word" && slot.size == 2)
             && self.message_escape(pos, got.6)
-            || self.boolean_child_exit(pos).is_some();
+            || self.boolean_child_exit(pos).is_some()
+            || self.boolean_block_exit(pos).is_some();
         if let Some(tail) = self.threshold_else(pos) {
             let mut scoped = got.clone();
             scoped.6 = tail.1;
