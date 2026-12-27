@@ -234,6 +234,40 @@ fn constant_wrapper(owner: &LinkedProcedureBody, child: &LinkedProcedureBody, ct
     distinct
 }
 
+fn literal_wrapper(
+    bodies: &[LinkedProcedureBody], index: usize, wrapper: &LinkedProcedureBody, ctx: &SpanCtx,
+) -> bool {
+    let owner = &bodies[index];
+    let Some(&(lo, hi)) = ctx.run_ranges.get(index) else { return false };
+    let Some(slots) = ctx.params.get(&wrapper.start) else { return false };
+    let Some((prefix, _)) = super::literal_links::signature(slots, wrapper.return_bytes, false) else {
+        return false;
+    };
+    if prefix.is_empty() || ctx.results.contains_key(&wrapper.start) {
+        return false;
+    }
+    let code = &owner.instructions;
+    for (at, call) in code.iter().enumerate() {
+        if call.branch_target == Some(wrapper.start)
+            && crate::s3::call_push_total(&code[..at], false) != wrapper.return_bytes
+        {
+            return false;
+        }
+    }
+    super::literal_links::repeated_calls(bodies, owner.start, wrapper.start, |off| (lo..hi).contains(&off)).is_some()
+}
+
+/// The direct path already proved PUSH BP and its adjacent near CALL.
+fn last_byte_actual(code: &[MInsn], labels: &HashSet<i64>, ctx: &SpanCtx) -> Option<i8> {
+    let [.., value, bp, call] = code else { return None };
+    if value.end() != bp.addr || labels.contains(&bp.addr)
+        || [value, bp, call].iter().any(|i| ctx.unlifted_sites.contains(&i.addr))
+    {
+        return None;
+    }
+    i8::try_from(crate::s1b_help::push_immediate(value)?).ok()
+}
+
 /// TPC emits children immediately before their parent. Accept the longest
 /// closed suffix, committing mutually recursive siblings together.
 pub(crate) fn recover(
@@ -241,6 +275,7 @@ pub(crate) fn recover(
 ) {
     let mut incoming = HashMap::<i64, Vec<(i64, Option<usize>)>>::new();
     let mut byte_stores = HashSet::new();
+    let mut byte_actuals = HashMap::<i64, (usize, bool)>::new();
     for body in bodies {
         let code = &body.instructions;
         let labels: HashSet<_> = code.iter().filter_map(|i| i.branch_target).collect();
@@ -258,7 +293,15 @@ pub(crate) fn recover(
                     {
                         byte_stores.insert(target);
                     }
-                    incoming.entry(target).or_default().push((body.start, paths.remove(&at)));
+                    let depth = paths.remove(&at);
+                    if depth == Some(0) {
+                        if let Some(n) = last_byte_actual(&code[..=at], &labels, ctx) {
+                            let (count, non_boolean) = byte_actuals.entry(target).or_default();
+                            *count += 1;
+                            *non_boolean |= !matches!(n, 0 | 1);
+                        }
+                    }
+                    incoming.entry(target).or_default().push((body.start, depth));
                 }
             }
         }
@@ -356,14 +399,36 @@ pub(crate) fn recover(
                     // preceding leaf. Require its link to be corroborated
                     // by independent siblings and passed on unchanged.
                     let wrapper = &bodies[child_index + 1];
+                    let Some((forwarder, rest)) = group.split_last() else { break };
                     if calls.as_slice() != [(wrapper.start, Some(1))]
-                        || !group.last().is_some_and(|c| c.start == wrapper.start
-                            && c.usage == Usage::Forward && c.siblings.iter().filter(|&&s| s != c.start).count() >= 2)
+                        || forwarder.start != wrapper.start || forwarder.usage != Usage::Forward
                         || !single_call(wrapper, child, ctx)
                     {
                         break;
                     }
-                } else if calls.len() < 2 {
+                    if forwarder.siblings.iter().filter(|&&s| s != wrapper.start).count() < 2 {
+                        // A string wrapper may only forward BP to a leaf.
+                        // Require repeated literal calls from an independently
+                        // proved parent. Bridge only direct helpers with their
+                        // own pending leaf and a complete argument list.
+                        if accepted == 0 || accepted > rest.len()
+                            || !forwarder.direct || !forwarder.siblings.is_empty()
+                            || !literal_wrapper(bodies, index, wrapper, ctx)
+                            || rest[accepted..].iter().any(|c| {
+                                c.usage != Usage::Unused || !pending.contains_key(&c.start)
+                                    || incoming[&c.start].as_slice() != [(owner.start, Some(0))]
+                                    || !bodies[child_index..index].iter().any(|b| b.start == c.start
+                                        && single_call(owner, b, ctx))
+                            })
+                        {
+                            break;
+                        }
+                        group.push(candidate);
+                        accepted = group.len();
+                        break;
+                    }
+                } else if calls.len() < 2 && !(candidate.direct && pending.contains_key(&start)
+                    && accepted > 0 && single_call(owner, child, ctx)) {
                     break;
                 }
             }
@@ -390,6 +455,18 @@ pub(crate) fn recover(
     for body in bodies {
         let start = body.start;
         let Some(&owner) = ctx.nested_owners.get(&start) else { continue };
+        // A comparison with 1 can suggest Boolean even for a byte selector.
+        // TPC folds Boolean(2) to True. Require a byte immediate immediately
+        // before the proved BP link at every call before changing the formal.
+        if byte_actuals.get(&start).is_some_and(|&(count, non_boolean)| {
+            non_boolean && incoming[&start].len() == count
+        }) {
+            if let Some(slot) = ctx.params.get_mut(&start).and_then(|slots| slots.iter_mut().find(|s| {
+                s.offset == 6 && s.size == 2 && !s.is_var && !s.is_result && !s.is_link && s.typename == "Boolean"
+            })) {
+                slot.typename = "Byte".into();
+            }
+        }
         if byte_stores.contains(&start)
             && incoming[&start].as_slice() == [(owner, Some(0))]
             && ctx.params.get(&start).is_some_and(|p| p.len() == 1)
@@ -509,6 +586,43 @@ mod tests {
         recover(&bodies, &mut base, &HashSet::new(), None);
         assert!(!base.nested_owners.contains_key(&64));
         assert!(!base.nested_owners.contains_key(&0));
+    }
+
+    #[test]
+    fn non_boolean_immediate_before_owner_link_refines_the_last_formal() {
+        let mut bodies = [body(0, &[]), body(64, &[])];
+        bodies[0].return_bytes = 4;
+        bodies[1].instructions = crate::s6::disassemble_rs(
+            b"\x6a\x02\x55\xe8\xb6\xff\x6a\x01\x55\xe8\xb0\xff", 68, &Default::default(),
+        );
+        bodies[1].body_end = 80;
+        let mut base = context(&bodies);
+        base.body_start = 68;
+        base.body_end = 80;
+        let link = base.params[&0][0].clone();
+        let flag = ParamSlotMirror { offset: 6, typename: "Boolean".into(), ..link.clone() };
+        base.params.insert(0, vec![flag, link]);
+        let mut ctx = base.clone();
+        recover(&bodies, &mut ctx, &HashSet::new(), None);
+        assert_eq!(ctx.params[&0][0].typename, "Byte");
+        let mut e = Engine::new(bodies[1].instructions.clone(), ctx, false);
+        assert_eq!(e.attempt_param_call(0), RowVerdict::Commit(3));
+        assert_eq!(e.attempt_param_call(3), RowVerdict::Commit(6));
+        assert_eq!(e.found.flats[&68].1, ["  P0000(2);"]);
+        assert_eq!(e.found.flats[&74].1, ["  P0000(1);"]);
+
+        for change in 0..3 {
+            let mut bad = bodies.clone();
+            match change {
+                0 => bad[1].instructions[0].raw[1] = 0,
+                1 => bad[1].instructions[3].reloc = true,
+                _ => bad[1].instructions[3].raw = vec![0x50],
+            }
+            let mut weak = base.clone();
+            recover(&bad, &mut weak, &HashSet::new(), None);
+            assert_eq!(weak.nested_owners[&0], 64);
+            assert_eq!(weak.params[&0][0].typename, "Boolean");
+        }
     }
 
     #[test]
@@ -721,6 +835,60 @@ mod tests {
         bodies[1].instructions.remove(0);
         recover(&bodies, &mut base, &HashSet::new(), None);
         assert!(!base.nested_owners.contains_key(&0));
+    }
+
+    #[test]
+    fn literal_forwarder_needs_a_proved_sibling_and_complete_calls() {
+        let mut bodies = [
+            body(0, &[]), body(64, &[]), body(128, &[]),
+            body(192, &[]), body(256, &[]), body(384, &[]),
+        ];
+        let mut base = context(&bodies);
+        base.run_ranges = vec![(0, 0); bodies.len()];
+        base.run_ranges[5] = (320, 384);
+        let slot = base.params[&0][0].clone();
+        for i in [0, 2, 3] {
+            bodies[i].instructions.clear();
+            bodies[i].return_bytes = 4;
+            base.params.get_mut(&bodies[i].start).unwrap().insert(0, ParamSlotMirror {
+                offset: 6, ..slot.clone()
+            });
+        }
+        bodies[1].return_bytes = 8;
+        base.params.insert(64, vec![
+            ParamSlotMirror { offset: 10, ..slot.clone() },
+            ParamSlotMirror { offset: 6, size: 4, typename: "string".into(), ..slot.clone() },
+            slot,
+        ]);
+        let decode = |start, bytes: &[u8]| crate::s6::disassemble_rs(bytes, start, &Default::default());
+        bodies[1].instructions = decode(68, &[0x50, 0x8b, 0x7e, 4, 0x57, 0xe8, 0xb4, 0xff]);
+        bodies[3].instructions = decode(196, &[0x50, 0x55, 0xe8, 0xb7, 0xff]);
+        let mut code = Vec::new();
+        for (target, args) in [
+            (256i16, &[][..]), (64, &[0x6a, 1, 0xbf, 0x40, 1, 0x0e, 0x57][..]),
+            (64, &[0x6a, 2, 0xbf, 0x44, 1, 0x0e, 0x57][..]), (192, &[0x50][..]),
+        ] {
+            code.extend_from_slice(args);
+            code.extend([0x55, 0xe8]);
+            code.extend((target - 388 - code.len() as i16 - 2).to_le_bytes());
+        }
+        bodies[5].instructions = decode(388, &code);
+        let mut ctx = base.clone();
+        recover(&bodies, &mut ctx, &HashSet::new(), None);
+        assert_eq!(ctx.nested_owners, HashMap::from([(0, 384), (64, 384), (128, 192), (192, 384), (256, 384)]));
+        for change in 0..4 {
+            let mut bad = bodies.clone();
+            match change {
+                0 => bad[4].instructions.clear(),
+                1 => bad[5].instructions[3].raw[1] = 0,
+                2 => { bad[3].instructions.remove(0); }
+                _ => { bad[5].instructions.remove(14); }
+            }
+            let mut ctx = base.clone();
+            recover(&bad, &mut ctx, &HashSet::new(), None);
+            assert!(!ctx.nested_owners.contains_key(&64));
+            assert!(!ctx.params[&0][1].is_link);
+        }
     }
 
     #[test]

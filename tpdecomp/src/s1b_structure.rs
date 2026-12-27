@@ -151,8 +151,12 @@ impl Engine {
                     }
                     (1, [0x74, 3]) if offset > 0 && self.goto_ending(target).is_some() => {
                         let (name, slot) = crate::s1b_help::value_param(&self.ctx, offset)?;
-                        if slot.typename != "Boolean" || slot.size != 2 { return None }
-                        format!("{name} = True")
+                        if slot.size != 2 { return None }
+                        match slot.typename.as_str() {
+                            "Boolean" => format!("{name} = True"),
+                            "Byte" => format!("{name} = 1"),
+                            _ => return None,
+                        }
                     }
                     _ => return None,
                 };

@@ -681,6 +681,15 @@ pub fn tail(engine: &mut Engine) -> Option<bool> {
                 if prev.addr + prev.raw.len() as i64 == end
                     && (prev.id == X86_INS_JMP && !has_pfx(&prev.raw, &[0xF2]))
                 {
+                    // Dropping a long parameter guard also releases its
+                    // comparison and inverted skip for later structuring.
+                    if jpos == pos0 + 3 && engine.ctx.g_plus && engine.has_link()
+                        && matches!(engine.insns[pos0 as usize].raw.as_slice(), [0x80, 0x7e, _, _])
+                        && engine.insns[pos0 as usize + 1].branch_target == Some(end)
+                    {
+                        engine.consumed.remove(&pos0);
+                        engine.consumed.remove(&(pos0 + 1));
+                    }
                     engine.consumed.remove(&(jpos - 1));
                 }
             }

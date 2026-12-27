@@ -276,6 +276,10 @@ mod buffer_argument_tests {
     fn bounded_global_and_buffer_reference_require_canonical_boolean() {
         // Static TPC 7.0 normalizes Boolean(2) to PUSH 1.
         assert_eq!(call(true, 2).linked_buffer_call(0), None);
+        let mut byte = call(true, 2);
+        byte.ctx.params.get_mut(&0).unwrap()[2].typename = "Byte".into();
+        assert_eq!(byte.linked_buffer_call(0), Some(9));
+        assert_eq!(byte.found.flats[&32].1, ["  P0000(Title, Buf[44], 2);"]);
         let mut e = call(true, 1);
         e.ctx.string_caps.insert(64, 9);
         assert_eq!(e.linked_buffer_call(0), None);
