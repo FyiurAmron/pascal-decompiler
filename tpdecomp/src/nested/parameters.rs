@@ -133,16 +133,34 @@ impl Engine {
     }
 
     // Load the parent BP, then test a captured Boolean directly through SS.
-    // Keep ownership of the two arms and their join in the common if pass.
-    pub(crate) fn ancestor_boolean_else(&mut self, pos: i64) -> Option<i64> {
+    // A nested test can share the same false target without an else arm.
+    pub(crate) fn ancestor_boolean_guard(&mut self, pos: i64) -> Option<i64> {
         let [link, test, skip, ..] = self.insns.get(pos as usize..)? else { return None };
         let &[0x36, 0x80, 0x7d, d, 0] = test.raw.as_slice() else { return None };
-        if link.raw != [0x8b, 0x7e, 4] || !matches!(skip.raw.as_slice(), [0x74, _])
-            || link.reloc || test.reloc || skip.reloc
+        if link.raw != [0x8b, 0x7e, 4] || link.reloc || test.reloc || skip.reloc
         {
             return None;
         }
         let offset = i64::from(d as i8);
+        // For a long then arm TPC inverts the test over a near JMP.
+        // The memory comparison reads only the low byte of a Word slot.
+        if skip.raw == [0x75, 3] && self.ctx.g_plus {
+            let jump = self.insns.get(pos as usize + 3)?;
+            let target = jump.branch_target?;
+            if !matches!(jump.raw.as_slice(), [0xe9, _, _])
+                || target - jump.end() <= 127 || skip.branch_target != Some(jump.end())
+                || self.jumpers.get(&jump.end())?.as_slice() != [skip.addr]
+            {
+                return None;
+            }
+            self.far_span(pos, pos + 4)?;
+            let (name, kind) = self.ancestor_scalar(1, offset, 2)?;
+            if kind != "word" { return None }
+            let got = ("param".into(), offset, 0, false, 1, "je".into(),
+                target, jump.end() - link.addr);
+            return self.commit_cond(Some(got), pos, Some(&format!("Byte({name}) <> 0")));
+        }
+        if !matches!(skip.raw.as_slice(), [0x74, _]) { return None }
         let (name, kind) = self.ancestor_scalar(1, offset, 1)?;
         if kind != "boolean" {
             return None;
@@ -150,6 +168,7 @@ impl Engine {
         let got = ("param".into(), offset, 0, false, 0, "je".into(),
             skip.branch_target?, skip.end() - link.addr);
         self.commit_cond_else(pos, &got, &name)
+            .or_else(|| self.commit_cond(Some(got), pos, Some(&name)))
     }
 
     pub(crate) fn ancestor_scalar(&self, hops: usize, displacement: i64, width: i64) -> Option<(String, String)> {
@@ -197,6 +216,26 @@ mod tests {
     }
 
     #[test]
+    fn long_parent_word_guard_tests_only_the_low_byte() {
+        let mut bytes = vec![0x8b, 0x7e, 4, 0x36, 0x80, 0x7d, 6, 0, 0x75, 3, 0xe9, 160, 0];
+        bytes.resize(174, 0x90);
+        let mut ctx = context();
+        ctx.g_plus = true;
+        ctx.body_end = bytes.len() as i64;
+        ctx.params.get_mut(&16).unwrap()[2].typename = "Word".into();
+        let mut e = Engine::new(crate::s6::disassemble_rs(&bytes, 0, &Default::default()), ctx, false);
+        e.jumpers.get_mut(&13).unwrap().push(20);
+        assert_eq!(e.ancestor_boolean_guard(0), None);
+        e.jumpers.get_mut(&13).unwrap().pop();
+        e.ctx.params.get_mut(&16).unwrap()[2].is_var = true;
+        assert_eq!(e.ancestor_boolean_guard(0), None);
+        assert!(e.consumed.is_empty());
+        e.ctx.params.get_mut(&16).unwrap()[2].is_var = false;
+        assert_eq!(e.ancestor_boolean_guard(0), Some(4));
+        assert_eq!(e.found.conds[&0], (173, "  if Byte(A2) <> 0 then".into(), 13));
+    }
+
+    #[test]
     fn parent_boolean_selects_local_values() {
         let bytes = [
             0x8b, 0x7e, 4, 0x36, 0x80, 0x7d, 6, 0, 0x74, 6,
@@ -205,11 +244,31 @@ mod tests {
         let mut ctx = context();
         ctx.body_end = bytes.len() as i64;
         let mut e = Engine::new(crate::s6::disassemble_rs(&bytes, 0, &Default::default()), ctx, false);
-        assert_eq!(e.ancestor_boolean_else(0), None);
+        assert_eq!(e.ancestor_boolean_guard(0), None);
         e.ctx.params.get_mut(&16).unwrap()[2].typename = "Boolean".into();
-        assert_eq!(e.ancestor_boolean_else(0), Some(3));
+        assert_eq!(e.ancestor_boolean_guard(0), Some(3));
         assert_eq!(e.found.conds[&0].1, "  if A2 then");
         assert_eq!(e.found.elses[&0], (16, 20, 14));
+    }
+
+    #[test]
+    fn parent_boolean_and_inner_test_share_a_join() {
+        let scan = |skip| {
+            let bytes = [
+                0x8b, 0x7e, 4, 0x36, 0x80, 0x7d, 6, 0, 0x74, 11,
+                0xe8, 0x20, 0, 0x08, 0xc0, 0x74, skip, 0xc6, 0x46, 0xff, 3, 0x90,
+            ];
+            let mut ctx = context();
+            ctx.body_end = bytes.len() as i64;
+            ctx.params.get_mut(&16).unwrap()[2].typename = "Boolean".into();
+            Engine::new(crate::s6::disassemble_rs(&bytes, 0, &Default::default()), ctx, false)
+        };
+        assert_eq!(scan(5).ancestor_boolean_guard(0), None);
+        let mut e = scan(4);
+        assert_eq!(e.ancestor_boolean_guard(0), Some(3));
+        assert_eq!(e.found.conds[&0], (21, "  if A2 then".into(), 10));
+        assert!(e.found.elses.is_empty());
+        assert!(!e.consumed.contains(&3));
     }
 
     #[test]

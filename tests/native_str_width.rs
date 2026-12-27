@@ -48,6 +48,29 @@ fn outer_byte_and_sum_require_different_extensions() {
     }
 }
 
+// TPC 7.0 {$G+}: the same Boolean value is formatted and compared
+// numerically. A Boolean truth test would lose the unsigned branch.
+#[test]
+fn boolean_as_unsigned_byte() {
+    let code = b"\x8a\x46\x06\x30\xe4\x31\xd2\x52\x50\x6a\x00\x8d\x7e\xfa\x16\x57\x6a\x03";
+    let mut e = example(code);
+    e.ctx.slots.push(ParamSlotMirror {
+        offset: 6, size: 2, is_var: true, typename: "Boolean".into(),
+        capacity: None, is_link: false, is_result: false,
+    });
+    assert_eq!(e.attempt_str_num(0), RowVerdict::Next);
+    e.ctx.slots[1].is_var = false;
+    assert_eq!(e.attempt_str_num(0), RowVerdict::Commit(11));
+    assert_eq!(e.found.flats[&0].1, ["  Str(Byte(A1), S);"]);
+
+    let guard = b"\x80\x7e\x06\x00\x76\x03\x90\xeb\x01\x90\x90";
+    e.ctx.body_end = guard.len() as i64;
+    let mut e = Engine::new(disassemble_rs(guard, 0, &Default::default()), e.ctx, false);
+    assert_eq!(e.attempt_param_cond(0), RowVerdict::Commit(2));
+    assert_eq!(e.found.conds[&0].1, "  if Byte(A1) > 0 then");
+    assert_eq!(e.found.elses[&0], (9, 10, 7));
+}
+
 // TPD0176:2062-2071. A Word parameter needs an explicit cast for CWD.
 #[test]
 fn var_string_requires_full_capacity() {

@@ -2869,7 +2869,7 @@ impl Engine {
         .flatten();
         let Some(got) = got else {
             return self.deep_word_call_guard(pos).or_else(|| self.signed_frame_guard(pos))
-                .or_else(|| self.ancestor_boolean_else(pos))
+                .or_else(|| self.ancestor_boolean_guard(pos))
                 .or_else(|| self.frame_relation_guard(pos))
                 .or_else(|| self.array_char_if(pos))
                 .map_or(RowVerdict::Next, RowVerdict::Commit);
@@ -3475,21 +3475,30 @@ impl Engine {
         self.commit_cond(Some(got), pos, Some(&format!("{name} <> 0")))
     }
 
-    // Compare the low byte even when the inferred formal is Boolean.
-    fn ordinal_param_else(&mut self, pos: i64) -> Option<i64> {
-        if !self.ctx.g_plus || !self.insns.get(pos as usize)?.raw.starts_with(&[0x80, 0x7e])
-            || self.insns.get(pos as usize + 1)?.raw.first() != Some(&0x75) { return None }
-        let (_, off, n @ 1..=255, byte, width, jump, target, len) = s1a::param_cmp_cond(&self.insns, pos)?
-            else { return None };
-        let (name, slot) = s1b_help::value_param(&self.ctx, off)?;
+    // Str and unsigned comparisons use the ordinal even for a Boolean formal.
+    fn ordinal_byte_param(name: String, slot: &crate::model::ParamSlotMirror) -> Option<String> {
         if slot.size != 2 { return None }
-        let value = match slot.typename.as_str() {
-            "Boolean" => format!("Byte({name})"),
-            "Byte" => name,
+        match slot.typename.as_str() {
+            "Boolean" => Some(format!("Byte({name})")),
+            "Byte" => Some(name),
+            _ => None,
+        }
+    }
+
+    fn ordinal_param_else(&mut self, pos: i64) -> Option<i64> {
+        if !self.ctx.g_plus || !self.insns.get(pos as usize)?.raw.starts_with(&[0x80, 0x7e]) {
+            return None;
+        }
+        let (_, off, n, byte, width, jump, target, len) = s1a::param_cmp_cond(&self.insns, pos)?;
+        let op = match (jump.as_str(), n) {
+            ("jne", 1..=255) => "=",
+            ("jbe", 0) => ">",
             _ => return None,
         };
+        let (name, slot) = s1b_help::value_param(&self.ctx, off)?;
+        let value = Self::ordinal_byte_param(name, &slot)?;
         let got = ("param".into(), off, n, byte, width, jump, target, len);
-        self.commit_cond_else(pos, &got, &format!("{value} = {n}"))
+        self.commit_cond_else(pos, &got, &format!("{value} {op} {n}"))
     }
 
     // TPC compares two Integer parameters through AX, but compares a
@@ -20793,6 +20802,8 @@ impl Engine {
                         if let Some((name, slot)) = got_param {
                             if slot.typename.eq_ignore_ascii_case(want) {
                                 value_text = Some(name);
+                            } else if self.ctx.g_plus && want == "byte" {
+                                value_text = Self::ordinal_byte_param(name, &slot);
                             } else if self.ctx.g_plus && *signed && *size == 2
                                 && slot.size == 2 && slot.typename.eq_ignore_ascii_case("word")
                             {
