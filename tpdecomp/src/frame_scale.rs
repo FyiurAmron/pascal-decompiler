@@ -37,7 +37,7 @@ fn update_flags_dead(rest: &[MInsn], writes_carry: bool) -> bool {
 }
 
 impl Engine {
-    fn scalar_slot(&self, d: i64, kind: &str) -> Option<String> {
+    pub(super) fn scalar_slot(&self, d: i64, kind: &str) -> Option<String> {
         if d >= 0 {
             let (_, slot) = value_param(&self.ctx, d)?;
             if d < 4 || d % 2 != 0 || slot.size != 2 || self.ctx.slots.iter().filter(|s| {
@@ -243,6 +243,27 @@ impl Engine {
             factor(mul_hi)?, factor(mul_lo)?))
     }
 
+    // TPC evaluates the right-hand remainder first and saves it in DX.
+    // Reversing the summands saves the product in BX across IDIV instead.
+    fn scaled_byte_result(&self, pos: i64, code: &[MInsn]) -> Option<String> {
+        let [load, clear, cwd, cx, div, swap, save, reload, widen, shr, mul, add, store] = code
+            else { return None };
+        let shift = shift_immediate(shr)?;
+        let (0, ImulSource::Register(0), k) = imul_immediate(mul)? else { return None };
+        if clear.raw != [0x30, 0xe4] || cwd.raw != [0x99] || div.raw != [0xf7, 0xf9]
+            || swap.raw != [0x92] || save.raw != [0x8b, 0xd0] || reload.raw != load.raw
+            || widen.raw != clear.raw || shift.op != "shr" || shift.width != 2 || shift.rm != 0xc0
+            || !(2..=7).contains(&shift.count) || k < 7 || (k as u16).is_power_of_two()
+            || add.raw != [3, 0xc2] || store.raw != [0x88, 0x46, 0xff]
+            || self.ctx.frame_locals.contains_key(&1)
+        {
+            return None;
+        }
+        let dst = self.unit_result_name(pos, "Byte")?;
+        let src = self.scalar_slot(frame_operand(load, 0x8a)?, "byte")?;
+        Some(format!("  {dst} := ({src} shr {}) * {k} + {src} mod {};", shift.count, divisor(cx)?))
+    }
+
     pub(super) fn frame_scale(&self, pos: i64) -> Option<(i64, String)> {
         let w = self.insns.get(pos as usize..)?;
         let (count, line) = match w.first()?.raw.first()? {
@@ -250,6 +271,8 @@ impl Engine {
             0xa1 => (6, self.biased_word_quotient(w.get(..6)?)?),
             0x8a if w.get(2)?.raw.first() == Some(&0xc1) => (11, self.scaled_byte_offset(w.get(..11)?)?),
             0x8a if w.get(2)?.raw.first() == Some(&0x2d) => (15, self.scaled_byte_offset(w.get(..15)?)?),
+            0x8a if w.get(1)?.raw == [0x30, 0xe4] && w.get(2)?.raw == [0x99] =>
+                (13, self.scaled_byte_result(pos, w.get(..13)?)?),
             0x8a if w.get(1)?.raw == [0x30, 0xe4] => (16, self.scaled_halves(w.get(..16)?)?),
             0x8a if w.get(2)?.raw == [0x99] => (11, self.mixed_param_sum(w.get(..11)?)?),
             0x8a => self.signed_byte_sum(w)?,
