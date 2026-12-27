@@ -174,6 +174,11 @@ impl Scan<'_> {
             }
             return self.absolute_difference();
         }
+        self.byte_relation(false)
+    }
+
+    fn byte_relation(&mut self, taken: bool) -> Option<(String, i64)> {
+        let start = self.at;
         let first = self.cell(0x8a)?;
         let (left, right) = if matches!(self.engine.insns.get(self.at)?.raw.first(), Some(0x98 | 0x30)) {
             let signed = first.1 == "shortint";
@@ -199,6 +204,17 @@ impl Scan<'_> {
                 return None;
             }
             (left, right)
+        } else if taken {
+            let &[0x3a, 0x46, off @ 4..=127] = self.engine.insns.get(self.at)?.raw.as_slice()
+                else { return None };
+            let (name, slot) = crate::s1b_help::value_param(&self.engine.ctx, off.into())?;
+            if first.1 != "byte" || !slot.typename.eq_ignore_ascii_case("byte")
+                || !matches!(self.engine.insns.get(self.at + 1)?.raw.as_slice(), [0x77, 1..=127])
+            {
+                return None;
+            }
+            self.at += 2;
+            return Some((format!("{} > {name}", first.0), self.engine.insns[self.at - 1].branch_target?));
         } else {
             let second = self.cell(0x3a)?;
             if first.1 != second.1 || !self.link {
@@ -218,7 +234,8 @@ impl Scan<'_> {
         {
             return None;
         }
-        let op = rel_not(jcc_rel(&jump.mnemonic)?)?;
+        let op = jcc_rel(&jump.mnemonic)?;
+        let op = if taken { op } else { rel_not(op)? };
         self.at += 1;
         Some((format!("{left} {op} {right}"), jump.branch_target?))
     }
@@ -918,6 +935,16 @@ mod tests {
 }
 
 impl Engine {
+    pub(crate) fn frame_wait_exit(&self, pos: i64) -> Option<(usize, String, i64)> {
+        let start = pos as usize;
+        if self.insns.get(start)?.raw.first() != Some(&0x8a) {
+            return None;
+        }
+        let mut scan = Scan { engine: self, at: start, link: false };
+        let (text, exit) = scan.byte_relation(true)?;
+        Some((scan.at - start, text, exit))
+    }
+
     // TPC reads just AL for Byte(W), but subtracts in AX before
     // truncating W - K to a byte destination.
     fn narrow_frame_word(&self, pos: i64) -> Option<(i64, String)> {

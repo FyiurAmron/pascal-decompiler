@@ -2,6 +2,16 @@
 use super::{s1a, s1b_help, Engine, STATEMENT_CAP};
 
 impl Engine {
+    // Main-body near calls need labels too, but are absent from jumpers.
+    // Keep the first instruction available as an entry to the whole group.
+    fn wait_group(&self, pos: i64, count: usize) -> Option<i64> {
+        let stop = self.straight_group(pos, count)?;
+        if self.ctx.main_body && (pos + 1..stop).any(|i| self.label_addrs.contains(&self.insns[i as usize].addr)) {
+            return None;
+        }
+        Some(stop)
+    }
+
     fn bare_cross_boolean(&self, pos: i64) -> Option<(String, (i64, i64))> {
         let (_, args, 5, slots, name, Some(key)) = self.resolve_bool_call(pos)? else { return None };
         (args.is_empty() && slots.is_empty()).then_some((name, key))
@@ -27,7 +37,7 @@ impl Engine {
         {
             return None;
         }
-        let stop = self.straight_group(pos, 6)?;
+        let stop = self.wait_group(pos, 6)?;
         s1a::check_then_body(&self.insns, pos + 3, 3, jump.addr, self.ctx.body_end,
             &self.by_addr, &self.label_addrs, &self.jumpers, false, false)?;
         let (ready, test_key) = self.bare_cross_boolean(pos)?;
@@ -59,22 +69,34 @@ impl Engine {
                 let (ready, test_key) = self.bare_cross_boolean(pos)?;
                 let (read, body_key) = self.bare_cross_boolean(pos + 3)?;
                 let line = format!("  while {ready} do {read};");
-                let stop = self.commit_line(pos, self.straight_group(pos, 5)?, line)?;
+                let stop = self.commit_line(pos, self.wait_group(pos, 5)?, line)?;
                 self.found.crossed.extend([test_key, body_key]);
                 return Some(stop);
             }
         }
-        // A true call skips the entire mask test. TPC uses OR AX,AX
-        // and JBE for an unsigned comparison against zero.
-        if let [call, test, yes, load, mask, cmp, branch, tail @ ..] = code {
+        // A leading comparison and the Boolean call both branch past
+        // the mask. Only the last test retries the loop, which can have
+        // an empty body or contain previously lifted statements.
+        let guard = self.frame_wait_exit(pos);
+        let prefix = guard.as_ref().map_or(0, |g| g.0);
+        if let [call, test, yes, load, mask, cmp, branch, tail @ ..] = code.get(prefix..)? {
             if call.far_call.is_some() && test.raw == [8, 0xc0]
                 && matches!(yes.raw.as_slice(), [0x75, _]) && yes.branch_target == Some(branch.end())
             {
+                let top = branch.branch_target?;
+                let start = code[0].addr;
+                let exit = branch.end();
+                if guard.as_ref().is_some_and(|g| g.2 != exit || !call.reloc || top > start)
+                    || exit > self.ctx.body_end
+                    || top < start && (self.jumpers.contains_key(&start) || !self.loop_ok(top, pos, exit))
+                {
+                    return None;
+                }
                 let &[0xa1, lo, hi] = load.raw.as_slice() else { return None };
                 let &[0x25, a, b] = mask.raw.as_slice() else { return None };
                 let bits = u16::from_le_bytes([a, b]);
                 let (word, kind) = s1b_help::word_ref_entry(&self.ctx, "mem", u16::from_le_bytes([lo, hi]).into())?;
-                let (_, args, 5, slots, function, Some(key)) = self.resolve_bool_call(pos)? else { return None };
+                let (_, args, 5, slots, function, Some(key)) = self.resolve_bool_call(pos + prefix as i64)? else { return None };
                 if !(1..=32767).contains(&bits)
                     || !matches!(kind.as_str(), "integer" | "word") || !args.is_empty() || !slots.is_empty()
                 {
@@ -85,10 +107,18 @@ impl Engine {
                     [0x76, _] if cmp.raw == [9, 0xc0] && call.reloc => format!("(Word({word}) and {bits}) > 0"),
                     _ => return None,
                 };
-                let body = self.straight_group(pos, 7)?;
-                let stop = if branch.branch_target == Some(call.addr) {
-                    let line = format!("  repeat until {function} or ({condition});");
-                    self.commit_line(pos, body, line)?
+                let body = self.wait_group(pos, prefix + 7)?;
+                let stop = if guard.is_some() || top == start {
+                    let first = guard.map_or_else(String::new, |(_, text, _)| format!("({text}) or "));
+                    let until = format!("until {first}{function} or ({condition});");
+                    if top == start {
+                        self.commit_line(pos, body, format!("  repeat {until}"))?;
+                    } else {
+                        if until.len() + 2 > STATEMENT_CAP { return None; }
+                        self.found.repeats.insert(start, (top, exit, format!("  {until}")));
+                        self.consumed.extend(pos..body);
+                    }
+                    body
                 } else if branch.raw == [0x76, 6]
                     && tail.get(2).is_some_and(|back| back.branch_target == Some(call.addr))
                 {
@@ -106,7 +136,7 @@ impl Engine {
                     let child = s1b_help::own_name(&self.ctx, target);
                     let line = format!("  while {function} or ({condition}) do {child};");
                     if line.len() > STATEMENT_CAP { return None; }
-                    let stop = self.straight_group(body, 3)?;
+                    let stop = self.wait_group(body, 3)?;
                     self.commit_flat(pos, stop, line);
                     stop
                 } else {
@@ -114,8 +144,12 @@ impl Engine {
                     // from the back edge of a polling loop. The then arm
                     // may also have an early Exit before the jump.
                     if !matches!(branch.raw.as_slice(), [0x76, 1..=127]) { return None; }
+                    // commit_cond_else also consumes the jump just before else.
+                    let trail = self.by_addr.get(&top)?.checked_sub(1)?;
+                    let jump = self.insns.get(trail as usize)?;
+                    if self.ctx.unlifted_sites.contains(&jump.addr) { return None; }
                     let header = ("word".into(), 0, 0, true, 0, branch.mnemonic.clone(),
-                        branch.branch_target?, branch.end() - call.addr);
+                        top, branch.end() - call.addr);
                     self.commit_cond_else(pos, &header, &format!("{function} or ({condition})"))?
                 };
                 self.found.crossed.insert(key);
@@ -126,7 +160,7 @@ impl Engine {
         // a near JMP. Only the latter adds a second exit to the poll.
         let [call, test, yes, cmp, rest @ ..] = code else { return None };
         // A deep local adds one byte to the comparison. Check the first
-        // JNE's destination against the poll below, not a fixed skip size.
+        // JNE's destination against the retry's end, not a fixed skip size.
         if !matches!(yes.raw.as_slice(), [0x75, _]) { return None; }
         let (_, depth, 0, _, 0, _, _, _) = s1a::local_cmp_cond(&self.insns, pos + 3)? else { return None };
         if cmp.raw.len() == 5 && depth <= 128 { return None; }
@@ -138,26 +172,52 @@ impl Engine {
                 (6, back, done),
             _ => return None,
         };
-        let [load, mask, zero, jump, tail @ ..] = code.get(prefix..)? else { return None };
-        let poll = pos + prefix as i64;
-        let &[0xa1, lo, hi] = load.raw.as_slice() else { return None };
-        let &[0x25, a, b] = mask.raw.as_slice() else { return None };
-        let bits = u16::from_le_bytes([a, b]);
+        let exit = back.end();
         let top = back.branch_target?;
-        if call.far_call.is_none() || test.raw != [8, 0xc0] || zero.raw != [9, 0xc0]
-            || yes.branch_target != Some(load.addr) || exit_branch.branch_target != Some(load.addr)
-            || !(1..=32767).contains(&bits) || !self.loop_ok(top, pos, load.addr)
-            || self.straight_group(pos, prefix)? != poll
+        let next = code.get(prefix)?;
+        let poll = pos + prefix as i64;
+        if call.far_call.is_none() || test.raw != [8, 0xc0]
+            || yes.branch_target != Some(exit) || exit_branch.branch_target != Some(exit)
+            || next.addr != exit || exit > self.ctx.body_end || !self.loop_ok(top, pos, exit)
+            || self.wait_group(pos, prefix)? != poll
         {
             return None;
         }
         let (_, args, 5, slots, function, Some(key)) = self.resolve_bool_call(pos)? else { return None };
         let (flag, ty) = self.ctx.frame_locals.get(&depth)?;
+        if !args.is_empty() || !slots.is_empty() { return None; }
+        let until = match ty.as_str() {
+            "byte" => format!("  until {function} or ({flag} <> 0);"),
+            "boolean" => format!("  until {function} or {flag};"),
+            _ => return None,
+        };
+        if until.len() > STATEMENT_CAP { return None; }
+        let start = call.addr;
+        // A private exit to another call leaves that call to its own
+        // row. A following mask poll must own its extra retry edge.
+        let origins = self.jumpers.get(&exit)?;
+        let stop = if next.reloc && next.far_call.is_some()
+            && origins.iter().all(|a| [yes.addr, exit_branch.addr].contains(a))
+        {
+            poll
+        } else {
+            self.following_mask_poll(poll, yes.addr, exit_branch.addr)?
+        };
+        self.found.repeats.insert(start, (top, exit, until));
+        self.found.crossed.insert(key);
+        self.consumed.extend(pos..poll);
+        Some(stop)
+    }
+
+    fn following_mask_poll(&mut self, poll: i64, yes: i64, done: i64) -> Option<i64> {
+        let [load, mask, zero, jump, tail @ ..] = self.insns.get(poll as usize..)? else { return None };
+        let &[0xa1, lo, hi] = load.raw.as_slice() else { return None };
+        let &[0x25, a, b] = mask.raw.as_slice() else { return None };
+        let bits = u16::from_le_bytes([a, b]);
         let (word, kind) = s1b_help::word_ref_entry(&self.ctx, "mem", u16::from_le_bytes([lo, hi]).into())?;
-        if !args.is_empty() || !slots.is_empty() || ty != "byte" || !matches!(kind.as_str(), "integer" | "word") {
+        if zero.raw != [9, 0xc0] || !(1..=32767).contains(&bits) || !matches!(kind.as_str(), "integer" | "word") {
             return None;
         }
-        let until = format!("  until {function} or ({flag} <> 0);");
         let (count, retry, line) = match jump.raw.as_slice() {
             [0x75, _] => (4, jump, format!("  repeat until ({word} and {bits}) = 0;")),
             [0x76, 2] => {
@@ -169,18 +229,13 @@ impl Engine {
             }
             _ => return None,
         };
-        if until.len() > STATEMENT_CAP || retry.branch_target != Some(load.addr)
-            || self.jumpers.get(&load.addr)?.iter().any(|a| ![yes.addr, exit_branch.addr, retry.addr].contains(a))
+        if retry.branch_target != Some(load.addr)
+            || self.jumpers.get(&load.addr)?.iter().any(|a| ![yes, done, retry.addr].contains(a))
         {
             return None;
         }
-        let (start, exit) = (call.addr, load.addr);
-        let stop = self.straight_group(poll, count)?;
-        self.commit_line(poll, stop, line)?;
-        self.found.repeats.insert(start, (top, exit, until));
-        self.found.crossed.insert(key);
-        self.consumed.extend(pos..poll);
-        Some(stop)
+        let stop = self.wait_group(poll, count)?;
+        self.commit_line(poll, stop, line)
     }
 }
 
@@ -255,6 +310,46 @@ mod tests {
     }
 
     #[test]
+    fn frame_exits_distinguish_the_inner_poll_from_the_outer_repeat() {
+        // TPC 7.0 {$G+}: the mixed-width equality exits the inner
+        // poll; the unsigned Byte comparison exits the outer repeat.
+        let bytes = b"\x8a\x46\xff\x30\xe4\x8b\xd0\xa0\x04\x02\x98\x3b\xc2\x74\xf1\
+                      \x8a\x46\xff\x30\xe4\x8b\xd0\xa0\x04\x02\x98\x3b\xc2\x74\x13\
+                      \x9a\0\0\x01\0\x08\xc0\x75\x0a\xa1\0\x02\x25\x03\0\x09\xc0\x76\xde\
+                      \xfe\x46\xfe\x8a\x46\xfe\x3a\x46\x06\x77\x13\
+                      \x9a\0\0\x01\0\x08\xc0\x75\x0a\xa1\0\x02\x25\x03\0\x09\xc0\x76\xb1\
+                      \xa1\0\x02\x25\x03\0\x09\xc0\x75\xf6";
+        let sample = || {
+            let mut e = with_calls(bytes, &[33, 63]);
+            e.ctx.frame_locals.insert(1, ("Saved".into(), "byte".into()));
+            e.ctx.variables.insert(516, ("Tick".into(), "shortint".into()));
+            e.ctx.slots.push(crate::model::ParamSlotMirror {
+                offset: 6, size: 2, typename: "Byte".into(), capacity: None,
+                is_var: false, is_link: false, is_result: false,
+            });
+            e
+        };
+        let mut e = sample();
+        assert_eq!(e.attempt_local_if(0), crate::s1b::RowVerdict::Commit(7));
+        assert_eq!(e.masked_wait(7), Some(21));
+        assert_eq!(e.found.flats[&15].1, ["  repeat until (Tick = Saved) or U.Ready or ((Word(Flags) and 3) > 0);"]);
+        assert_eq!(e.masked_wait(22), Some(32));
+        assert_eq!(e.found.repeats[&52], (0, 79, "  until (Done > A0) or U.Ready or ((Word(Flags) and 3) > 0);".into()));
+        assert_eq!(e.attempt_range_test(32), crate::s1b::RowVerdict::Commit(36));
+
+        let mut e = sample();
+        e.jumpers.entry(30).or_default().push(0);
+        assert_eq!(e.masked_wait(7), None);
+        e.ctx.slots[0].is_var = true;
+        assert_eq!(e.masked_wait(22), None);
+        assert!(e.found.crossed.is_empty() && e.consumed.is_empty());
+        let mut e = sample();
+        e.insns[13].branch_target = Some(52);
+        assert_eq!(e.masked_wait(7), None);
+        assert!(e.found.crossed.is_empty() && e.consumed.is_empty());
+    }
+
+    #[test]
     fn while_call_leaves_the_following_mask_poll_independent() {
         let bytes = b"\x9a\0\0\x01\0\x08\xc0\x74\x07\x9a\x08\0\x01\0\xeb\xf0\
                       \xa1\0\x02\x25\x03\0\x09\xc0\x75\xf6";
@@ -281,6 +376,43 @@ mod tests {
     }
 
     #[test]
+    fn main_near_calls_keep_interior_poll_labels() {
+        // The call at 26 enters either the first test or the second mask.
+        let mut bytes = *b"\x90\x9a\0\0\x01\0\x08\xc0\x75\x06\x80\x7e\xfe\0\x74\xf0\
+                           \xa1\0\x02\x25\x07\0\x09\xc0\x75\xf6\xe8\xe9\xff";
+        for target in [6, 19] {
+            bytes[27] = (target - 29) as u8;
+            let setup = engine(&bytes, 4);
+            let mut ctx = setup.ctx;
+            ctx.main_body = true;
+            let mut e = Engine::new(setup.insns, ctx, false);
+            assert!(e.label_addrs.contains(&target) && !e.jumpers.contains_key(&target));
+            assert_eq!(e.masked_wait(1), None);
+            assert!(e.consumed.is_empty() && e.found.crossed.is_empty());
+            assert!(e.found.repeats.is_empty() && e.found.flats.is_empty());
+        }
+    }
+
+    #[test]
+    fn forward_mask_keeps_main_call_labels() {
+        // CALL at 25 enters the load at 9 or the whole test at 0.
+        let mut bytes = *b"\x9a\0\0\x01\0\x08\xc0\x75\x0a\xa1\0\x02\x25\x05\0\x09\xc0\x76\x05\
+                           \x90\xeb\x06\xeb\x01\x90\xe8\xed\xff";
+        let main = |bytes: &[u8]| {
+            let setup = engine(bytes, 3);
+            let mut ctx = setup.ctx;
+            ctx.main_body = true;
+            Engine::new(setup.insns, ctx, false)
+        };
+        let mut e = main(&bytes);
+        assert!(e.label_addrs.contains(&9) && !e.jumpers.contains_key(&9));
+        assert_eq!(e.masked_wait(0), None);
+        assert!(e.consumed.is_empty() && e.found.crossed.is_empty());
+        bytes[26] = 0xe4;
+        assert_eq!(main(&bytes).masked_wait(0), Some(7));
+    }
+
+    #[test]
     fn unsigned_guard_preserves_an_else_arm_after_exit() {
         let bytes = b"\x9a\0\0\x01\0\x08\xc0\x75\x0a\xa1\0\x02\x25\x05\0\x09\xc0\x76\x05\
                       \x90\xeb\x04\xeb\x01\x90\x90";
@@ -301,6 +433,11 @@ mod tests {
         let mut e = engine(bytes, 3);
         e.jumpers.entry(9).or_default().push(24);
         assert_eq!(e.masked_wait(0), None);
+        let mut e = engine(bytes, 3);
+        e.ctx.unlifted_sites.insert(22);
+        assert_eq!(e.masked_wait(0), None);
+        assert!(e.consumed.is_empty() && e.found.crossed.is_empty());
+        assert!(e.found.conds.is_empty() && e.found.elses.is_empty());
     }
 
     #[test]
@@ -369,6 +506,30 @@ mod tests {
         assert!(e.consumed.is_empty());
         bytes[16] = 3;
         assert_eq!(engine(&bytes, 3).masked_wait(0), None);
+    }
+
+    #[test]
+    fn short_retry_leaves_the_following_call_independent() {
+        let bytes = b"\x90\x9a\0\0\x01\0\x08\xc0\x75\x06\x80\x7e\xfe\0\x74\xf0\
+                      \x9a\0\0\x01\0\x08\xc0\x74\x05\x9a\x08\0\x01\0";
+        let mut e = with_calls(bytes, &[4, 19, 28]);
+        e.ctx.frame_locals.insert(2, ("Done".into(), "boolean".into()));
+        assert_eq!(e.masked_wait(1), Some(6));
+        assert_eq!(e.found.repeats[&1], (0, 16, "  until U.Ready or Done;".into()));
+        assert!(e.found.crossed.contains(&(1, 0)));
+        assert!(!e.consumed.contains(&6));
+        assert!(e.resolve_bool_call(6).is_some());
+
+        let mut e = with_calls(bytes, &[4, 19, 28]);
+        assert_eq!(e.masked_wait(1), Some(6));
+        assert_eq!(e.found.repeats[&1].2, "  until U.Ready or (Done <> 0);");
+
+        for target in [10, 16] {
+            let mut e = with_calls(bytes, &[4, 19, 28]);
+            e.jumpers.entry(target).or_default().push(0);
+            assert_eq!(e.masked_wait(1), None);
+            assert!(e.consumed.is_empty() && e.found.crossed.is_empty());
+        }
     }
 
     #[test]
