@@ -11,6 +11,7 @@ enum Argument<'a> {
     Absolute(String),
     Address(String, String),
     Scalar(String, String),
+    GlobalByte(i64),
 }
 
 // TPC uses shifts and adds for small factors and powers of two.
@@ -30,12 +31,18 @@ impl Engine {
         }
         if let [0x8d, mode @ (0x7e | 0xbe), disp @ ..] = first.raw.as_slice() {
             let offset = crate::frame_layout::displacement(disp)?;
+            if i8::try_from(offset).is_ok() != (disp.len() == 1) || (*mode == 0x7e) != (disp.len() == 1)
+                || code.get(1)?.raw != [0x16] || code.get(2)?.raw != [0x57]
+            {
+                return None;
+            }
+            if offset < 0 {
+                let (_, name) = self.frame_string(-offset)?;
+                return Some((Argument::Address(name, "string".into()), pos + 3));
+            }
             let (name, slot) = value_param(&self.ctx, offset)?;
             let kind = slot.typename.to_ascii_lowercase();
-            if offset < 4 || (offset <= 127) != (disp.len() == 1) || (*mode == 0x7e) != (disp.len() == 1)
-                || slot.size != 2
-                || scalar_width(&kind).is_none() || code.get(1)?.raw != [0x16] || code.get(2)?.raw != [0x57]
-            {
+            if offset < 4 || slot.size != 2 || scalar_width(&kind).is_none() {
                 return None;
             }
             return Some((Argument::Address(name, kind), pos + 3));
@@ -56,7 +63,10 @@ impl Engine {
         }
         let (name, kind) = if hops == 0 {
             let (scope, offset, 1) = crate::s1a::index_counter_load(load)? else { return None };
-            if scope == "global" || (i8::try_from(offset).is_ok() != (load.raw.len() == 3)) {
+            if scope == "global" {
+                return (code.get(1)?.raw == [0x50]).then_some((Argument::GlobalByte(offset), pos + 2));
+            }
+            if i8::try_from(offset).is_ok() != (load.raw.len() == 3) {
                 return None;
             }
             if scope == "param" {
@@ -319,6 +329,16 @@ impl Engine {
             offset += slot.size;
             items.push(match arg {
                 Argument::Immediate(insn) => literal_call::argument(insn, slot)?,
+                Argument::GlobalByte(addr) => {
+                    let entry = self.ctx.variables.get(&addr)?;
+                    let name = crate::s1b_help::var_text(&self.ctx, addr, entry);
+                    // MOV AL followed by PUSH AX passes the byte unchanged.
+                    match (entry.1.as_str(), slot.typename.as_str()) {
+                        ("boolean", "Boolean") | ("byte", "Byte") | ("shortint", "ShortInt") => name,
+                        ("byte" | "shortint", "Boolean") => format!("Boolean({name})"),
+                        _ => return None,
+                    }
+                }
                 Argument::Product(text) if matches!(slot.typename.as_str(), "Word" | "Integer") => text,
                 Argument::Absolute(text) if matches!(slot.typename.as_str(), "Integer" | "ShortInt") => text,
                 Argument::Address(name, kind) | Argument::Scalar(name, kind)
@@ -361,6 +381,30 @@ mod tests {
         ctx.frame_locals.insert(1, ("L1".into(), "byte".into()));
         ctx.frame_locals.insert(4, ("L4".into(), "word".into()));
         Engine::new(disassemble_rs(code, base, &Default::default()), ctx, true)
+    }
+
+    #[test]
+    fn global_flag_before_owner_link_requires_a_byte_load_and_value_slot() {
+        let mut e = scan(0x7a, &[
+            0x6a, 5, 0x6a, 9, 0xa0, 0x34, 0x12, 0x50, 0x55, 0xe8, 0x7a, 0xff,
+        ]);
+        e.ctx.slots.clear();
+        for slot in &mut e.ctx.params[&0][..2] {
+            slot.typename = "Byte".into();
+        }
+        e.ctx.params[&0][2].typename = "Boolean".into();
+        e.ctx.prefix = "Data.".into();
+        assert_eq!(e.linked_scalar_call(0), None);
+        e.ctx.variables.insert(0x1234, ("Flag".into(), "byte".into()));
+        assert_eq!(e.linked_scalar_call(0), Some((6, "  P0000(5, 9, Boolean(Data.Flag));".into())));
+        e.ctx.local_names.insert(0x1234);
+        e.ctx.variables.insert(0x1234, ("Flag".into(), "boolean".into()));
+        assert_eq!(e.linked_scalar_call(0), Some((6, "  P0000(5, 9, Flag);".into())));
+        e.ctx.params[&0][2].is_var = true;
+        assert_eq!(e.linked_scalar_call(0), None);
+        e.ctx.params[&0][2].is_var = false;
+        e.insns[3].raw[0] = 0x52;
+        assert_eq!(e.linked_scalar_call(0), None);
     }
 
     #[test]
