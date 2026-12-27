@@ -250,6 +250,9 @@ impl Engine {
         if !var_to_local && (self.ctx.outer_frames.is_empty() || !self.has_link()) {
             return None;
         }
+        if let Some(stop) = self.outer_suffix_count(pos) {
+            return Some(stop);
+        }
         if let Some(stop) = self.outer_string_pos(pos) {
             return Some(stop);
         }
@@ -261,9 +264,12 @@ impl Engine {
         }
         let source = self.string_endpoint(pos, false)?;
         let target = self.string_endpoint(source.next, true)?;
-        // A buffer alone does not establish a string layout. Require two
-        // matching row addresses and the assignment helper's capacity.
-        if source.view != target.view { return None; }
+        // A full-width literal can corroborate the row stride in place
+        // of a second row address. Check the helper's bound separately.
+        if source.view != target.view {
+            let literal = self.ctx.record_text.get(&source.literal?)?;
+            if literal.len() as i64 != target.capacity { return None; }
+        }
         let rows = self.insns.get(pos as usize..target.next as usize + 2)?;
         let (call, args) = rows.split_last()?;
         if !(var_to_local || source.outer || target.outer) || !self.is_helper(call, "str_insert")
@@ -279,9 +285,42 @@ impl Engine {
         if line.len() > STATEMENT_CAP || source.literal.is_some_and(|id| !self.note_literal(id)) {
             return None;
         }
-        if let Some((name, decl)) = source.view {
+        if let Some((name, decl)) = target.view {
             self.ctx.index_views.insert(name, decl);
         }
+        self.commit_flat(pos, stop, line);
+        Some(stop)
+    }
+
+    // Turn a one-based delimiter position into a Copy count. With no
+    // delimiter, TPC saves the index in DX before fetching the length.
+    fn outer_suffix_count(&mut self, pos: i64) -> Option<i64> {
+        let code = self.insns.get(pos as usize..pos as usize + 16)?;
+        let &[0x80, 0x7e, n @ 128..=255, 0] = code[0].raw.as_slice() else { return None };
+        let &[0x8a, 0x46, i @ 128..=255] = code[2].raw.as_slice() else { return None };
+        if !matches!(code[1].raw.as_slice(), [0x75, _]) || code[1].branch_target != Some(code[12].addr)
+            || code[3].raw != [0x30, 0xe4] || code[4].raw != [0x8b, 0xd0]
+            || code[5].raw != [0x8b, 0x7e, 4] || code[7].raw != code[3].raw
+            || code[8].raw != [0x2b, 0xc2] || code[9].raw != [0x40] || code[10].raw != [0x88, 0x46, n]
+            || !matches!(code[11].raw.as_slice(), [0xeb, _]) || code[11].branch_target != Some(code[15].end())
+            || code[12].raw != [0x8a, 0x46, n] || code[13].raw != code[3].raw
+            || code[14].raw != [0x48] || code[15].raw != code[10].raw
+            || code.windows(2).any(|p| p[0].end() != p[1].addr)
+            || self.jumpers.get(&code[12].addr)?.as_slice() != [code[1].addr]
+            || code[1..].iter().any(|ins| ins.addr != code[12].addr && self.label_addrs.contains(&ins.addr))
+        {
+            return None;
+        }
+        let (source, _) = self.outer_string_slot(super::matrix_call::ss(&code[6], 0x8a, 0x45)?)?;
+        let count = self.scalar_local_text(i64::from(n as i8), &["byte"])?;
+        let index = self.scalar_local_text(i64::from(i as i8), &["byte"])?;
+        let line = format!(
+            "  if {count} = 0 then {count} := Length({source}) - {index} + 1 else {count} := {count} - 1;"
+        );
+        if line.len() > STATEMENT_CAP || self.straight_group(pos, 12)? != pos + 12 {
+            return None;
+        }
+        let stop = self.straight_group(pos + 12, 4)?;
         self.commit_flat(pos, stop, line);
         Some(stop)
     }
@@ -551,6 +590,31 @@ mod tests {
     }
 
     #[test]
+    fn suffix_count_checks_both_stores_and_the_only_else_entry() {
+        let mut e = example(b"\x80\x7e\xfe\x00\x75\x18\x8a\x46\xff\x30\xe4\x8b\xd0\
+            \x8b\x7e\x04\x36\x8a\x45\xea\x30\xe4\x2b\xc2\x40\x88\x46\xfe\xeb\x09\
+            \x8a\x46\xfe\x30\xe4\x48\x88\x46\xfe");
+        e.ctx.frame_locals.insert(1, ("I".into(), "byte".into()));
+        e.ctx.frame_locals.insert(2, ("N".into(), "byte".into()));
+        let alt = e.insns[12].addr;
+        e.jumpers.get_mut(&alt).unwrap().push(99);
+        assert_eq!(e.outer_string_assignment(0), None);
+        e.jumpers.get_mut(&alt).unwrap().pop();
+        e.insns[15].raw[2] = 0xff;
+        assert_eq!(e.outer_string_assignment(0), None);
+        e.insns[15].raw[2] = 0xfe;
+        e.insns[6].raw[3] += 1;
+        assert_eq!(e.outer_string_assignment(0), None);
+        e.insns[6].raw[3] -= 1;
+        e.ctx.frame_locals.get_mut(&1).unwrap().1 = "shortint".into();
+        assert_eq!(e.outer_string_assignment(0), None);
+        e.ctx.frame_locals.get_mut(&1).unwrap().1 = "byte".into();
+        assert!(e.consumed.is_empty());
+        assert_eq!(e.outer_string_assignment(0), Some(16));
+        assert_eq!(e.found.flats[&0].1, ["  if N = 0 then N := Length(L22) - I + 1 else N := N - 1;"]);
+    }
+
+    #[test]
     fn pos_of_outer_suffix_requires_matching_length_and_index() {
         let mut e = example(b"\xbf\x0c\x00\x0e\x57\x8d\xbe\xf0\xfe\x16\x57\
             \x8b\x7e\x04\x81\xc7\xea\xff\x16\x57\
@@ -752,6 +816,24 @@ mod tests {
         e.ctx.slots[1].capacity = None;
         assert_eq!(e.outer_string_assignment(0), Some(14));
         assert_eq!(e.found.flats[&0].1, ["  A1 := L200[A0];"]);
+    }
+
+    #[test]
+    fn literal_to_buffer_row_requires_full_width_and_matching_bound() {
+        let mut e = example(b"\xbf\x0c\x00\x0e\x57\x8a\x46\xff\x30\xe4\x6b\xc0\x09\
+            \x8b\x7e\x04\x03\xf8\x81\xc7\x2f\xff\x16\x57\x6a\x08");
+        e.ctx.frame_locals.insert(1, ("I".into(), "byte".into()));
+        e.ctx.outer_buffers.entry(0).or_default().insert(200, ("Pad".into(), 37));
+        assert_eq!(e.outer_string_assignment(0), None);
+        e.ctx.record_text.insert(12, b"abcdefgh".to_vec());
+        e.insns[11].raw[1] = 7;
+        assert_eq!(e.outer_string_assignment(0), None);
+        assert!(e.found.order.is_empty());
+        assert!(e.ctx.index_views.is_empty());
+        e.insns[11].raw[1] = 8;
+        assert_eq!(e.outer_string_assignment(0), Some(13));
+        assert_eq!(e.found.flats[&0].1, ["  OuterStrings209x9[I] := 'abcdefgh';"]);
+        assert_eq!(e.ctx.index_views["OuterStrings209x9"], "array[1..4] of string[8] absolute Pad");
     }
 
     #[test]
