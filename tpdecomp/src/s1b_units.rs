@@ -11,6 +11,7 @@ mod lookup_call;
 pub(crate) mod literal_call;
 mod split_index_call;
 mod outer_pointer_call;
+mod captured_flag;
 mod signed_field_call;
 mod masked_wait;
 mod scaled_bytes;
@@ -72,6 +73,7 @@ impl Engine {
             if self.ctx.g_plus {
                 if let Some(stop) = self.signed_byte_result(pos) { return RowVerdict::Commit(stop); }
                 if let Some(stop) = self.guarded_return(pos) { return RowVerdict::Commit(stop); }
+                if let Some(stop) = self.captured_flag(pos) { return RowVerdict::Commit(stop); }
                 if let Some(stop) = self.flag_loop_else(pos) { return RowVerdict::Commit(stop); }
                 if let Some(stop) = self.frame_stock_call(pos) { return RowVerdict::Commit(stop); }
                 if let Some(stop) = self.directory_scan(pos) { return RowVerdict::Commit(stop); }
