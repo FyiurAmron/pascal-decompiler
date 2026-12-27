@@ -68,6 +68,7 @@ impl Engine {
     pub fn attempt_bundle_rows(&mut self, pos: i64, tests: bool) -> RowVerdict {
         if !tests {
             if self.ctx.g_plus {
+                if let Some(stop) = self.flag_loop_else(pos) { return RowVerdict::Commit(stop); }
                 if let Some(stop) = self.frame_stock_call(pos) { return RowVerdict::Commit(stop); }
                 if let Some(stop) = self.outer_buffer_call(pos) { return RowVerdict::Commit(stop); }
                 if let Some(stop) = self.buffer_step(pos) { return RowVerdict::Commit(stop); }
@@ -528,6 +529,54 @@ impl Engine {
         self.commit_line(pos, stop, format!("  {} := {};", target.text, source.text))
     }
 
+    // A global flag, optionally ORed with a Boolean parameter, selects
+    // a counted loop. The short jump over the alternative can land on
+    // the epilogue, which has no instruction in the body.
+    fn flag_loop_else(&mut self, pos: i64) -> Option<i64> {
+        let code = self.insns.get(pos as usize..)?;
+        let &[0x80, 0x3e, lo, hi, 0] = code.first()?.raw.as_slice() else { return None };
+        let offset = i64::from(u16::from_le_bytes([lo, hi]));
+        let entry = self.ctx.variables.get(&offset)?;
+        let mut text = s1b_help::var_text(&self.ctx, offset, entry);
+        match entry.1.as_str() {
+            "boolean" => (),
+            "byte" | "shortint" => text = format!("({text} <> 0)"),
+            _ => return None,
+        }
+        let count = match code.get(1)?.raw.as_slice() {
+            [0x74, _] => 2,
+            [0x75, 6] => {
+                let &[0x80, 0x7e, d @ 4..=127, 0] = code.get(2)?.raw.as_slice() else { return None };
+                let (name, slot) = s1b_help::value_param(&self.ctx, i64::from(d))?;
+                if slot.typename != "Boolean" || slot.size != 2 || slot.is_link
+                    || code.get(3)?.raw.first() != Some(&0x74) || code[1].branch_target != Some(code[3].end())
+                {
+                    return None;
+                }
+                text.push_str(&format!(" or {name}"));
+                4
+            }
+            _ => return None,
+        };
+        let jump = &code[count - 1];
+        let alt = jump.branch_target?;
+        let tail = self.by_addr.get(&alt)?.checked_sub(1)?;
+        let skip = self.insns.get(tail as usize)?;
+        let join = skip.branch_target?;
+        let [zero, store, over, step] = code.get(count..count + 4)? else { return None };
+        if zero.raw != [0x31, 0xc0] || !matches!(store.raw.as_slice(), [0x89, 0x86, _, _])
+            || over.raw != [0xeb, 4] || step.raw.strip_prefix(&[0xff])? != &store.raw[1..]
+            || skip.raw.first() != Some(&0xeb) || (count == 2 && join != self.ctx.body_end)
+            || self.straight_group(pos, count)? != pos + count as i64
+            || self.insns.iter().any(|i| (zero.addr..skip.addr).contains(&i.addr)
+                && i.branch_target.is_some_and(|t| (alt..join).contains(&t)) && i.id != X86_INS_CALL)
+        {
+            return None;
+        }
+        let got = ("mem".into(), offset, 0, true, 1, "je".into(), alt, jump.end() - code[0].addr);
+        self.commit_cond_else(pos, &got, &text)
+    }
+
     /// `if X < Y then` for two words of the frame or the data segment.
     fn pair_if(&mut self, pos: i64) -> Option<i64> {
         let [load, compare, jump] = self.insns.get(pos as usize..pos as usize + 3)? else { return None };
@@ -848,6 +897,26 @@ mod frame_difference_tests {
     use super::*;
     use crate::model::ParamSlotMirror;
     use crate::s1b::SpanCtx;
+
+    #[test]
+    fn flag_or_parameter_enters_loop_or_takes_final_arm() {
+        let code = b"\x80\x3e\x20\0\0\x75\x06\x80\x7e\x06\0\x74\x16\
+            \x31\xc0\x89\x86\x00\xff\xeb\x04\xff\x86\x00\xff\x90\
+            \x83\xbe\x00\xff\x3f\x75\xf4\xeb\x01\x90";
+        let mut ctx = SpanCtx { body_end: code.len() as i64, ..Default::default() };
+        ctx.variables.insert(32, ("Flag".into(), "boolean".into()));
+        ctx.slots.push(ParamSlotMirror {
+            offset: 6, size: 2, typename: "Boolean".into(), capacity: None,
+            is_link: false, is_result: false, is_var: false,
+        });
+        let mut e = Engine::new(crate::s6::disassemble_rs(code, 0, &Default::default()), ctx, false);
+        e.ctx.slots[0].is_var = true;
+        assert_eq!(e.flag_loop_else(0), None);
+        e.ctx.slots[0].is_var = false;
+        assert_eq!(e.flag_loop_else(0), Some(4));
+        assert_eq!(e.found.conds[&0].1, "  if Flag or A0 then");
+        assert_eq!(e.found.elses[&0], (35, 36, 33));
+    }
 
     fn engine() -> Engine {
         // Static TPC 7.01, far procedure P(a: Integer; b: Word; var c: Word);
