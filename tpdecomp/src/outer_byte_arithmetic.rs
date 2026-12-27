@@ -22,7 +22,10 @@ impl Engine {
         if !(self.ctx.compose || self.ctx.bundle_rows) || !self.ctx.g_plus || !self.has_link() {
             return None;
         }
-        if code.first()?.raw == [0x8b, 0x7e, 4] && code.get(1)?.raw.starts_with(&[0x36, 0x80]) {
+        if code.first()?.raw == [0x8b, 0x7e, 4]
+            && (code.get(1)?.raw.starts_with(&[0x36, 0x80])
+                || code[1].raw.starts_with(&[0x36, 0xc4]) && code.get(2)?.raw.starts_with(&[0x26, 0x80]))
+        {
             return self.outer_byte_exit(pos);
         }
         if code.get(1)?.raw == [0x98] || code.get(3)?.raw == [0x8b, 0xd0] {
@@ -378,29 +381,42 @@ impl Engine {
         Some(pos + 11)
     }
 
-    // The short JNE skips a near jump to the procedure epilogue.
+    // A short branch skips the near jump to the procedure epilogue.
+    // For a captured var parameter, Exit forces a fresh LES on the
+    // fallthrough path even if the next statement uses that same base.
     fn outer_byte_exit(&mut self, pos: i64) -> Option<i64> {
-        let code = self.insns.get(pos as usize..pos as usize + 4)?;
-        let [link, cmp, skip, jump] = code else { return None };
-        let (&value, operand) = cmp.raw.get(2..)?.split_last()?;
+        let link = &self.insns[pos as usize];
+        let base = if self.insns.get(pos as usize + 1)?.raw.starts_with(&[0x36, 0xc4]) {
+            Some(self.far_base(pos)?)
+        } else { None };
+        let at = base.as_ref().map_or(pos + 1, |b| b.end);
+        let [cmp, skip, jump, ..] = self.insns.get(at as usize..)? else { return None };
+        let [segment, 0x80, operand @ .., value] = cmp.raw.as_slice() else { return None };
         let target = jump.branch_target?;
         if !matches!(operand.first(), Some(0x7d | 0xbd))
-            || skip.raw != [0x75, 3] || skip.branch_target != Some(jump.end())
+            || skip.branch_target != Some(jump.end())
             || !matches!(jump.raw.as_slice(), [0xe9, _, _])
             || target != self.ctx.body_end || target - jump.end() <= 127
-            || code.iter().any(|i| i.reloc || self.ctx.unlifted_sites.contains(&i.addr))
-            || code.windows(2).any(|p| p[0].end() != p[1].addr
-                || self.label_addrs.contains(&p[1].addr) || self.jumpers.contains_key(&p[1].addr))
-            || self.take(pos, jump.end() - link.addr)? != pos + 4
+            || self.take(pos, jump.end() - link.addr)? != at + 3
         {
             return None;
         }
-        let (name, ty) = self.outer_local(crate::far_record::disp(operand)?)?;
-        let text = format!("  if {name} = {value} then Exit;");
-        if ty != "byte" || text.len() > crate::s1b::STATEMENT_CAP { return None }
+        self.far_span(pos, at + 3)?;
+        let d = crate::far_record::disp(operand)?;
+        let text = match (base, *segment, skip.raw.as_slice()) {
+            (None, 0x36, [0x75, 3]) => {
+                let (name, ty) = self.outer_local(d)?;
+                if ty != "byte" { return None }
+                format!("  if {name} = {value} then Exit;")
+            }
+            (Some(b), 0x26, [0x74, 3]) if b.is_var && b.typename == "Byte" && d > 0 =>
+                format!("  if PChar(@{})[{d}] <> #{value} then Exit;", b.name),
+            _ => return None,
+        };
+        if text.len() > crate::s1b::STATEMENT_CAP { return None }
         self.found.gotos.insert(link.addr, (target, text, jump.end()));
-        self.consumed.extend(pos..pos + 4);
-        Some(pos + 4)
+        self.consumed.extend(pos..at + 3);
+        Some(at + 3)
     }
 
     fn captured_byte(&self, ins: &MInsn, op: u8, mode: u8) -> Option<String> {

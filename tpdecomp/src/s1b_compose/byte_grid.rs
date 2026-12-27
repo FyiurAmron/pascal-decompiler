@@ -374,6 +374,47 @@ mod tests {
     }
 
     #[test]
+    fn captured_flag_exit_reloads_the_singleton_case_selector() {
+        use crate::s1b::RowVerdict;
+        // Static TPC 7.0: wrapping the case in an if reuses ES:DI.
+        // An early Exit instead leaves a second link load and LES.
+        let mut bytes = vec![
+            0x8b, 0x7e, 4, 0x36, 0xc4, 0x7d, 6, 0x26, 0x80, 0xbd, 200, 0, 0,
+            0x74, 3, 0xe9, 137, 0,
+            0x8b, 0x7e, 4, 0x36, 0xc4, 0x7d, 6, 0x26, 0x8b, 0x55, 8,
+            0x26, 0x6b, 0x45, 6, 10, 0x8b, 0x7e, 4, 3, 0xf8, 3, 0xfa,
+            0x36, 0x8a, 0x45, 0x9c, 0x3c, 9, 0x75, 52,
+        ];
+        bytes.extend([0x90; 50]);
+        bytes.extend([0xeb, 54, 0x3c, 3, 0x75, 50]);
+        bytes.extend([0x90; 50]);
+        let mut e = scan(&bytes, true);
+        e.ctx.compose = false;
+        e.ctx.bundle_rows = true;
+        e.ctx.nested_owners.insert(0, 256);
+        e.ctx.params.insert(256, vec![crate::model::ParamSlotMirror {
+            offset: 6, size: 4, is_var: true, typename: "Byte".into(),
+            capacity: None, is_link: false, is_result: false,
+        }]);
+        e.insns[2].raw[0] = 0x36;
+        assert_eq!(e.attempt_word_mod(0), RowVerdict::Next);
+        assert!(e.consumed.is_empty());
+        e.insns[2].raw[0] = 0x26;
+        assert_eq!(e.attempt_word_mod(0), RowVerdict::Commit(5));
+        assert_eq!(e.found.gotos[&0].1, "  if PChar(@A0)[200] <> #0 then Exit;");
+        e.insns[65].branch_target = Some(154);
+        assert_eq!(e.attempt_case_ranges(5), RowVerdict::Next);
+        assert!(e.ctx.index_views.is_empty());
+        e.insns[65].branch_target = Some(155);
+        assert_eq!(e.attempt_case_ranges(5), RowVerdict::Commit(13));
+        let case = &e.found.cases[&18];
+        assert_eq!(case.1, 155);
+        assert_eq!(case.3[0].4, "9");
+        assert_eq!(case.3[1].4, "3");
+        assert!(e.ctx.index_views.contains_key("OuterGrid100x10"));
+    }
+
+    #[test]
     fn grid_case_preserves_list_order_and_rejects_an_extra_miss_entry() {
         // Static TPC 7.0 {$G+}: JE enters the arm and JNE retests AL
         // without repeating the selector. The list order survives compilation.

@@ -319,8 +319,7 @@ impl Engine {
         fits.then_some((text, kind, byte))
     }
 
-    /// Commit a case with at least one range or list arm. Plain arms are
-    /// left to the `case` row.
+    /// Commit range/list cases and grid selectors requiring an alias.
     pub fn attempt_case_ranges(&mut self, pos: i64) -> RowVerdict {
         self.commit_case_ranges(pos as usize).map_or(RowVerdict::Next, |stop| RowVerdict::Commit(stop as i64))
     }
@@ -332,6 +331,9 @@ impl Engine {
         }
         let matrix = self.matrix_selector(pos);
         let mut grid = if unit && matrix.is_none() { self.grid_case_selector(pos) } else { None };
+        // The ordinary singleton case row cannot install the grid alias.
+        // Keep the same common-exit and AL liveness checks as for lists.
+        let grid_selector = grid.is_some();
         let mut cell_keys = None;
         if unit && matrix.is_none() && grid.is_none() {
             if let Some(cell) = self.cell_matrix(pos as i64, 0x8a) {
@@ -533,7 +535,12 @@ impl Engine {
             }))) {
             return None;
         }
-        if !ranged || end > self.ctx.body_end || index(end).is_none() && end != span_end {
+        if !ranged && (!grid_selector || else_addr.is_some()
+            || claim.iter().any(|&at| crate::s1a::shortenable_jump(&v[at])))
+        {
+            return None;
+        }
+        if end > self.ctx.body_end || index(end).is_none() && end != span_end {
             return None;
         }
         // No jump from outside may enter the statement, except at its start.
