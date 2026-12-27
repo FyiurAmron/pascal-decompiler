@@ -1026,6 +1026,7 @@ fn reconstruct_bundle_attempt(
                         }
                         if let Some(record) = block {
                             context.program_gaps.extend(record.integer_gaps.iter().map(|&at| (at, 2)));
+                            context.long_gaps.extend(record.long_gaps.iter().copied());
                         }
                         if let (Some(owner), Some(code)) = (block, model.unit_streams.get(paragraph)) {
                             bind_zeroed_gap_words(&mut context, owner, &vars.gaps, code, &mut absolute_lines);

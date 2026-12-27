@@ -665,6 +665,8 @@ pub struct GlobalRecord {
     pub names: IndexMap<i64, (String, String)>,
     /// Only aligned gaps actually declared as Integer in this block.
     pub integer_gaps: Vec<i64>,
+    /// Only aligned gaps actually declared as LongInt in this block.
+    pub long_gaps: Vec<i64>,
     /// Scalar Real fillers support a low-word view, but no subscripting.
     pub real_gaps: Vec<i64>,
     /// Byte array declarations that can anchor indexed absolute views.
@@ -721,10 +723,11 @@ pub(crate) fn render_global_record(
     let mut fields = Vec::new();
     let mut names = IndexMap::new();
     let mut integer_gaps = Vec::new();
+    let mut long_gaps = Vec::new();
     let mut real_gaps = Vec::new();
     let mut array_gaps = Vec::new();
     if items.is_empty() {
-        return Some(GlobalRecord { fields, names, integer_gaps, real_gaps, array_gaps, size: base });
+        return Some(GlobalRecord { fields, names, integer_gaps, long_gaps, real_gaps, array_gaps, size: base });
     }
     let common = gap_filler_types(items.to_vec());
     let padding = padding_filler_offsets(items.to_vec(), skip.clone());
@@ -765,6 +768,8 @@ pub(crate) fn render_global_record(
             } else {
                 if gap == 2 && filler(gap) == "Integer" {
                     integer_gaps.push(cursor);
+                } else if gap == 4 && filler(gap) == "LongInt" {
+                    long_gaps.push(cursor);
                 } else if gap == 6 && filler(gap) == "Real" {
                     real_gaps.push(cursor);
                 } else if gap > 2 && filler(gap) == format!("array[0..{}] of Byte", gap - 1) {
@@ -834,6 +839,8 @@ pub(crate) fn render_global_record(
             } else {
                 if kind == "filler" && size == 2 && spelling == "Integer" {
                     integer_gaps.push(offset);
+                } else if kind == "filler" && size == 4 && spelling == "LongInt" {
+                    long_gaps.push(offset);
                 } else if kind == "filler" && size == 6 && spelling == "Real" {
                     real_gaps.push(offset);
                 } else if kind == "filler" && size > 2 && spelling == format!("array[0..{}] of Byte", size - 1) {
@@ -866,7 +873,7 @@ pub(crate) fn render_global_record(
     if cursor <= base {
         return None;
     }
-    Some(GlobalRecord { fields, names, integer_gaps, real_gaps, array_gaps, size: cursor.checked_sub(base)? })
+    Some(GlobalRecord { fields, names, integer_gaps, long_gaps, real_gaps, array_gaps, size: cursor.checked_sub(base)? })
 }
 
 fn covers_record(items: &[DataItem], base: i64, end: i64, word_only: bool) -> bool {

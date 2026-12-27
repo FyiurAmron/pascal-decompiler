@@ -54,10 +54,24 @@ impl Engine {
         if let Some(stop) = self.immediate_port(pos) { return Some(stop) }
         if let Some(stop) = self.constant_output(pos) { return Some(stop) }
         let code = self.insns.get(pos as usize..)?;
-        let load = code.first()?;
+        let (body, start) = match code.first()?.raw.as_slice() {
+            [0x83, 0x06, a, b, 1] => {
+                let &[0x83, 0x16, c, d, 0] = code.get(1)?.raw.as_slice() else { return None };
+                let name = self.paired_long_target(
+                    u16::from_le_bytes([*a, *b]).into(), u16::from_le_bytes([c, d]).into(),
+                )?;
+                (format!(" Inc({name})"), 2)
+            }
+            _ => (String::new(), 0),
+        };
+        let load = code.get(start)?;
         let (prefix, port) = match load.raw.as_slice() {
-            [0xba, lo, hi] => (1, format!("Port[{}]", u16::from_le_bytes([*lo, *hi]))),
-            [0xa1, lo, hi] => {
+            [0xba, lo, hi] => {
+                let port = u16::from_le_bytes([*lo, *hi]);
+                if start != 0 && port < 256 { return None }
+                (start + 1, format!("Port[{port}]"))
+            }
+            [0xa1, lo, hi] if start == 0 => {
                 let &[5, a, b] = code.get(1)?.raw.as_slice() else { return None };
                 let offset = u16::from_le_bytes([a, b]);
                 if code.get(2)?.raw != [0x8b, 0xd0] || !(3..=32767).contains(&offset) { return None; }
@@ -77,11 +91,12 @@ impl Engine {
                     _ => return None,
                 };
                 let back = tail.get(3)?;
-                if !matches!(back.raw.as_slice(), [0x75, _]) || back.branch_target? != load.addr {
+                if !matches!(back.raw.as_slice(), [0x75, _]) || back.branch_target? != code[0].addr {
                     return None;
                 }
-                (4, format!("  repeat until {port} and {mask} = {expected};"))
+                (4, format!("  repeat{body} until {port} and {mask} = {expected};"))
             }
+            _ if start != 0 => return None,
             ([0xb0, value], [0xee]) => (2, format!("  {port} := {value};")),
             ([0xec], [0x88, 0x46, 0xff]) => {
                 if self.ctx.main_body || self.ctx.compose || self.ctx.frame_locals.contains_key(&1) {
@@ -166,6 +181,50 @@ mod tests {
                 _ => { e.label_addrs.insert(e.insns[13].addr); }
             }
             assert!(e.frame_scale(4).is_none());
+        }
+    }
+
+    #[test]
+    fn counted_poll_uses_paired_longint_accesses() {
+        let mut e = scan(b"\x31\xc0\xa3\x10\x02\xa3\x12\x02\
+            \x83\x06\x10\x02\x01\x83\x16\x12\x02\0\xba\x20\x03\xec\x24\x40\x3c\x40\x75\xec");
+        e.ctx.long_gaps.insert(0x210);
+        assert_eq!(crate::s1b_drive::drive_scan(&mut e, true), Some(true));
+        assert_eq!(e.found.flats[&0].1, ["  F0210 := 0;"]);
+        assert_eq!(e.found.flats[&8].1, ["  repeat Inc(F0210) until Port[800] and 64 = 64;"]);
+    }
+
+    #[test]
+    fn counted_poll_needs_the_carry_and_the_complete_loop() {
+        let mut e = scan(b"\x83\x06\x10\x02\x01\x83\x16\x12\x02\0\
+            \xba\x20\x03\xec\x24\x40\x08\xc0\x75\xec");
+        assert_eq!(e.port_io(0), None);
+        e.ctx.variables.insert(0x210, ("Ticks".into(), "longint".into()));
+        e.insns[1].raw[2] = 0x14;
+        assert_eq!(e.port_io(0), None);
+        e.insns[1].raw[2] = 0x12;
+        e.insns[6].branch_target = Some(10);
+        assert_eq!(e.port_io(0), None);
+        e.insns[6].branch_target = Some(0);
+        assert_eq!(e.port_io(0), Some(7));
+        assert_eq!(e.found.flats[&0].1, ["  repeat Inc(Ticks) until Port[800] and 64 = 0;"]);
+    }
+
+    #[test]
+    fn paired_clear_rejects_split_or_relocated_stores() {
+        for case in 0..6 {
+            let mut e = scan(b"\x31\xc0\xa3\x10\x02\xa3\x12\x02");
+            e.ctx.long_gaps.insert(0x210);
+            match case {
+                0 => e.insns[2].raw[1] = 0x14,
+                1 => e.insns[2].reloc = true,
+                2 => e.ctx.long_gaps.clear(),
+                3 => e.ctx.g_plus = false,
+                4 => { e.ctx.unlifted_sites.insert(5); }
+                _ => { e.label_addrs.insert(5); }
+            }
+            assert_eq!(crate::s1b_drive::drive_scan(&mut e, true), Some(true));
+            assert!(e.found.flats.is_empty());
         }
     }
 

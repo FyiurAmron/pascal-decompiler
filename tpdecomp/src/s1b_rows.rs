@@ -1598,6 +1598,26 @@ impl Engine {
         RowVerdict::Commit(pos + 2)
     }
 
+    pub(crate) fn paired_long_target(&self, low: i64, high: i64) -> Option<String> {
+        if high != low + 2 || high > 0xfffe { return None }
+        if self.ctx.variables.contains_key(&low) {
+            return s1b_help::word_ref_text(&self.ctx, "mem", low, "longint");
+        }
+        self.ctx.long_gaps.contains(&low).then(|| format!("F{low:04X}"))
+    }
+
+    // TPC reuses the cleared AX for both halves of a LongInt.
+    fn paired_zero_store(&mut self, pos: i64, offset: i64) -> Option<i64> {
+        let group = self.insns.get(pos as usize..pos as usize + 3)?;
+        let &[0xa3, lo, hi] = group[2].raw.as_slice() else { return None };
+        let name = self.paired_long_target(offset, u16::from_le_bytes([lo, hi]).into())?;
+        if !self.ctx.g_plus || group[1..].iter().any(|i| self.label_addrs.contains(&i.addr)) {
+            return None;
+        }
+        let stop = self.straight_group(pos, 3)?;
+        self.commit_line(pos, stop, format!("  {name} := 0;"))
+    }
+
     /// Twin of `attempt_word_zero`.
     pub fn attempt_word_zero(&mut self, pos: i64) -> RowVerdict {
         let Some((offset, byte_length)) =
@@ -1605,6 +1625,9 @@ impl Engine {
         else {
             return RowVerdict::Next;
         };
+        if let Some(stop) = self.paired_zero_store(pos, offset) {
+            return RowVerdict::Commit(stop);
+        }
         if self.jumpers.contains_key(&self.insns[pos as usize + 1].addr) {
             return RowVerdict::Next;
         }
@@ -4405,6 +4428,12 @@ impl Engine {
         }
         let stop = stop.unwrap();
         let entry = self.ctx.variables.get(&lo);
+        // LongInt gaps have declarations outside the variable map. The
+        // long_arith row precedes word_zero, so Skip would hide the clear.
+        if op == "=" && entry.is_none() {
+            return self.paired_zero_store(pos, lo)
+                .map_or(RowVerdict::Skip, RowVerdict::Commit);
+        }
         if entry.is_none_or(|entry| entry.1 != "longint") {
             return RowVerdict::Skip;
         }

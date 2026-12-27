@@ -285,6 +285,8 @@ pub struct SpanCtx {
     /// Two-byte array tails of odd-address fillers. Keep separate from Integer gaps.
     pub word_array_gaps: std::collections::HashSet<i64>,
     pub real_gaps: std::collections::HashSet<i64>,
+    /// This unit's LongInt fillers, usable only with paired word accesses.
+    pub long_gaps: std::collections::HashSet<i64>,
     /// Exclusive end of a verified DS:0002 prefix in a trial source unit.
     pub linked_prefix_end: Option<i64>,
     /// Absolute views of existing storage needed by recovered statements.
