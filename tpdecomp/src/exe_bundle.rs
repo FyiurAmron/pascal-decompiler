@@ -322,6 +322,7 @@ fn reconstruct_bundle_attempt(
     let mut object_entry_names = HashSet::new();
     let system_range = system_data_range(&image, layout.data_paragraph);
     let mut prefix_readers = Vec::new();
+    let mut filler_readers = Vec::new();
     let prefix_system = system_range.as_ref().filter(|range| range.start >= 8 && tpu_dir.is_some()
         && !trial_low_prefix).and_then(|range| {
         libraries.values().find_map(|library| {
@@ -1062,6 +1063,11 @@ fn reconstruct_bundle_attempt(
                     let prefix_end = prefix_system.as_ref().map(|provider| provider.data_prefix.len() as i64)
                         .filter(|&end| !audit_only && unit.objects.is_none()
                             && low_data::reads_prefix_data(&unit.bodies, end));
+                    let filler = prefix_end.and_then(|end| {
+                        let (_, declarations, ..) = data_plan.as_ref()?;
+                        let (owner, start, size) = low_data::real_filler(&unit.bodies, declarations, *paragraph, end)?;
+                        (!context.program_gaps.contains_key(&start)).then_some((owner, start, size))
+                    });
                     jobs.push(move || {
                         let total = unit.layout.starts.len();
                         let render = |ctx, report: &mut crate::bundle_render::UnitAudit, memo: &mut UnitCache| emit_independent_unit(
@@ -1069,16 +1075,24 @@ fn reconstruct_bundle_attempt(
                             source_implementation, system, aliases, tables, relay_names,
                             report, &absolute_lines, numeric_low, memo,
                         );
+                        let rerender = |trial| {
+                            let mut report = crate::bundle_render::UnitAudit::default();
+                            let result = render(trial, &mut report, &mut UnitCache::default())?;
+                            (report.declined.is_empty() && report.park_reason.is_none()).then_some(result.source)
+                        };
                         let alternate = prefix_end.and_then(|end| {
                             let mut trial = context.clone();
                             trial.linked_prefix_end = Some(end);
-                            let mut report = crate::bundle_render::UnitAudit::default();
-                            let result = render(trial, &mut report, &mut UnitCache::default())?;
-                            (report.declined.is_empty() && report.park_reason.is_none()
-                                && low_data::uses_prefix_view(&result.source)).then_some(result.source)
+                            rerender(trial).filter(|text| low_data::uses_prefix_view(text))
+                        });
+                        let ordinary = filler.and_then(|gap @ (_, start, size)| {
+                            alternate.as_ref()?;
+                            let mut trial = context.clone();
+                            trial.program_gaps.insert(start, size);
+                            Some((gap, rerender(trial)?))
                         });
                         let source = render(context, &mut audit, &mut cache);
-                        (paragraph, group.len(), file, total, source, audit, cache, alternate)
+                        (paragraph, group.len(), file, total, source, audit, cache, alternate, ordinary)
                     });
                 } else {
                     count.blocked = true;
@@ -1095,7 +1109,9 @@ fn reconstruct_bundle_attempt(
         let probe = data_plan.as_ref().filter(|_| main_owner).map(|(model, ..)| model);
         let no_record = probe.is_some_and(|model| !model.can_host_record());
         let mut complete_objects = Vec::new();
-        for (paragraph, members, file, total, source, audit, cache, alternate) in crate::parallel::ordered(jobs, 4, |job| job()) {
+        for (paragraph, members, file, total, source, audit, cache, alternate, ordinary)
+            in crate::parallel::ordered(jobs, 4, |job| job())
+        {
             caches.insert(*paragraph, cache);
             let count = span_counts.get_mut(&file).unwrap();
             let Some(source) = source else {
@@ -1133,6 +1149,10 @@ fn reconstruct_bundle_attempt(
                 }
                 audits.entry(file).or_default().push_str(&source.parked(total, reason));
             } else {
+                if let Some((gap, ordinary)) = ordinary {
+                    filler_readers.push((*paragraph, gap, crate::unit_text::fold_long_headers(&source.source),
+                        crate::unit_text::fold_long_headers(&ordinary)));
+                }
                 if let Some(alternate) = alternate {
                     prefix_readers.push((file, crate::unit_text::fold_long_headers(&source.source),
                         crate::unit_text::fold_long_headers(&alternate)));
@@ -1546,6 +1566,18 @@ fn reconstruct_bundle_attempt(
                 }
             }
             files.low_prefix_trial = Some(Box::new(trial));
+            // The initialized trial already has its own owner and uses graph.
+            // Only the ordinary plan needs to import provisional storage.
+            for (reader, (owner, start, size), original, alternate) in filler_readers {
+                if decoded.contains(&reader) && decoded.contains(&owner)
+                    && low_data::import_real_filler(
+                        &mut files.sources, &main, &main_symbols.code_units, &demoted,
+                        reader, owner, start, size, &original, &alternate,
+                    ).is_some()
+                {
+                    break;
+                }
+            }
         }
     }
     Ok((files, changes, names, can_trial_low_prefix))

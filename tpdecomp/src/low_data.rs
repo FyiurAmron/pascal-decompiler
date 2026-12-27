@@ -1,7 +1,8 @@
 //! One initialized DS prefix with overlapping short-string table views.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write;
+use indexmap::IndexMap;
 
 use crate::{bundle_data, m1, mz::Mz, s1b::SpanCtx};
 
@@ -65,23 +66,156 @@ pub(crate) fn reads_prefix_data(bodies: &crate::exe::LinkedUnitBodies, end: i64)
             return at >= 2 && at + 2 <= end && !words[0].reloc && words[1].raw.first() == Some(&0x8a)
                 && words[2].raw == [0x98];
         }
-        let [0x8b, 0x85, lo, hi] = *words[0].raw.as_slice() else { return false };
-        let at = i64::from(u16::from_le_bytes([lo, hi]));
-        at >= 2 && at + 6 <= end && words.iter().zip([0x85, 0x9d, 0x95]).enumerate()
-            .all(|(i, (ins, reg))| {
-                let [lo, hi] = ((at + 2 * i as i64) as u16).to_le_bytes();
-                !ins.reloc && ins.raw == [0x8b, reg, lo, hi]
-            })
+        indexed_real(words, 2, end)
     }))
+}
+
+fn indexed_real(words: &[crate::s6::MInsn], start: i64, end: i64) -> bool {
+    let [0x8b, 0x85, lo, hi] = *words[0].raw.as_slice() else { return false };
+    let at = i64::from(u16::from_le_bytes([lo, hi]));
+    at >= start && at + 6 <= end && words.iter().zip([0x85, 0x9d, 0x95]).enumerate()
+        .all(|(i, (ins, reg))| {
+            let [lo, hi] = ((at + 2 * i as i64) as u16).to_le_bytes();
+            !ins.reloc && ins.raw == [0x8b, reg, lo, hi]
+        })
+}
+
+/// A provisional gap is usable only if the whole Real load belongs to it.
+/// Restrict the extra render to the last array before the System data.
+pub(crate) fn real_filler(
+    bodies: &crate::exe::LinkedUnitBodies, declarations: &crate::bundle_data::BundleDeclarations,
+    reader: i64, end: i64,
+) -> Option<(i64, i64, i64)> {
+    let mut gaps = declarations.units.iter().flat_map(|(&owner, record)| {
+        record.array_gaps.iter().map(move |&(start, size)| (owner, start, size))
+    }).filter(|&(_, start, size)| start >= 2 && size >= 6 && start + size == end);
+    let gap @ (owner, start, _) = gaps.next()?;
+    (owner < reader && gaps.next().is_none() && bodies.procedures.iter().any(|body| {
+        body.instructions.windows(3).any(|words| indexed_real(words, start, end))
+    })).then_some(gap)
 }
 
 pub(crate) fn uses_prefix_view(source: &str) -> bool {
     source.lines().any(|line| line.ends_with(" absolute LinkedDataPrefix;"))
 }
 
+/// Close one implementation cycle. TPC visits the dependencies of the
+/// first member before returning to it. Require the existing link-order
+/// solver to restore paragraph order with just the adjacent main swap.
+pub(crate) fn import_real_filler(
+    sources: &mut IndexMap<String, String>, main: &str, units: &IndexMap<i64, (String, String)>,
+    demoted: &HashMap<i64, String>, reader: i64, owner: i64, start: i64, size: i64,
+    original: &str, alternate: &str,
+) -> Option<()> {
+    use crate::bundle_plan::{fix_link_order, unit_uses};
+    let reader = &units.get(&reader)?.0;
+    let owner = &units.get(&owner)?.0;
+    let file = format!("{reader}.PAS");
+    let (public, private, head) = unit_uses(sources.get(&format!("{owner}.PAS"))?);
+    let anchor = format!("F{start:04X}");
+    let field = format!("  {anchor}: array[0..{}] of Byte;", size - 1);
+    if !private.contains(reader) || public.contains(reader) || !head.lines().any(|s| s.starts_with(&field)) {
+        return None;
+    }
+    let current = sources.get(&file)?;
+    let (interface, _) = current.split_once("\nimplementation\n")?;
+    let body = changed_implementation(current, original, alternate, |after| {
+        after.contains(&format!(" of Real\n  end absolute {anchor};"))
+            || after.contains(&format!(" of Real absolute {anchor};"))
+    })?;
+    let (public, private, _) = unit_uses(current);
+    if public.iter().chain(&private).any(|name| name.eq_ignore_ascii_case(owner)) {
+        return None;
+    }
+    // The link-order solver sees the graph after adding the import.
+    // Reject a competing name in the reader or its existing dependencies.
+    let mentions_anchor = |text: &str| text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .any(|word| word.eq_ignore_ascii_case(&anchor));
+    if mentions_anchor(current) || public.iter().chain(&private).any(|unit| {
+        sources.get(&format!("{unit}.PAS")).is_some_and(|source| mentions_anchor(unit_uses(source).2))
+    }) {
+        return None;
+    }
+    // Keep existing imports last so they retain precedence over the new one.
+    let body = match body.strip_prefix("uses ") {
+        Some(rest) => format!("uses {owner}, {rest}"),
+        None => format!("uses {owner};\n{body}"),
+    };
+    if body.lines().next()?.len() > 120 { return None; }
+    let mut program = sources.get(main)?.clone();
+    let (order, _, _) = unit_uses(&program);
+    let index = order.iter().position(|name| name == reader)?;
+    if order.get(index + 1)? != owner { return None; }
+    let expected = program.replacen(&format!("{reader}, {owner}"), &format!("{owner}, {reader}"), 1);
+    let replacement = format!("{interface}\nimplementation\n{body}");
+    let mut trial = sources.clone();
+    trial.shift_remove(main);
+    trial.insert(file.clone(), replacement.clone());
+    if !fix_link_order(&mut trial, &mut program, units, demoted) || program != expected
+        || trial[&file] != replacement
+        || trial.iter().any(|(name, text)| name != &file && text != &sources[name])
+    {
+        return None;
+    }
+    sources[&file] = replacement;
+    sources[main] = program;
+    Some(())
+}
+
+#[test]
+fn real_filler_needs_a_complete_unrelocated_load() {
+    let mut words = crate::s6::disassemble_rs(
+        &[0x8b, 0x85, 32, 0, 0x8b, 0x9d, 34, 0, 0x8b, 0x95, 36, 0], 0, &Default::default(),
+    );
+    assert!(indexed_real(&words, 32, 38));
+    assert!(!indexed_real(&words, 33, 39));
+    assert!(!indexed_real(&words, 32, 37));
+    words[1].reloc = true;
+    assert!(!indexed_real(&words, 32, 38));
+}
+
+#[test]
+fn real_import_only_swaps_adjacent_cycle_members() {
+    let units = IndexMap::from([(1, ("Data".into(), String::new())), (2, ("Reader".into(), String::new()))]);
+    let old = "unit Reader;\ninterface\nimplementation\nprocedure P;\nbegin\n  Old;\nend;\nend.\n";
+    let new = old.replace("begin\n  Old;", "var\n  R: array[0..1] of Real absolute F0020;\nbegin\n  Use(R[I]);");
+    let owner = "unit Data;\ninterface\nvar\n  F0020: array[0..11] of Byte;\nimplementation\nuses Reader;\nend.\n";
+    for (order, data, reader, ok) in [
+        ("Reader, Data", owner.to_owned(), old.to_owned(), true),
+        ("Reader, Other, Data", owner.to_owned(), old.to_owned(), false),
+        ("Reader, Data", owner.replace("0..11", "0..10"), old.to_owned(), false),
+        ("Reader, Data", owner.replace("uses Reader;", ""), old.to_owned(), false),
+        ("Reader, Data", owner.to_owned(), old.replace("procedure P;", "var f0020: Word;\nprocedure P;"), false),
+        ("Reader, Data", owner.to_owned(), old.replace("interface\n", "interface\nuses Other;\n"), false),
+        ("Reader, Data", owner.to_owned(), old.replace("procedure P;",
+            &format!("uses {};\nprocedure P;", "UnitName, ".repeat(12))), false),
+    ] {
+        let mut sources = IndexMap::from([
+            ("App.PAS".into(), format!("program App;\nuses {order};\nbegin end.\n")),
+            ("Data.PAS".into(), data), ("Reader.PAS".into(), reader),
+            ("Other.PAS".into(), "unit Other;\ninterface\nvar F0020: Word;\nimplementation\nend.\n".into()),
+        ]);
+        let before = sources.clone();
+        let result = import_real_filler(&mut sources, "App.PAS", &units, &HashMap::new(), 2, 1, 32, 12, old, &new);
+        assert_eq!(result.is_some(), ok);
+        if ok {
+            assert!(sources["App.PAS"].contains("uses Data, Reader;"));
+            assert!(sources["Reader.PAS"].contains("implementation\nuses Data;"));
+        } else {
+            assert_eq!(sources, before);
+        }
+    }
+}
+
 /// Late public-name and import changes outside the new statements must
 /// survive. Only replace a unique, unchanged region of the implementation.
 pub(crate) fn prefix_implementation(current: &str, original: &str, alternate: &str) -> Option<String> {
+    changed_implementation(current, original, alternate, uses_prefix_view)
+}
+
+fn changed_implementation(
+    current: &str, original: &str, alternate: &str, uses_view: impl Fn(&str) -> bool,
+) -> Option<String> {
     let (_, current) = current.split_once("\nimplementation\n")?;
     let (interface, original) = original.split_once("\nimplementation\n")?;
     let (other, alternate) = alternate.split_once("\nimplementation\n")?;
@@ -90,16 +224,17 @@ pub(crate) fn prefix_implementation(current: &str, original: &str, alternate: &s
     }
     let start: usize = original.split_inclusive('\n').zip(alternate.split_inclusive('\n'))
         .take_while(|(a, b)| a == b).map(|(line, _)| line.len()).sum();
+    let whole = original;
     let original = &original[start..];
     let alternate = &alternate[start..];
     let tail: usize = original.split_inclusive('\n').rev().zip(alternate.split_inclusive('\n').rev())
         .take_while(|(a, b)| a == b).map(|(line, _)| line.len()).sum();
     let before = original.get(..original.len().checked_sub(tail)?)?;
     let after = alternate.get(..alternate.len().checked_sub(tail)?)?;
-    if before.is_empty() || !uses_prefix_view(after) {
+    if before.is_empty() || !uses_view(after) {
         return None;
     }
-    if current.matches(before).count() == 1 {
+    if whole.matches(before).count() == 1 && current.matches(before).count() == 1 {
         return Some(current.replacen(before, after, 1));
     }
     // Late parameter recovery may have rewritten a procedure between
@@ -131,6 +266,10 @@ pub(crate) fn prefix_implementation(current: &str, original: &str, alternate: &s
 #[cfg(test)]
 #[test]
 fn prefix_readers_preserve_intervening_parameter_recovery() {
+    let duplicate = "unit U;\nimplementation\nprocedure A;\n  ReadTable;\nprocedure B;\n  ReadTable;\nend.\n";
+    let live = duplicate.replacen("ReadTable;", "ReadOther;", 1);
+    let trial = duplicate.replacen("ReadTable;", "X: Real absolute LinkedDataPrefix;", 1);
+    assert!(prefix_implementation(&live, duplicate, &trial).is_none());
     let old = "unit U;\nimplementation\nprocedure First;\n  A: Word absolute F0052;\nprocedure Middle;\n  Old;\nprocedure Last;\n  B: Word absolute F0052;\nend.\n";
     let new = old.replace("F0052", "LinkedDataPrefix");
     let live = old.replace("Middle;", "Middle(R: TRecord);").replace("Old;", "Use(R.X);");

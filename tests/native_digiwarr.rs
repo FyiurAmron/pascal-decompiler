@@ -188,6 +188,26 @@ fn linked_prefix_main_is_pascal() {
 }
 
 #[test]
+fn ordinary_real_tables_use_the_declared_gap() {
+    let plan = digiwarr_source_plan();
+    let unit = &plan.sources["TPD174C.PAS"];
+    assert!(unit.contains("implementation\nuses TPD0C6B, "));
+    assert!(unit.contains(concat!(
+        "R02C0: packed record P: array[1..622] of Byte;\n",
+        "    A: array[0..27] of Real\n  end absolute F0052;",
+    )));
+    assert_eq!(unit.matches(concat!(
+        "R0332: packed record P: array[1..4] of Byte;\n",
+        "    A: array[-122..8] of Real\n  end absolute F0052;",
+    )).count(), 2);
+    assert!(unit.contains("R02C0.A[Ord(Fields18[0]) mod 16]"));
+    assert_eq!(unit.matches("R0332.A[").count(), 3);
+    let linked = &plan.low_prefix_trial.as_ref().unwrap().sources;
+    assert!(linked["DIGIWARR.PAS"].contains("TPD19FF, TPD174C, TPD0C6B, TPD0BB0"));
+    assert!(!linked["TPD174C.PAS"].contains("absolute F0052;"));
+}
+
+#[test]
 fn shared_prefix_and_descending_table_use_the_same_owner() {
     let trial = digiwarr_source_plan().low_prefix_trial.as_ref().unwrap();
     assert!(trial.sources["TPD174C.PAS"].contains("LinkedDataPrefix: array[0..869]"));
@@ -353,17 +373,12 @@ fn linked_byte_and_string_results_preserve_the_callers() {
 #[test]
 fn kept_system_refs_ratchet() {
     let files = &digiwarr_source_plan().sources;
-    let mut total = 0;
-    for (file, limit) in [
-        ("DIGIWARR.PAS", 0), ("TPD0176.PAS", 0), ("TPD0BB0.PAS", 0),
-        ("TPD0C6B.PAS", 0), ("TPD174C.PAS", 10), ("TPD19FF.PAS", 0),
-        ("TPD1A2A.PAS", 0),
+    for file in [
+        "DIGIWARR.PAS", "TPD0176.PAS", "TPD0BB0.PAS", "TPD0C6B.PAS",
+        "TPD174C.PAS", "TPD19FF.PAS", "TPD1A2A.PAS",
     ] {
-        let calls = files[file].matches("call TPDR1A34").count();
-        assert!(calls <= limit, "{file}: {calls} > {limit}");
-        total += calls;
+        assert!(!files[file].contains("call TPDR1A34"), "{file}");
     }
-    assert!(total <= 10);
 }
 
 #[test]
@@ -677,8 +692,8 @@ fn digiwarr_link_order_is_paragraph_order() {
     let bundle = digiwarr_bundle();
     let main_uses = bundle.sources["DIGIWARR.PAS"].lines().find(|line| line.starts_with("uses "));
     assert_eq!(main_uses, Some(concat!(
-        "uses TPD1A34, TPD1A2A, Dos, TPD19FF, TPD174C, ",
-        "TPD0C6B, TPD0BB0, TPD0176;",
+        "uses TPD1A34, TPD1A2A, Dos, TPD19FF, TPD0C6B, ",
+        "TPD174C, TPD0BB0, TPD0176;",
     )));
     assert!(!bundle.sources["TPD19FF.PAS"].lines().any(|line| line.starts_with("uses ")));
 }
