@@ -13289,6 +13289,35 @@ at (8, 0) and (25, 0) throughout and are omitted.
   default route retained its 84-difference ledger. The BOMBKI standalone
   splice trial still hit TPC error 124. The BOMBKI Python main smoke
   matched its baseline in 2.717 s wall.
+- 2026-12-27 DIGIWARR.EXE: static TPC 7.0 matched SHA-256
+  `b30b936253dcc7d43d8f7ed370c433e5ac169871edd078d2b1dd5100af332b0d`.
+  The seven linked application sources went from 5,217 assembly lines
+  in 497 blocks at a932d956 to 3,649 in 432. TPD0176 had 1,162 lines,
+  TPD0BB0 41, TPD0C6B 1,662, TPD174C 779 and TPD1A2A 5. The ordinary
+  source plan had 61 gotos and 50 raw System calls (11, 22 and 17 in
+  TPD0176, TPD0C6B and TPD174C); the linked counts were 11, 22 and 7.
+  The P30FF row call now forwards a signed result through P0422.
+  P5CCE and P5EA4 test the byte returned by P5A0B against constant
+  sets, preserving the single evaluation and the exit branches.
+  Static TPC 7.01 reproduced OTCHLAN.EXE with zero assembly lines in
+  its five application sources. BOMBKI `--only-main -v` took 0.439 s.
+  A separate manual P0CB7 trial reproduced the executable by keeping
+  a WITH pointer across a REPEAT loop. The two dynamic set tests
+  then used consecutive 32-byte temporaries. The automatic output
+  still had the set tests in assembly.
+- 2026-12-27 DIGIWARR.EXE: static TPC 7.0 matched the original SHA-256
+  `b30b936253dcc7d43d8f7ed370c433e5ac169871edd078d2b1dd5100af332b0d`.
+  The seven linked application sources went from 6,555 assembly lines
+  in 602 blocks at 6d755f72 to 5,217 in 497. TPD0176 had 1,600 lines,
+  TPD0BB0 41, TPD0C6B 2,628, TPD174C 943 and TPD1A2A 5. The ordinary
+  source plan had 68 gotos and 81 raw System calls (14, 50 and 17 in
+  TPD0176, TPD0C6B and TPD174C); the linked counts were 14, 50 and 7.
+  Following the unit base alias let TPDR0BB0 and its qualified caller
+  use the same named array type. Local buffer arguments enabled the
+  P04E8 and P05AD conversions. P0422 returns a Byte, and P5CCE tests
+  the nested Boolean result and the empty string before returning.
+  The OTCHLAN.EXE ledger matched with zero assembly lines in the five
+  application sources. BOMBKI `--only-main -v` took 0.438 s wall.
 - 2026-12-27 DIGIWARR.EXE: static TPC 7.0 reproduced the executable
   (SHA-256 `b30b936253dcc7d43d8f7ed370c433e5ac169871edd078d2b1dd5100af332b0d`).
   Relative to a81f41d0, the seven linked application sources went from

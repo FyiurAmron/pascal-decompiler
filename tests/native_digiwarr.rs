@@ -82,7 +82,7 @@ fn filename_workspace_is_reused_by_nested_byte_bounds() {
 
 #[test]
 fn digiwarr_goto_ratchet() {
-    gotos::assert_gotos(digiwarr_source_plan(), &[("TPD0176.PAS", 11), ("TPD0C6B.PAS", 38), ("TPD174C.PAS", 19)]);
+    gotos::assert_gotos(digiwarr_source_plan(), &[("TPD0176.PAS", 10), ("TPD0C6B.PAS", 32), ("TPD174C.PAS", 19)]);
 }
 
 #[test]
@@ -188,6 +188,10 @@ fn digiwarr_byte_copies_render() {
     }
     assert!(files["TPD0BB0.PAS"].contains("P044B(TP044BBytes(Pad1));"));
     assert!(files["TPD0176.PAS"].contains("P0464(TP0464Bytes(L904));"));
+    assert!(files["TPD0176.PAS"].contains("TPD0BB0.TPDR0BB0(TTPDR0BB0Bytes(L904), TTPDR0BB0Bytes(Pad1), True);"));
+    assert!(files["TPD0BB0.PAS"].contains("procedure TPDR0BB0(L768: TTPDR0BB0Bytes; L1536: TTPDR0BB0Bytes; A2: Boolean);"));
+    assert!(files["TPD0C6B.PAS"].contains("P04E8(TP04E8Bytes(L1504), TP04E8Bytes(Pad4), False, False);"));
+    assert!(files["TPD0C6B.PAS"].contains("P05AD(TP05ADBytes(Pad2), True);"));
     let main = &files["DIGIWARR.PAS"];
     assert!(main.lines().any(|line| line == "  B85FA := B04A6;"));
     assert!(!main.contains("mov byte ptr [85FAh], al"));
@@ -197,10 +201,22 @@ fn digiwarr_byte_copies_render() {
 }
 
 #[test]
+fn nested_calls_keep_their_result_and_string_arguments() {
+    let files = &digiwarr_source_plan().sources;
+    assert!(files["TPD0176.PAS"].contains("if P0422(L2) <> P0422(L4) then"));
+    for line in ["if P5BCD then Exit;", "P5AD9(L10);", "if L10 = '' then Exit;"] {
+        assert!(files["TPD0C6B.PAS"].lines().any(|s| s.trim() == line), "{line}");
+    }
+}
+
+#[test]
 fn shifted_dispatch_keeps_the_entry_label_and_child_arguments() {
     let files = &digiwarr_source_plan().sources;
     let unit = &files["TPD0176.PAS"];
-    assert!(unit.contains("L35F7:\n  case TriplesA0Left[A0_P357A * 3] of"));
+    assert!(unit.contains("L35F7:\n    case TriplesA0Left[A0_P357A * 3] of"));
+    assert!(unit.contains("P0422(ShortInt(P1EF5(RowsA0_P357A[A0_P357A, 1])))"));
+    assert!(files["TPD0C6B.PAS"].contains("P5A0B := Boolean(P007B);"));
+    assert!(files["TPD0C6B.PAS"].contains("in [13, 84, 116]) then Exit;"));
     for callee in ["P284A", "P289A"] {
         assert!(unit.contains(&format!("{callee}(RowsA0[A0_P357A, 0], True);")));
     }
@@ -278,15 +294,15 @@ fn kept_system_refs_ratchet() {
     let files = &digiwarr_source_plan().sources;
     let mut total = 0;
     for (file, limit) in [
-        ("DIGIWARR.PAS", 0), ("TPD0176.PAS", 14), ("TPD0BB0.PAS", 0),
-        ("TPD0C6B.PAS", 50), ("TPD174C.PAS", 17), ("TPD19FF.PAS", 0),
+        ("DIGIWARR.PAS", 0), ("TPD0176.PAS", 11), ("TPD0BB0.PAS", 0),
+        ("TPD0C6B.PAS", 22), ("TPD174C.PAS", 17), ("TPD19FF.PAS", 0),
         ("TPD1A2A.PAS", 0),
     ] {
         let calls = files[file].matches("call TPDR1A34").count();
         assert!(calls <= limit, "{file}: {calls} > {limit}");
         total += calls;
     }
-    assert!(total <= 81);
+    assert!(total <= 50);
 }
 
 #[test]
