@@ -11,7 +11,7 @@ use std::sync::OnceLock;
 
 use regex::Regex;
 
-/// Count non-comment Pascal and assembler lines in emitted source.
+/// Count non-comment Pascal and assembly lines, including `inline` byte lists.
 pub fn code_ratio(text: &str) -> (usize, usize) {
     static ASM_OPEN: OnceLock<Regex> = OnceLock::new();
     static ASM_END: OnceLock<Regex> = OnceLock::new();
@@ -20,6 +20,8 @@ pub fn code_ratio(text: &str) -> (usize, usize) {
     let mut pascal = 0;
     let mut asm = 0;
     let mut in_asm = false;
+    let mut inline_depth = 0;
+    let mut pending_inline = false;
     let mut comment: Option<&str> = None;
     for line in text.split(['\n', '\r', '\x0b', '\x0c', '\x1c', '\x1d', '\x1e', '\u{85}', '\u{2028}', '\u{2029}']) {
         let mut code = String::new();
@@ -32,12 +34,15 @@ pub fn code_ratio(text: &str) -> (usize, usize) {
             } else if rest.starts_with('\'') {
                 // Two successive quoted pieces also preserve a doubled quote.
                 let end = rest[1..].find('\'').map_or(rest.len(), |index| index + 2);
-                code.push_str(&rest[..end]);
+                // Keep literal-only lines, but hide keywords and parentheses.
+                code.push('\'');
                 rest = &rest[end..];
             } else if let Some(tail) = rest.strip_prefix('{') {
+                code.push(' ');
                 comment = Some("}");
                 rest = tail;
             } else if let Some(tail) = rest.strip_prefix("(*") {
+                code.push(' ');
                 comment = Some("*)");
                 rest = tail;
             } else {
@@ -52,14 +57,76 @@ pub fn code_ratio(text: &str) -> (usize, usize) {
         if in_asm {
             asm += 1;
             in_asm = !code.trim().eq_ignore_ascii_case("end;");
-        } else if opens_asm.is_match(&code) {
+        } else if inline_depth == 0 && opens_asm.is_match(&code) {
             asm += 1;
+            pending_inline = false;
             in_asm = !ends_asm.is_match(&code);
+        } else if inline_line(&code, &mut inline_depth, &mut pending_inline) {
+            asm += 1;
         } else {
             pascal += 1;
         }
     }
     (pascal, asm)
+}
+
+fn inline_line(code: &str, depth: &mut usize, pending: &mut bool) -> bool {
+    static TOKENS: OnceLock<Regex> = OnceLock::new();
+    let tokens = TOKENS.get_or_init(|| Regex::new(r"(?i)\binline\s*(?:\(|$)|[()]").unwrap());
+    // The reserved word can precede its opening parenthesis by several
+    // blank or comment-only lines. Other parentheses belong to Pascal.
+    let mut code = code.trim_start();
+    if std::mem::take(pending) {
+        if let Some(tail) = code.strip_prefix('(') {
+            *depth = 1;
+            code = tail;
+        }
+    }
+    let mut found = *depth != 0;
+    for token in tokens.find_iter(code) {
+        match token.as_str() {
+            ")" => *depth = depth.saturating_sub(1),
+            "(" if *depth == 0 => (),
+            token if token.ends_with('(') => {
+                found = true;
+                *depth += 1;
+            }
+            _ => {
+                found = true;
+                *pending = true;
+            }
+        }
+    }
+    found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::code_ratio;
+
+    #[test]
+    fn inline_counts_byte_lists_and_delimiters_as_assembly() {
+        let text = concat!(
+            "program P;\nbegin\n",
+            "  inline(\n    $90/ { nop ) }\n    { omitted inline() }\n    $90\n  );\n",
+            "  if Ready then InLiNe ($90);\n",
+            "  inline($90); inline(\n    $90);\n",
+            "  asm nop end;\nend.\n",
+        );
+        assert_eq!(code_ratio(text), (3, 8));
+    }
+
+    #[test]
+    fn inline_ignores_literals_comments_and_identifier_suffixes() {
+        let text = concat!(
+            "  WriteLn('''inline('); { inline( }\n",
+            "  NotInline(1);\n",
+            "  inline (* split\n     inline() *)\n",
+            "  (SizeOf(Word)/\n    ')'/ { ) }\n    $90);\n",
+            "  WriteLn('done');\n",
+        );
+        assert_eq!(code_ratio(text), (3, 4));
+    }
 }
 
 fn openers_re() -> &'static Regex {
