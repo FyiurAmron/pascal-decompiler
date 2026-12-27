@@ -79,6 +79,68 @@ fn owner_zero_extends_a_row_byte_for_a_word_child() {
 }
 
 #[test]
+fn owner_passes_a_word_local_before_the_child_link() {
+    let mut ctx = example(false).ctx;
+    let bytes = b"\xff\x76\xfa\x55\xe8\xe9\xff";
+    ctx.body_end = ctx.body_start + bytes.len() as i64;
+    ctx.frame_locals.insert(6, ("Count".into(), "word".into()));
+    let mut e = Engine::new(disassemble_rs(bytes, ctx.body_start, &Default::default()), ctx, false);
+    assert_eq!(e.attempt_near_call(0), RowVerdict::Next);
+    e.ctx.params.get_mut(&0xce).unwrap()[0].typename = "Word".into();
+    e.ctx.nested_owners.insert(0xce, 0xca);
+    assert_eq!(e.attempt_near_call(0), RowVerdict::Next);
+    e.ctx.nested_owners.insert(0xce, 0xdb);
+    e.label_addrs.insert(e.insns[1].addr);
+    assert_eq!(e.attempt_near_call(0), RowVerdict::Next);
+    e.label_addrs.clear();
+    assert_eq!(e.attempt_near_call(0), RowVerdict::Commit(3));
+    assert_eq!(e.found.flats[&0xde].1, ["  P00CE(Count);"]);
+}
+
+#[test]
+fn sibling_word_argument_needs_the_captured_byte_and_reloaded_link() {
+    let mut ctx = example(true).ctx;
+    let bytes = b"\x8b\x7e\x04\x36\xc4\x7d\x0c\x26\x8a\x05\x30\xe4\x40\x50\x8b\x7e\x04\x57\xe8\xd0\xff";
+    ctx.body_end = ctx.body_start + bytes.len() as i64;
+    ctx.params.insert(0x5a, vec![slot(6, "Word", false), slot(4, "Word", false)]);
+    let mut e = Engine::new(disassemble_rs(bytes, ctx.body_start, &Default::default()), ctx, false);
+    e.ctx.nested_owners.insert(0x5a, 0x72);
+    assert_eq!(e.attempt_near_call(0), RowVerdict::Next);
+    e.ctx.nested_owners.insert(0x5a, 0xc3);
+    e.label_addrs.insert(e.insns[6].addr);
+    assert_eq!(e.attempt_near_call(0), RowVerdict::Next);
+    e.label_addrs.clear();
+    assert_eq!(e.attempt_near_call(0), RowVerdict::Commit(9));
+    assert_eq!(e.found.flats[&0x75].1, ["  P005A(A0 + 1);"]);
+}
+
+#[test]
+fn sibling_word_result_requires_signed_bounds_and_a_common_join() {
+    let mut ctx = example(true).ctx;
+    let bytes = b"\x8b\x7e\x04\x57\xe8\xc4\xff\x89\x46\xfc\x83\x7e\xfc\x01\x7c\x18\
+                  \x8b\x7e\x04\x36\xc4\x7d\x0c\x26\x8a\x45\x07\x30\xe4\x3b\x46\xfc\
+                  \x7c\x06\x8a\x46\xfc\x26\x88\x05";
+    ctx.body_end = ctx.body_start + bytes.len() as i64;
+    ctx.params.insert(0x40, vec![slot(4, "Word", false)]);
+    ctx.results.insert(0x40, "Word".into());
+    ctx.frame_locals.insert(4, ("N".into(), "integer".into()));
+    let mut e = Engine::new(disassemble_rs(bytes, ctx.body_start, &Default::default()), ctx, false);
+    e.insns[5].branch_target = Some(e.ctx.body_end - 3);
+    assert_eq!(e.attempt_near_call(0), RowVerdict::Next);
+    e.insns[5].branch_target = Some(e.ctx.body_end);
+    e.insns[11].raw[0] = 0x72;
+    assert_eq!(e.attempt_near_call(0), RowVerdict::Next);
+    e.insns[11].raw[0] = 0x7c;
+    assert_eq!(e.attempt_near_call(0), RowVerdict::Commit(14));
+    assert_eq!(e.found.flats[&0x75].1, [
+        "  N := Integer(P0040);",
+        "  if N >= 1 then begin",
+        "    if Ord(PChar(@A0)[7]) >= N then A0 := Byte(N);",
+        "  end;",
+    ]);
+}
+
+#[test]
 fn sibling_results_keep_the_store_width() {
     for (tail, text) in [
         (&b"\x8b\x7e\x04\x57\xe8\xac\xff\x88\x46\xff"[..], "  N := Ord(P0040(RowsA0[A0, 0]));"),

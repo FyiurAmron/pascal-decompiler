@@ -8,6 +8,8 @@ use crate::s6::MInsn;
 mod self_index_words;
 #[path = "guarded_sibling.rs"]
 mod guarded_sibling;
+#[path = "sibling_word.rs"]
+mod sibling_word;
 
 const PARENT: [u8; 3] = [0x8b, 0x7e, 4];
 
@@ -87,17 +89,17 @@ impl Engine {
     }
 
     fn row_callee(&self, call: &MInsn, owner: i64, inner: bool, arity: usize) -> Option<String> {
-        self.row_target(call, owner, inner, arity, None)
+        self.row_target(call, owner, inner.then_some("Boolean"), arity, None)
     }
 
-    fn row_target(&self, call: &MInsn, owner: i64, inner: bool, arity: usize, last: Option<&str>) -> Option<String> {
+    fn row_target(&self, call: &MInsn, owner: i64, result: Option<&str>, arity: usize, last: Option<&str>) -> Option<String> {
         let target = call.branch_target?;
         let slots = self.ctx.params.get(&target)?;
         let (link, args) = slots.split_last()?;
         if !matches!(call.raw.as_slice(), [0xe8, _, _])
             || self.ctx.nested_owners.get(&target) != Some(&owner)
             || !self.span_set.contains(&target) || target >= self.own_start()?
-            || self.ctx.results.get(&target).map(String::as_str) != inner.then_some("Boolean")
+            || self.ctx.results.get(&target).map(String::as_str) != result
             || self.ctx.declined_calls.contains_key(&call.addr)
             || !link.is_link || link.offset != 4 || link.size != 2 || link.is_result || link.is_var
             || args.len() != arity || args.iter().rev().enumerate().any(|(i, s)| {
@@ -168,12 +170,31 @@ impl Engine {
 
     pub(super) fn self_index_call(&mut self, pos: i64) -> Option<i64> {
         let rest = self.insns.get(pos as usize..)?;
+        // G+ pushes a Word local directly before the child's static link,
+        // without the AX widening used for a byte from a row.
+        if rest.first()?.raw.first() == Some(&0xff) && rest.get(1)?.raw == [0x55] {
+            let depth = self.frame_disp(pos, 0xff, 6)?;
+            if depth <= 128 && rest[0].raw.len() != 3
+                || pos > 0 && !self.consumed.contains(&(pos - 1))
+                    && self.insns[pos as usize - 1].id == crate::x86_ids::X86_INS_PUSH
+            {
+                return None;
+            }
+            let local = self.scalar_local_text(-depth, &["word"])?;
+            let procedure = self.row_target(rest.get(2)?, self.own_start()?, None, 1, Some("Word"))?;
+            let stop = self.straight_group(pos, 3)?;
+            self.far_span(pos, stop)?;
+            return self.commit_line(pos, stop, format!("  {procedure}({local});"));
+        }
         if rest.first()?.raw.first() == Some(&0x8a) {
             return self.self_index_words(pos);
         }
         let outer = rest.first()?.raw == PARENT;
         if outer && rest.get(2)?.raw.starts_with(&[0x26, 0x80]) {
             return self.guarded_sibling(pos);
+        }
+        if outer && (rest.get(1)?.raw == [0x57] || rest.get(4)?.raw == [0x40]) {
+            return self.sibling_word(pos);
         }
         if rest[0].raw == [0x26, 0x8a, 5] {
             return self.sibling_row_store(pos, true);
@@ -187,7 +208,7 @@ impl Engine {
             if clear.raw != [0x30, 0xe4] || push.raw != [0x50] || link.raw != [0x55] {
                 return None;
             }
-            let procedure = self.row_target(call, self.own_start()?, false, 1, Some("Word"))?;
+            let procedure = self.row_target(call, self.own_start()?, None, 1, Some("Word"))?;
             let stop = at + 4;
             self.far_span(pos, stop)?;
             let line = format!("  {procedure}({field});");
@@ -290,7 +311,7 @@ impl Engine {
             format!("  {procedure}({}, {value});", arg(column))
         } else if count == 12 {
             if code[10].raw != [0x55] { return None; }
-            let procedure = self.row_target(&code[11], owner, false, 2, Some("Boolean"))?;
+            let procedure = self.row_target(&code[11], owner, None, 2, Some("Boolean"))?;
             let slots = self.ctx.params.get(&code[11].branch_target?)?;
             let flag = crate::s1b_help::immediate_argument(crate::s1b_help::push_immediate(&code[9])?, &slots[1])?;
             format!("  {procedure}({}, {flag});", arg(column))

@@ -20,7 +20,7 @@ impl Engine {
         let base = self.far_base(pos)?;
         if base.hops != 1 || !base.is_var || base.typename != "Byte" { return None }
         let owner = *self.ctx.nested_owners.get(&self.own_start()?)?;
-        let procedure = self.row_target(call, owner, false, 1, Some("Word"))?;
+        let procedure = self.row_target(call, owner, None, 1, Some("Word"))?;
         let line = format!("  {procedure}({} + 1);", base.name);
         let stop = self.straight_group(pos + 4, 7)?;
         self.far_span(pos, stop)?;
