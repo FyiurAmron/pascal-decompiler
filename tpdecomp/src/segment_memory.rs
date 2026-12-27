@@ -10,6 +10,12 @@ fn raw(code: &[MInsn], at: usize) -> Option<&[u8]> {
     Some(&code.get(at)?.raw)
 }
 
+fn offset_bias(bytes: &[u8]) -> Option<u16> {
+    let &[5, lo, hi] = bytes else { return None };
+    let bias = u16::from_le_bytes([lo, hi]);
+    (128..=32767).contains(&bias).then_some(bias)
+}
+
 fn segment(code: &[MInsn], at: usize) -> Option<u16> {
     if raw(code, at + 1)? != [0x50] {
         return None;
@@ -37,26 +43,24 @@ impl Engine {
             [0xbf, lo, hi] if *lo != 0 || *hi != 0 => {
                 (u16::from_le_bytes([*lo, *hi]).to_string(), at + 3)
             }
-            [0x8b, ..] if computed && raw(code, at + 3)? == [0xd1, 0xe0]
-                && raw(code, at + 4)? == [0x8b, 0xf8] =>
-            {
+            [0x8b, ..] if computed && raw(code, at + 4)? == [0x8b, 0xf8] => {
                 let depth = self.frame_disp(at as i64 + 2, 0x8b, 0)?;
                 let (name, kind) = self.ctx.frame_locals.get(&depth)?;
                 if kind != "word" {
                     return None;
                 }
-                (format!("{name} * 2"), at + 5)
+                let offset = match raw(code, at + 3)? {
+                    [0xd1, 0xe0] => format!("{name} * 2"),
+                    add => format!("{name} + {}", offset_bias(add)?),
+                };
+                (offset, at + 5)
             }
             _ if computed => {
                 let (inner, load) = self.mem_address(at + 2, false)?;
                 if raw(code, load)? != [0x26, 0x8b, 5] || raw(code, load + 2)? != [0x8b, 0xf8] {
                     return None;
                 }
-                let [5, lo, hi] = raw(code, load + 1)? else { return None };
-                let bias = u16::from_le_bytes([*lo, *hi]);
-                if !(128..=32767).contains(&bias) {
-                    return None;
-                }
+                let bias = offset_bias(raw(code, load + 1)?)?;
                 (format!("MemW{inner} + {bias}"), load + 3)
             }
             _ => return None,
@@ -134,6 +138,15 @@ impl Engine {
                 }
                 let n = if twice { 2 } else { 1 };
                 (format!("  MemW{dest} := MemW{addr} + {n};"), store + 1)
+            }
+            [0x26, 0x8a, 5] if raw(code, op + 1)? == [0x30, 0xe4] => {
+                raw(code, op + 2)?;
+                let depth = self.frame_disp(op as i64 + 2, 0x89, 0)?;
+                let (name, kind) = self.ctx.frame_locals.get(&depth)?;
+                if !matches!(kind.as_str(), "integer" | "word") {
+                    return None;
+                }
+                (format!("  {name} := Mem{addr};"), op + 3)
             }
             [0x26, load @ (0x8a | 0x8b), 5] => {
                 let word = *load == 0x8b;

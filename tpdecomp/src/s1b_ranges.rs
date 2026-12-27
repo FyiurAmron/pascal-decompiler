@@ -17,6 +17,9 @@ mod word_mask;
 #[path = "remainder_poll.rs"]
 mod remainder_poll;
 
+#[path = "range_alternatives.rs"]
+mod range_alternatives;
+
 #[cfg(test)]
 mod retry_byte_set {
     use super::*;
@@ -165,6 +168,7 @@ impl Engine {
     pub fn attempt_range_test(&mut self, pos: i64) -> RowVerdict {
         self.mask_test(pos).or_else(|| self.repeat_byte_set(pos))
             .or_else(|| self.remainder_poll(pos))
+            .or_else(|| self.range_alternatives(pos))
             .or_else(|| self.commit_range_test(pos))
             .or_else(|| self.signed_pair_store(pos))
             .or_else(|| self.commit_membership(pos))

@@ -150,6 +150,7 @@ impl Engine {
                 .or_else(|| self.bounded_eof_test(pos))
                 .or_else(|| self.last_char_test(pos))
                 .or_else(|| self.captured_limit_test(pos))
+                .or_else(|| self.local_word_exit(pos))
             {
                 return self.commit_while_body(pos, &text, exit, length);
             }
@@ -159,6 +160,21 @@ impl Engine {
         }
         let (text, exit, length) = self.while_test(pos)?;
         self.commit_while_body(pos, &text, exit, length)
+    }
+
+    // A scan between two local Word offsets needs no expression composition.
+    fn local_word_exit(&self, pos: i64) -> Option<Test> {
+        let rows = self.insns.get(pos as usize..pos as usize + 3)?;
+        if self.ctx.compose || !matches!(rows[2].raw.as_slice(), [0x74, _]) {
+            return None;
+        }
+        for (at, op) in [(pos, 0x8b), (pos + 1, 0x3b)] {
+            let depth = self.frame_disp(at, op, 0)?;
+            if self.ctx.frame_locals.get(&depth)?.1 != "word" {
+                return None;
+            }
+        }
+        self.word_pair_test(pos)
     }
 
     // Both arms of the short-circuit test jump over a near exit. The
