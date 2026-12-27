@@ -85,6 +85,8 @@ mod linked_string_tail;
 mod matrix_call;
 #[path = "scaled_byte_store.rs"]
 mod scaled_byte_store;
+#[path = "shifted_rows.rs"]
+mod shifted_rows;
 #[path = "indexed_file.rs"]
 mod indexed_file;
 #[path = "typed_file.rs"]
@@ -9241,6 +9243,9 @@ impl Engine {
     /// Twin of `attempt_byte_table_store`: `T[C] := K`.
     pub fn attempt_byte_table_store(&mut self, pos: i64) -> RowVerdict {
         if self.ctx.g_plus {
+            if let Some(stop) = self.shifted_row_mod(pos) {
+                return RowVerdict::Commit(stop);
+            }
             if let Some(stop) = self.scaled_byte_store(pos) {
                 return RowVerdict::Commit(stop);
             }
@@ -10113,6 +10118,9 @@ impl Engine {
 
     /// Twin of `attempt_num_or`: numeric or-chain if.
     pub fn attempt_num_or(&mut self, pos: i64) -> RowVerdict {
+        if let Some(stop) = self.shifted_row_exit(pos) {
+            return RowVerdict::Commit(stop);
+        }
         if let Some((parts, body, join, length)) = self.field_byte_or(pos) {
             return self.finish_num_or(pos, self.take(pos, length), parts, body, join);
         }
@@ -18033,6 +18041,9 @@ impl Engine {
 
     /// Twin of `attempt_param_call`: recovered-signature call.
     pub fn attempt_param_call(&mut self, pos: i64) -> RowVerdict {
+        if let Some(stop) = self.shifted_pair_call(pos) {
+            return RowVerdict::Commit(stop);
+        }
         if let Some(stop) = self.linked_literal_call(pos) {
             return RowVerdict::Commit(stop);
         }

@@ -206,7 +206,7 @@ impl Engine {
 
     // A six-byte cell has a LongInt followed by a Word. A power-of-two
     // row pitch has its own trailing padding, outside the cell array.
-    fn row_pair_view(&self, base: i64, pitch: i64) -> Option<(String, String)> {
+    pub(crate) fn row_pair_view(&self, base: i64, pitch: i64) -> Option<(String, String)> {
         let mut anchors = self.ctx.arrays.iter().filter_map(|(&start, (name, size))| {
             Some((ByteRows::new(start, *size, base, pitch)?, name.clone()))
         });
