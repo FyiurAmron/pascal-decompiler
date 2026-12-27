@@ -1066,6 +1066,35 @@ mod tests {
     }
 
     #[test]
+    fn boolean_parameter_guards_child_call_and_exit() {
+        let mut ctx = context(&[body(0, &[]), body(64, &[])]);
+        ctx.body_start = 68;
+        ctx.nested_owners.insert(0, 64);
+        let link = &mut ctx.params.get_mut(&0).unwrap()[0];
+        link.is_link = true;
+        ctx.slots = vec![ParamSlotMirror {
+            offset: 6, typename: "Boolean".into(), is_link: false, ..link.clone()
+        }, link.clone()];
+        // Call offset 0, then jump to the epilogue beyond a long fallthrough.
+        let mut bytes = vec![0x80, 0x7e, 6, 0, 0x75, 7, 0x55, 0xe8, 0xb2, 0xff, 0xe9, 160, 0];
+        bytes.extend([0x90; 160]);
+        ctx.body_end = ctx.body_start + bytes.len() as i64;
+        let scan = || Engine::new(
+            crate::s6::disassemble_rs(&bytes, ctx.body_start, &Default::default()), ctx.clone(), false,
+        );
+        let mut e = scan();
+        assert_eq!(e.attempt_param_cond(0), RowVerdict::Commit(2));
+        assert_eq!(e.found.conds[&68].1, "  if not A0 then");
+        assert_eq!(e.consumed.len(), 2);
+        let mut bad = scan();
+        bad.ctx.nested_owners.insert(0, 128);
+        assert_eq!(bad.attempt_param_cond(0), RowVerdict::Next);
+        let mut bad = scan();
+        bad.insns[4].branch_target = Some(ctx.body_end - 1);
+        assert_eq!(bad.attempt_param_cond(0), RowVerdict::Next);
+    }
+
+    #[test]
     fn boolean_parameter_selects_repeated_nested_calls() {
         let mut ctx = context(&[body(0, &[]), body(64, &[])]);
         ctx.body_start = 68;

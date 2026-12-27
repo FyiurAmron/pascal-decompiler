@@ -3947,6 +3947,25 @@ impl Engine {
         self.commit_cond_scoped(Some(got), pos, Some(&text), true, false)
     }
 
+    // A Boolean test can skip a child procedure call followed by Exit.
+    // Validate the static link and leave both statements to their own rows.
+    fn boolean_child_exit(&self, pos: i64) -> Option<()> {
+        let [cmp, skip, push, call, exit, ..] = self.insns.get(pos as usize..)? else { return None };
+        let &[0x80, 0x7e, offset @ 1..=127, 0] = cmp.raw.as_slice() else { return None };
+        let (_, slot) = s1b_help::value_param(&self.ctx, i64::from(offset))?;
+        if slot.typename != "Boolean" || slot.size != 2 || cmp.reloc || skip.reloc || exit.reloc
+            || !matches!(skip.raw.as_slice(), [0x74 | 0x75, 1..=127])
+            || push.raw != [0x55] || self.ctx.declined_calls.contains_key(&call.addr)
+            || skip.branch_target != Some(exit.end()) || exit.end() >= self.ctx.body_end
+            || !matches!(exit.raw.as_slice(), [0xeb, _] | [0xe9, _, _])
+            || exit.branch_target != Some(self.ctx.body_end) || s1a::shortenable_jump(exit)
+        {
+            return None;
+        }
+        self.unit_link_call(pos + 2)?;
+        Some(())
+    }
+
     /// Twin of `attempt_param_cond`.
     pub fn attempt_param_cond(&mut self, pos: i64) -> RowVerdict {
         if let Some(stop) = self.word_pair_equality(pos) {
@@ -4027,7 +4046,8 @@ impl Engine {
             && !first.reloc && !jump.reloc && jump.raw[0] == 0x75
             && s1b_help::value_param(&self.ctx, i64::from(first.raw[2]))
                 .is_some_and(|(_, slot)| slot.typename == "Word" && slot.size == 2)
-            && self.message_escape(pos, got.6);
+            && self.message_escape(pos, got.6)
+            || self.boolean_child_exit(pos).is_some();
         if let Some(tail) = self.threshold_else(pos) {
             let mut scoped = got.clone();
             scoped.6 = tail.1;
