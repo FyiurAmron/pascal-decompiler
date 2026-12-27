@@ -159,6 +159,24 @@ impl Engine {
         Some(format!("  {name} := {base} - Abs({name} + {bias});"))
     }
 
+    // Keep the subtraction grouped: TPC evaluates it in AX before
+    // adding the negative constant on the left.
+    fn biased_integer_update(&self, code: &[MInsn]) -> Option<String> {
+        let [load, sub, add, store, rest @ ..] = code else { return None };
+        let &[0x2d, lo, hi] = sub.raw.as_slice() else { return None };
+        let bias = i16::from_le_bytes([lo, hi]);
+        let &[5, lo, hi] = add.raw.as_slice() else { return None };
+        let base = i16::from_le_bytes([lo, hi]);
+        let d = frame_operand(load, 0x8b)?;
+        if bias < 3 || !(-32767..=-3).contains(&base)
+            || d != frame_operand(store, 0x89)? || !update_flags_dead(rest, true)
+        {
+            return None;
+        }
+        let name = self.scalar_slot(d, "integer")?;
+        Some(format!("  {name} := {base} + ({name} - {bias});"))
+    }
+
     fn integer_param_delta(&self, code: &[MInsn]) -> Option<String> {
         let [load, delta, store, rest @ ..] = code else { return None };
         let d = frame_operand(load, 0x8b)?;
@@ -306,6 +324,8 @@ impl Engine {
             0x8b if w.get(1)?.raw.first() == Some(&0x2b) => (3, self.signed_word_difference(w)?),
             0x8b if w.get(1)?.raw.first() == Some(&5) && w.get(2)?.raw == [0x99] =>
                 (9, self.biased_absolute_update(w)?),
+            0x8b if w.get(1)?.raw.first() == Some(&0x2d) && w.get(2)?.raw.first() == Some(&5) =>
+                (4, self.biased_integer_update(w)?),
             0x8b if matches!(w.get(1)?.raw.first(), Some(5 | 0x2d)) => (3, self.integer_param_delta(w)?),
             0x8b if w.get(1)?.raw == [0x40] => (4, self.add_two(w)?),
             0x69 | 0x6b | 0x8b => self.scaled_word(w)?,
@@ -683,6 +703,28 @@ mod tests {
         assert!(e.frame_scale(0).is_none());
         e.insns[8].raw = vec![0x8b, 0xc2];
         assert!(e.frame_scale(3).is_none());
+    }
+
+    #[test]
+    fn signed_update_preserves_both_immediates_and_the_store() {
+        let code = b"\x8b\x46\xfe\x2d\x28\x00\x05\xcd\xff\x89\x46\xfe";
+        let mut e = scan(code);
+        assert!(e.frame_scale(0).is_none());
+        e.ctx.frame_locals.get_mut(&2).unwrap().1 = "integer".into();
+        assert_eq!(e.attempt_word_arith(0), RowVerdict::Commit(4));
+        assert_eq!(e.found.flats[&0].1, ["  L2 := -51 + (L2 - 40);"]);
+        for case in 0..5 {
+            let mut e = scan(&[code.as_slice(), &[0x90]].concat());
+            e.ctx.frame_locals.get_mut(&2).unwrap().1 = "integer".into();
+            match case {
+                0 => e.insns[3].raw[2] = 0xfc,
+                1 => e.insns[1].raw[1] = 1,
+                2 => e.insns[2].raw[2] = 0,
+                3 => { e.label_addrs.insert(6); }
+                _ => e.insns[4].mnemonic = "pushf".into(),
+            }
+            assert!(e.frame_scale(0).is_none());
+        }
     }
 
     #[test]

@@ -4,9 +4,14 @@ use crate::s1b::{Engine, STATEMENT_CAP};
 use crate::s1b_help::{self, ImulSource, word_ref_text};
 use crate::s6::MInsn;
 
+fn product(ins: &MInsn) -> Option<(ImulSource, i64)> {
+    let (0, source, k @ 3..=32767) = s1b_help::imul_immediate(ins)? else { return None };
+    (!(k as u16).is_power_of_two()).then_some((source, k))
+}
+
 fn scale(ins: &MInsn) -> Option<i64> {
-    let (0, ImulSource::Register(0), k @ 3..=32767) = s1b_help::imul_immediate(ins)? else { return None };
-    (!(k as u16).is_power_of_two()).then_some(k)
+    let (ImulSource::Register(0), k) = product(ins)? else { return None };
+    Some(k)
 }
 
 fn divisor(ins: &MInsn) -> Option<i64> {
@@ -23,11 +28,36 @@ impl Engine {
         self.straight_group(pos, len)
     }
 
-    // TPC saves the shifted product first, then the partial sum in BX.
-    // The local is unsigned; the widened Byte expression uses signed MOD.
+    // Both sums save the product in BX while computing the unsigned
+    // remainder of the destination local in DX.
+    fn saved_product_sum(&self, code: &[MInsn], store: &MInsn) -> Option<(String, i64)> {
+        let [save, load, clear, cx, div, swap, add, ..] = code else { return None };
+        let [0x8b, operand @ ..] = load.raw.as_slice() else { return None };
+        let (0, ImulSource::Frame(offset)) = s1b_help::index_operand(None, operand)? else { return None };
+        if offset >= 0 || save.raw != [0x8b, 0xd8] || clear.raw != [0x31, 0xd2]
+            || div.raw != [0xf7, 0xf1] || swap.raw != [0x92] || add.raw != [3, 0xc3]
+            || store.raw.first() != Some(&0x89) || store.raw[1..] != load.raw[1..]
+        {
+            return None;
+        }
+        Some((word_ref_text(&self.ctx, "frame", offset, "word")?, divisor(cx)?))
+    }
+
     pub(super) fn frame_offset_sum(&mut self, pos: i64) -> Option<i64> {
         if !self.ctx.g_plus { return None; }
         let code = self.insns.get(pos as usize..)?;
+        if let Some((ImulSource::Frame(row), stride)) = product(code.first()?) {
+            let [0x03, operand @ ..] = code.get(8)?.raw.as_slice() else { return None };
+            let (0, ImulSource::Frame(col)) = s1b_help::index_operand(None, operand)? else { return None };
+            let (local, modulus) = self.saved_product_sum(&code[1..], code.get(9)?)?;
+            let row = word_ref_text(&self.ctx, "frame", row, "word")?;
+            let col = word_ref_text(&self.ctx, "frame", col, "word")?;
+            let line = format!("  {local} := {local} mod {modulus} + {row} * {stride} + {col};");
+            let stop = self.offset_group(pos, 10)?;
+            return self.commit_line(pos, stop, line);
+        }
+        // A widened Byte expression saves the partial sum in BX again
+        // before evaluating its signed MOD.
         let ("param", param, 1) = index_counter_load(code.first()?)? else { return None };
         if code.get(1)?.raw != [0x30, 0xe4] { return None; }
         let arg = word_ref_text(&self.ctx, "frame", param, "byte")?;
@@ -39,26 +69,24 @@ impl Engine {
             }
             _ => (arg, 2),
         };
-        let [shift, mul, save, load, clear, cx, div, swap, add, save_sum, rest @ ..] = &code[width..]
-            else { return None };
+        let [shift, mul, sum @ ..] = &code[width..] else { return None };
+        let [save_sum, rest @ ..] = sum.get(7..)? else { return None };
         let shift = s1b_help::shift_immediate(shift)?;
-        let (0, ("frame", offset)) = reg_load(load)? else { return None };
-        if offset >= 0 || shift.op != "shr" || shift.width != 2 || shift.rm != 0xc0
-            || !(2..=15).contains(&shift.count) || save.raw != [0x8b, 0xd8] || save_sum.raw != save.raw
-            || clear.raw != [0x31, 0xd2] || div.raw != [0xf7, 0xf1] || swap.raw != [0x92]
-            || add.raw != [3, 0xc3] || !code[..width].iter().zip(rest.get(..width)?).all(|(a, b)| a.raw == b.raw)
+        if shift.op != "shr" || shift.width != 2 || shift.rm != 0xc0
+            || !(2..=15).contains(&shift.count) || save_sum.raw != [0x8b, 0xd8]
+            || !code[..width].iter().zip(rest.get(..width)?).all(|(a, b)| a.raw == b.raw)
         {
             return None;
         }
         let [cwd, signed_cx, idiv, exchange, factor, finish, store, ..] = rest.get(width..)? else { return None };
-        if cwd.raw != [0x99] || idiv.raw != [0xf7, 0xf9] || exchange.raw != swap.raw
-            || finish.raw != add.raw || store.raw.first() != Some(&0x89) || store.raw[1..] != load.raw[1..]
+        if cwd.raw != [0x99] || idiv.raw != [0xf7, 0xf9] || exchange.raw != [0x92]
+            || finish.raw != [3, 0xc3]
         {
             return None;
         }
-        let local = word_ref_text(&self.ctx, "frame", offset, "word")?;
-        let line = format!("  {local} := {local} mod {} + ({term} shr {}) * {} + {term} mod {} * {};",
-            divisor(cx)?, shift.count, scale(mul)?, divisor(signed_cx)?, scale(factor)?);
+        let (local, modulus) = self.saved_product_sum(sum, store)?;
+        let line = format!("  {local} := {local} mod {modulus} + ({term} shr {}) * {} + {term} mod {} * {};",
+            shift.count, scale(mul)?, divisor(signed_cx)?, scale(factor)?);
         let stop = self.offset_group(pos, 2 * width + 17)?;
         self.commit_line(pos, stop, line)
     }
@@ -142,7 +170,7 @@ mod tests {
         let mut ctx = SpanCtx {
             g_plus: true, spans: vec![0], body_end: bytes.len() as i64, sub_sp: 8,
             slots: vec![ParamSlotMirror {
-                offset: 6, size: if kind == "Byte" { 2 } else { 4 }, typename: kind.into(),
+                offset: 6, size: if kind == "Pointer" { 4 } else { 2 }, typename: kind.into(),
                 is_var: false, is_link: false, is_result: false, capacity: None,
             }],
             ..Default::default()
@@ -162,6 +190,26 @@ mod tests {
         e.ctx.arrays.insert(0x4da, ("U.Data".into(), 1024));
         assert_eq!(e.frame_pointer_parts(0), Some(4));
         assert_eq!(e.found.flats[&0].1, ["  L6 := Seg(U.Data);", "  L4 := Ofs(U.Data);"]);
+    }
+
+    #[test]
+    fn scaled_frame_word_and_final_add_require_unsigned_offset_update() {
+        let bytes = b"\x69\x46\x06\x2c\x01\x8b\xd8\x8b\x46\xfc\x31\xd2\xb9\x0a\x00\
+            \xf7\xf1\x92\x03\xc3\x03\x46\xfa\x89\x46\xfc\x9c";
+        let mut e = engine(bytes, "Word");
+        assert!(matches!(e.attempt_word_mod(0), crate::s1b::RowVerdict::Commit(10)));
+        assert_eq!(e.found.flats[&0].1, ["  L4 := L4 mod 10 + A0 * 300 + L6;"]);
+        assert!(!e.consumed.contains(&10));
+        for (at, byte) in [(3, 0), (16, 0xf9), (21, 0x4e), (25, 0xf8)] {
+            let mut bad = *bytes;
+            bad[at] = byte;
+            assert_eq!(engine(&bad, "Word").frame_offset_sum(0), None);
+        }
+        assert_eq!(engine(bytes, "Integer").frame_offset_sum(0), None);
+        let mut e = engine(bytes, "Word");
+        e.label_addrs.insert(20);
+        assert_eq!(e.frame_offset_sum(0), None);
+        assert!(e.consumed.is_empty());
     }
 
     #[test]
