@@ -45,41 +45,68 @@ impl Engine {
 
     // Assign(F, Stem + literal + Extension). TPC walks the static links
     // for Stem, then reloads the parent for a copied value parameter.
-    fn captured_filename(&mut self, pos: i64, file: i64) -> Option<RowVerdict> {
-        let file = s1b_help::text_file_name(&self.ctx, file)?;
+    fn captured_filename(&mut self, pos: i64, offset: i64) -> Option<RowVerdict> {
         let code = self.insns.get(pos as usize..)?;
         let (temp, _) = crate::m1::lea_str_arm(code, 3)?;
-        let hops = crate::nested::row::links(&code[6..])?;
-        let at = 6 + hops;
-        let [base, ss, di, copy, _, _, _, append, _, _, _, _, suffix, assign] = code.get(at..at + 14)?
-            else { return None };
-        let &[0x81, 0xc7, lo, hi] = base.raw.as_slice() else { return None };
         if !self.has_link() || temp < 256 || temp != self.ctx.sub_sp
             || self.ctx.frame_locals.keys().chain(self.ctx.param_temps.keys()).any(|&d| d > temp - 256)
-            || ss.raw != [0x16] || di.raw != [0x57]
-            || !self.ctx.system_call(copy, "str_copy") || !self.ctx.system_call(append, "str_append")
-            || !self.ctx.system_call(suffix, "str_append") || !self.ctx.system_call(assign, "file_assign")
         {
             return None;
         }
-        let (stem, _) = self.ancestor_string_slot(hops, i64::from(i16::from_le_bytes([lo, hi])))?;
-        let ("lit", literal, _) = crate::m1::str_chain_arm(code, at as i64 + 4)? else { return None };
+        let (file, stem, at, erase) = if let Some(file) = s1b_help::text_file_name(&self.ctx, offset) {
+            let hops = crate::nested::row::links(&code[6..])?;
+            let at = 6 + hops;
+            let [base, ss, di] = code.get(at..at + 3)? else { return None };
+            let &[0x81, 0xc7, lo, hi] = base.raw.as_slice() else { return None };
+            if ss.raw != [0x16] || di.raw != [0x57] { return None; }
+            let (stem, _) = self.ancestor_string_slot(hops, i64::from(i16::from_le_bytes([lo, hi])))?;
+            (file, stem, at + 3, false)
+        } else {
+            // An untyped local followed by Erase reuses the same file
+            // address. Resolve the indexed stem against the owning frame.
+            if offset >= 0 { return None; }
+            let file = s1b_help::untyped_file_name(&self.ctx, offset)?;
+            let at = 8 + code[6..].iter().take(32).position(|i| i.raw == [0x16])?;
+            let arm = code.get(6..at)?;
+            let stride = arm.iter().find_map(super::outer_string::row_stride)?;
+            let stem = self.outer_row(arm, stride)?.text;
+            if crate::m1::text_file_arm(code, at as i64 + 11)? != (offset, 3)
+                || !self.ctx.system_call(code.get(at + 14)?, "file_erase")
+            {
+                return None;
+            }
+            (file, stem, at, true)
+        };
+        let [copy, _, _, _, append, _, _, _, _, suffix, assign] = code.get(at..at + 11)?
+            else { return None };
+        let helper = if erase { "file_assign_untyped" } else { "file_assign" };
+        if !self.ctx.system_call(copy, "str_copy") || !self.ctx.system_call(append, "str_append")
+            || !self.ctx.system_call(suffix, "str_append") || !self.ctx.system_call(assign, helper)
+        {
+            return None;
+        }
+        let ("lit", literal, _) = crate::m1::str_chain_arm(code, at as i64 + 1)? else { return None };
         let text = s1b_help::pas_string_literal(self.ctx.record_text.get(&literal)?);
-        let disp = self.outer_address_disp(pos + at as i64 + 8)?;
+        let disp = self.outer_address_disp(pos + at as i64 + 5)?;
         let (extension, kind) = self.outer_storage(disp)?;
         let line = format!("  Assign({file}, {stem} + {text} + {extension});");
-        let stop = self.take_rtl(pos, assign.end() - code[0].addr)?;
+        let count = at + if erase { 15 } else { 11 };
+        let stop = self.take_rtl(pos, code[count - 1].end() - code[0].addr)?;
         if kind != "string_copy" || self.ctx.slots.iter().enumerate().any(|(i, slot)| {
             !slot.is_link && !slot.is_result && s1b_help::param_slot_name(i as i64) == extension
-        }) || line.len() > crate::s1b::STATEMENT_CAP || self.straight_group(pos, at + 14)? != stop
-            || code[..at + 14].windows(2).any(|p| p[0].end() != p[1].addr || self.label_addrs.contains(&p[1].addr))
+        }) || line.len() > crate::s1b::STATEMENT_CAP || self.straight_group(pos, count)? != stop
+            || code[..count].windows(2).any(|p| p[0].end() != p[1].addr || self.label_addrs.contains(&p[1].addr))
             || !self.temp_dead_slot(temp, pos, stop) || !self.note_literal(literal)
         {
             return None;
         }
         self.ctx.frame_ws[0] = self.ctx.frame_ws[0].max(1);
         self.ctx.chain_temps.push((temp, 1));
-        self.commit_flat(pos, stop, line);
+        let after_assign = pos + at as i64 + 11;
+        self.commit_flat(pos, after_assign, line);
+        if erase {
+            return Some(self.commit_file_io(after_assign, stop, format!("  Erase({file});")));
+        }
         Some(RowVerdict::Commit(stop))
     }
 
@@ -94,6 +121,17 @@ impl Engine {
         let file = s1b_help::untyped_file_name(&self.ctx, offset)?;
         let at = (pos + skip) as usize;
         let v = self.insns.get(at..)?;
+        if seek && v.first()?.raw.starts_with(&[0xff, 0x36]) {
+            let base = crate::s3::global_long_push(v, 0)?;
+            if !self.is_helper(v.get(2)?, "file_seek") {
+                return None;
+            }
+            let cell = self.file_gap_byte(base, 4)?;
+            let line = format!("  Seek({file}, LongInt((@{cell})^));");
+            let stop = at as i64 + 3;
+            self.check_indexed_file(pos, stop, &line)?;
+            return Some(self.commit_file_io(pos, stop, line));
+        }
         if seek && v.first()?.raw == [0x8b, 0x7e, 4] {
             let field = self.pushed_row_longint(at as i64)?;
             let call = self.insns.get(field.access as usize + 1)?;
@@ -221,7 +259,7 @@ mod tests {
         };
         for (off, name, pops) in [(1, "file_seek", 8), (2, "file_block_read", 14),
             (3, "str_copy", 8), (4, "str_append", 8), (5, "file_assign_untyped", 8),
-            (6, "file_assign", 8)] {
+            (6, "file_assign", 8), (7, "file_erase", 4)] {
             ctx.helpers.insert(off, HelperMirror { name: name.into(), pops, framed: false, note: String::new() });
         }
         for (depth, name, kind) in [(128, "F", "file"), (129, "I", "byte"), (132, "N", "word")] {
@@ -233,6 +271,43 @@ mod tests {
             fields: vec![(0, "pointer".into(), None), (4, "longint".into(), None)],
         });
         Engine::new(crate::s6::disassemble_rs(&code, 0, &Default::default()), ctx, false)
+    }
+
+    #[test]
+    fn untyped_file_reads_a_name_and_position_from_gap_storage() {
+        let mut assign = scan(&[&[0xbf, 0, 3, 0x1e, 0x57, 0x9a, 5, 0, 1, 0]]);
+        assign.ctx.program_gaps.insert(0x300, 20);
+        assert_eq!(assign.attempt_assign(0), RowVerdict::Commit(7));
+        assert_eq!(assign.found.flats[&0].1, ["  Assign(F, String((@F0300[0])^));"]);
+
+        let mut seek = scan(&[&[0xff, 0x36, 18, 3, 0xff, 0x36, 16, 3, 0x9a, 1, 0, 1, 0]]);
+        seek.ctx.program_gaps.insert(0x300, 20);
+        assert_eq!(seek.attempt_seek(0), RowVerdict::Commit(6));
+        assert_eq!(seek.found.flats[&0].1[1], "  Seek(F, LongInt((@F0300[16])^));");
+    }
+
+    #[test]
+    fn gap_file_arguments_require_visible_storage_and_matching_helpers() {
+        for case in 0..4 {
+            let mut assign = scan(&[&[0xbf, 0, 3, 0x1e, 0x57, 0x9a, 5, 0, 1, 0]]);
+            let mut seek = scan(&[&[0xff, 0x36, 18, 3, 0xff, 0x36, 16, 3, 0x9a, 1, 0, 1, 0]]);
+            for e in [&mut assign, &mut seek] {
+                e.ctx.program_gaps.insert(0x300, 20);
+                match case {
+                    0 => e.ctx.linked_prefix_end = Some(0x301),
+                    1 => { e.label_addrs.insert(5); }
+                    2 => e.ctx.system_seg = Some(2),
+                    _ => {}
+                }
+            }
+            if case == 3 {
+                assign.ctx.program_gaps.insert(0x300, 4);
+                seek.ctx.program_gaps.insert(0x300, 19);
+            }
+            assert!(!matches!(assign.attempt_assign(0), RowVerdict::Commit(_)));
+            assert!(!matches!(seek.attempt_seek(0), RowVerdict::Commit(_)));
+            assert!(assign.found.flats.is_empty() && seek.found.flats.is_empty());
+        }
     }
 
     #[test]
@@ -312,6 +387,49 @@ mod tests {
         assert!(matches!(e.attempt_blockrw(0), RowVerdict::Commit(14)));
         assert_eq!(e.found.flats[&0].1[1], "  BlockRead(F, Buffers004A[I].Buf^, 40);");
         assert!(e.ctx.index_views["Buffers004A"].ends_with("absolute P"));
+    }
+
+    #[test]
+    fn indexed_filename_requires_matching_erase_and_declared_stride() {
+        let append = [0x9a, 4, 0, 1, 0];
+        let mut e = scan(&[
+            &[0x8d, 0xbe, 0x80, 0xfe, 0x16, 0x57, 0x8b, 0x7e, 4],
+            &[0x36, 0x8a, 0x85, 0xfc, 0xfe, 0x30, 0xe4, 0x8b, 0xd0],
+            &[0x36, 0x8a, 0x85, 0xfd, 0xfe, 0x30, 0xe4, 3, 0xc2, 0x48],
+            &[0x6b, 0xc0, 13, 3, 0xf8, 0x81, 0xc7, 0xf3, 0xfe, 0x16, 0x57],
+            &[0x9a, 3, 0, 1, 0, 0xbf, 0, 4, 0x0e, 0x57], &append,
+            &[0x8b, 0x7e, 4, 0x81, 0xc7, 0xf0, 0xff, 0x16, 0x57], &append,
+            &[0x9a, 5, 0, 1, 0], FILE, &[0x9a, 7, 0, 1, 0],
+        ]);
+        e.ctx.spans = vec![0];
+        e.ctx.sub_sp = 384;
+        e.ctx.io_bare = true;
+        e.ctx.frame_locals.retain(|&depth, _| depth == 128);
+        e.ctx.slots.push(crate::model::ParamSlotMirror {
+            offset: 4, size: 2, is_var: false, typename: "Word".into(),
+            capacity: None, is_link: true, is_result: false,
+        });
+        e.ctx.nested_owners.insert(0, 100);
+        e.ctx.outer_frames.insert(0, [
+            (16, ("Ext".into(), "string_copy".into())),
+            (256, ("Names".into(), "array:269:13:1".into())),
+            (259, ("Page".into(), "byte".into())),
+            (260, ("Item".into(), "byte".into())),
+        ].into());
+        e.ctx.record_text.insert(0x400, b".".to_vec());
+        e.insns[30].raw[2] = 0x82;
+        assert!(crate::s2::sweep_frame_untyped(&e.insns, &e.helper_names).is_empty());
+        assert_eq!(e.attempt_assign(0), RowVerdict::Next);
+        e.insns[30].raw[2] = 0x80;
+        assert!(crate::s2::sweep_frame_untyped(&e.insns, &e.helper_names).contains(&128));
+        e.insns[14].raw[2] = 12;
+        assert_eq!(e.attempt_assign(0), RowVerdict::Next);
+        assert!(e.found.order.is_empty() && e.ctx.chain_temps.is_empty());
+        e.insns[14].raw[2] = 13;
+        assert_eq!(e.attempt_assign(0), RowVerdict::Commit(34));
+        assert_eq!(e.found.flats[&0].1, ["  Assign(F, Names[Page + Item - 1] + '.' + Ext);"]);
+        assert_eq!(e.found.flats[&e.insns[30].addr].1, ["  Erase(F);"]);
+        assert_eq!(e.ctx.chain_temps, [(384, 1)]);
     }
 
     #[test]

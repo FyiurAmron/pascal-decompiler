@@ -6257,12 +6257,18 @@ impl Engine {
                 self.ctx.record_text.get(&value).unwrap(),
             );
         } else if space == "ds" {
-            let entry = self.ctx.variables.get(&value);
-            if entry.is_none_or(|entry| entry.1 != "string") {
-                return RowVerdict::Abort;
-            }
-            name_text =
-                format!("{}{}", self.ctx.prefix, entry.unwrap().0);
+            name_text = match self.ctx.variables.get(&value) {
+                Some((name, kind)) if kind == "string" => format!("{}{name}", self.ctx.prefix),
+                None if self.ctx.g_plus && untyped && !self.standard_files.contains(&file_off)
+                    && self.is_helper(&self.insns[stop as usize - 1], "file_assign_untyped")
+                    && !self.insns[pos as usize + 1..stop as usize].iter()
+                        .any(|i| self.label_addrs.contains(&i.addr)) =>
+                {
+                    let Some(cell) = self.file_gap_byte(value, 1) else { return RowVerdict::Abort };
+                    format!("String((@{cell})^)")
+                }
+                _ => return RowVerdict::Abort,
+            };
         } else {
             let resolved = self.frame_string(value);
             if resolved.is_none() {
@@ -6270,7 +6276,6 @@ impl Engine {
             }
             name_text = resolved.unwrap().1;
         }
-        let _ = untyped;
         let line = format!(
             "  Assign({}, {name_text});",
             file_name.unwrap()

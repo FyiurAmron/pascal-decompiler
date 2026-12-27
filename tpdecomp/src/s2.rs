@@ -599,6 +599,37 @@ pub fn sweep_frame_untyped(
         .filter(|&offset| offset < 0).map(|offset| -offset).collect()
 }
 
+// A computed filename can put the file outside the short argument
+// window. Erase alone also accepts Text, so require the same local
+// before the string workspace and after the untyped Assign.
+fn erased_local(
+    v: &[MInsn], pos: i64, segment: i64, helpers: &HashMap<i64, String>,
+) -> Option<i64> {
+    let (file, _) = crate::m1::text_file_arm(v, pos + 1)?;
+    if file >= 0 || pos < 10 {
+        return None;
+    }
+    for (delta, name) in [(4, "file_erase"), (-1, "str_append"), (-6, "str_append"), (-10, "str_copy")] {
+        let (seg, target) = v.get((pos + delta) as usize)?.far_call?;
+        if seg != segment || helpers.get(&target)? != name {
+            return None;
+        }
+    }
+    let prefix = &v[..pos as usize - 10];
+    for at in ((pos - 48).max(0)..pos - 10).rev() {
+        let i = &prefix[at as usize];
+        if i.branch_target.is_some() || i.far_call.is_some() {
+            break;
+        }
+        if crate::m1::text_file_arm(prefix, at) == Some((file, 3))
+            && crate::m1::lea_str_arm(prefix, at + 3).is_some_and(|(temp, _)| temp >= 256 - file)
+        {
+            return Some(file);
+        }
+    }
+    None
+}
+
 /// File arms of the untyped helper family within a single span.
 fn untyped_file_arms<'a>(
     v: &'a [MInsn], helper_names: &'a HashMap<i64, String>, system: Option<i64>,
@@ -616,6 +647,11 @@ fn untyped_file_arms<'a>(
             let helper = helper_names.get(&off)?;
             if !is_untyped_file_helper(helper) {
                 return None;
+            }
+            if system.is_none() && helper == "file_assign_untyped" {
+                if let Some(file) = erased_local(v, pos, segment, helper_names) {
+                    return Some(file);
+                }
             }
             // Assign(F, literal) consumes two complete addresses. Do
             // not borrow an earlier procedure's buffer argument across

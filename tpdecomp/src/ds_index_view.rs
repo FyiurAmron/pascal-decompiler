@@ -407,10 +407,21 @@ impl Engine {
     // An untyped Move takes the address of the first byte. Its count
     // can span several declarations in the same data segment.
     pub(crate) fn move_gap_byte(&self, base: i64, count: u16) -> Option<String> {
+        self.gap_byte(base, count, false)
+    }
+
+    // File helpers read a short string by address or a complete LongInt.
+    // Require the length byte or all four position bytes in one array.
+    pub(crate) fn file_gap_byte(&self, base: i64, count: u16) -> Option<String> {
+        self.gap_byte(base, count, true)
+    }
+
+    fn gap_byte(&self, base: i64, count: u16, bounded: bool) -> Option<String> {
         let storage = Storage::find(&self.ctx, base, true)?;
         // Small fillers can be scalars. A linked prefix can replace
         // the filler declaration entirely.
         if !storage.gap || base + i64::from(count) > 65536
+            || (bounded && base + i64::from(count) > storage.start + storage.size)
             || crate::data_layout::gap_filler_type(storage.size, Vec::new()).is_some()
             || self.ctx.linked_prefix_end.is_some_and(|end| storage.start < end)
             || self.ctx.frame_locals.values().chain(self.ctx.outer_frames.values().flat_map(|f| f.values()))
