@@ -43,6 +43,8 @@ No explanations, finished items or narration shall be placed here.
 
 ### 3. General
 
+- Restore or rewrite the 45 probe scripts that Rust comments name but
+  `probes/py` lacks.
 - Check `tools/tpc-aot` synthetic link bytes and compare whole-sweep times
   for `tools/tpc-static`, `tools/tpc-aot` and stock emu2.
 - Probe checked file opens after a genuinely incomplete unit decode.

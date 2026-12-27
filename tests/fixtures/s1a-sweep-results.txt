@@ -1,6 +1,7 @@
 # Pure-Python S1a corpus sweeps, tests/test_s1a_lib.py.
 # @test game setting sampled-count default; rows are index and typed expected result.
 # Omitted positions expect the default listed in their header.
+# Rust matches more than Python in case_test_sweep, local_cmp_cond_sweep.
 # Tuple, list, string and byte results are distinguished.
 # Instruction counts and full stream SHA-256 values:
 # BOMBKI 58836 6db5165423b487eba6bfddbd60dee0c8115e02d18537d6ccc923ee81a6f494fa
@@ -4794,6 +4795,7 @@
 2300	(34302,1191,6)
 @case_test_sweep BOMBKI - 5449 null
 @case_test_sweep OTCHLAN - 4587 null
+207	(108,true,210,506,650)
 266	(40,true,268,654,698)
 286	(41,true,288,702,747)
 307	(123,true,309,751,808)
@@ -4809,6 +4811,7 @@
 490	(66,true,492,1193,1210)
 497	(112,true,499,1214,1227)
 688	(126,true,690,1715,1739)
+700	(94,true,703,1746,2136)
 856	(43,true,858,2140,2255)
 905	(33,true,907,2259,2261)
 908	(48,true,910,2265,2267)
@@ -4849,6 +4852,7 @@
 9320	(0,true,9322,24539,24569)
 11569	(113,true,11571,31017,31040)
 12661	(1,true,12663,34207,34235)
+15053	(28,true,15056,40580,40781)
 15560	(3,true,15562,41988,42058)
 15950	(22,true,15952,42985,43017)
 16041	(3,true,16043,43199,43227)
@@ -5975,6 +5979,7 @@
 12713	(s3:mem,2,4,true,0,s2:je,34355,6)
 16470	(s3:mem,401,0,true,0,s2:je,44564,7)
 17744	(s3:mem,4,127,true,1,s3:jle,48047,6)
+18563	(s3:mem,2438,8,true,1,s3:jne,50355,7)
 18836	(s3:mem,2,0,true,0,s2:je,50995,6)
 24010	(s3:mem,1,249,true,0,s3:jne,64219,6)
 25830	(s3:mem,2265,13,true,0,s3:jae,3430,7)
