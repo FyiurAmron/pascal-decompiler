@@ -386,6 +386,25 @@ mod signed_frame_guards {
     use crate::s1b::{Engine, RowVerdict, SpanCtx};
 
     #[test]
+    fn final_private_call_requires_no_link_or_result() {
+        let mut ctx = SpanCtx {
+            g_plus: true, spans: vec![0, 16], body_start: 16, body_end: 19,
+            ..Default::default()
+        };
+        ctx.params.insert(0, vec![]);
+        let code = crate::s6::disassemble_rs(&[0xe8, 0xed, 0xff], 16, &Default::default());
+        let mut e = Engine::new(code, ctx, false);
+        e.ctx.nested_owners.insert(0, 16);
+        assert_eq!(e.attempt_near_call(0), RowVerdict::Next);
+        e.ctx.nested_owners.clear();
+        e.ctx.results.insert(0, "Byte".into());
+        assert_eq!(e.attempt_near_call(0), RowVerdict::Next);
+        e.ctx.results.clear();
+        assert_eq!(e.attempt_near_call(0), RowVerdict::Commit(1));
+        assert_eq!(e.found.flats[&16].1, ["  P0000;"]);
+    }
+
+    #[test]
     fn adjusted_unsigned_bound_and_store() {
         let build = |suffix: &[u8]| {
             let mut code = vec![0xa0, 0, 1, 0x30, 0xe4, 0x2d, 7, 0];
@@ -4365,11 +4384,25 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// A near call of a program procedure without parameters or a result.
+    /// A near procedure without parameters or a result. In a unit, only
+    /// accept a final call to an earlier private routine without a link.
     fn own_near_call(&self, pos: i64) -> Option<(i64, i64)> {
         let call = crate::span::at(&self.insns, pos);
         let target = call.branch_target?;
-        let plain = self.ctx.compose && call.raw.len() == 3 && call.raw[0] == 0xe8 && !call.reloc
+        // A fresh global assignment also starts a statement: it cannot
+        // consume an AL or AX result from the preceding procedure.
+        let fresh_store = self.insns.get(pos as usize + 1..).is_some_and(|rest| match rest {
+            [load, store, ..] if matches!(load.raw.as_slice(), [0xa1, _, _]) =>
+                matches!(store.raw.as_slice(), [0xa3, _, _]),
+            [store, ..] => matches!(store.raw.as_slice(), [0xc6, 6, _, _, 0 | 1]),
+            _ => false,
+        });
+        let unit_tail = self.ctx.g_plus && !self.ctx.main_body && (call.end() == self.ctx.body_end || fresh_store)
+            && target < self.ctx.body_start && !self.ctx.nested_owners.contains_key(&target)
+            && !self.ctx.declined_calls.contains_key(&call.addr)
+            && !self.ctx.entries.get(&self.ctx.paragraph).is_some_and(|group| group.contains_key(&target))
+            && (pos == 0 || self.insns[pos as usize - 1].raw != [0x0e]);
+        let plain = (self.ctx.compose || unit_tail) && call.raw.len() == 3 && call.raw[0] == 0xe8 && !call.reloc
             && self.span_set.contains(&target) && self.ret_of.get(&target) == Some(&0)
             && !self.ctx.results.contains_key(&target)
             && self.ctx.params.get(&target).is_none_or(|slots| slots.is_empty());
