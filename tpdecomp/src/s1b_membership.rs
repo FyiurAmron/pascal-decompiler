@@ -259,6 +259,11 @@ impl Engine {
             return None;
         }
         let start = pos as usize;
+        if self.insns.get(start)?.raw == [0x8b, 0x7e, 4] {
+            if let Some(stop) = self.captured_pair_retry(pos) {
+                return Some(stop);
+            }
+        }
         if self.insns.get(start)?.raw.first() == Some(&0x8a) {
             if let Some(stop) = self.coordinate_guard(start, start, None) {
                 return Some(stop);
