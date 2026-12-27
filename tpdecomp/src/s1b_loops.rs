@@ -64,6 +64,29 @@ fn signed_limit_before_text_eof_requires_common_exit() {
 
 #[cfg(test)]
 #[test]
+fn unchecked_eof_and_signed_word_limit_share_a_short_exit() {
+    let bytes = [
+        0x8d, 0xbe, 0, 0xff, 0x16, 0x57, 0x9a, 1, 0, 7, 0,
+        8, 0xc0, 0x75, 10, 0x83, 0xbe, 0xfe, 0xfe, 12, 0x7d, 3, 0x90, 0xeb, 0xe7,
+    ];
+    let mut ctx = crate::s1b::SpanCtx {
+        g_plus: true, io_bare: true, rtl_safe: true, system_seg: Some(7), body_end: 25, ..Default::default()
+    };
+    ctx.helpers.insert(1, crate::model::HelperMirror {
+        name: "eof".into(), pops: 4, framed: true, note: String::new(),
+    });
+    ctx.frame_locals.insert(256, ("F".into(), "text".into()));
+    ctx.frame_locals.insert(258, ("I".into(), "word".into()));
+    let mut e = Engine::new(crate::s6::disassemble_rs(&bytes, 0, &Default::default()), ctx, false);
+    e.insns[7].branch_target = Some(23);
+    assert_eq!(e.commit_while(0), None);
+    e.insns[7].branch_target = Some(25);
+    assert_eq!(e.commit_while(0), Some(8));
+    assert_eq!(e.found.conds[&0], (25, "  while not Eof(F) and (Integer(I) < 12) do".into(), 22));
+}
+
+#[cfg(test)]
+#[test]
 fn unchecked_eof_and_byte_limit_need_the_same_near_exit() {
     let mut bytes = vec![
         0x8d, 0xbe, 0, 0xff, 0x16, 0x57, 0x9a, 1, 0, 7, 0,
@@ -289,19 +312,32 @@ impl Engine {
         Some((format!("({count} < {limit}) and {rhs}"), exit, rows[7].end() - rows[0].addr))
     }
 
-    // Both arms of the short-circuit test jump over a near exit. The
-    // common loop check still owns the backward jump and body edges.
+    // Both arms either branch directly to the exit or jump over near
+    // exits. The common loop check owns the backward jump and body edges.
     fn bounded_eof_test(&self, pos: i64) -> Option<Test> {
-        let rows = self.insns.get(pos as usize..pos as usize + 10)?;
+        let rows = self.insns.get(pos as usize..)?;
+        let short = matches!(rows.get(5)?.raw.as_slice(), [0x75, _]);
+        let rows = rows.get(..if short { 8 } else { 10 })?;
         let (file, _) = crate::m1::text_file_arm(rows, 0)?;
         if !self.ctx.io_bare || self.standard_files.contains(&file)
             || !self.ctx.system_call(&rows[3], "eof") || rows[4].raw != [8, 0xc0]
-            || rows[5].raw != [0x74, 3] || rows[8].raw != [0x72, 3]
             || rows.windows(2).any(|p| p[0].end() != p[1].addr)
             || rows.iter().any(|i| i.reloc && i.far_call.is_none() || self.ctx.unlifted_sites.contains(&i.addr))
         {
             return None;
         }
+        let name = s1b_help::text_file_name(&self.ctx, file)?;
+        if short {
+            let exit = rows[5].branch_target?;
+            let &[0x83, 0xbe, lo, hi, limit @ 1..=127] = rows[6].raw.as_slice() else { return None };
+            let disp = i64::from(i16::from_le_bytes([lo, hi]));
+            if disp >= -128 || !matches!(rows[7].raw.as_slice(), [0x7d, _]) || rows[7].branch_target != Some(exit) {
+                return None;
+            }
+            let count = s1b_help::word_signed_text(&self.ctx, "frame", disp, "integer")?;
+            return Some((format!("not Eof({name}) and ({count} < {limit})"), exit, rows[7].end() - rows[0].addr));
+        }
+        if rows[5].raw != [0x74, 3] || rows[8].raw != [0x72, 3] { return None }
         let exit = rows[6].branch_target?;
         for jump in [&rows[6], &rows[9]] {
             if !matches!(jump.raw.as_slice(), [0xe9, _, _]) || jump.branch_target != Some(exit)
@@ -315,7 +351,6 @@ impl Engine {
             &[0x80, 0xbe, lo, hi, n] => (i64::from(i16::from_le_bytes([lo, hi])), n),
             _ => return None,
         };
-        let name = s1b_help::text_file_name(&self.ctx, file)?;
         let count = self.scalar_local_text(disp, &["byte"])?;
         Some((format!("not Eof({name}) and ({count} < {limit})"), exit, rows[9].end() - rows[0].addr))
     }

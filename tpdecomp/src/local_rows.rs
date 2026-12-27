@@ -5,6 +5,7 @@ use super::{Engine, MInsn, SpanCtx, STATEMENT_CAP};
 use crate::frame_layout::{LocalDeclarations, LocalNames};
 use crate::s1b_help::{frame_array_element, imul_immediate, push_immediate, ImulSource};
 
+#[derive(PartialEq, Eq, Hash)]
 pub(super) struct Row {
     folded: i64,
     stride: i64,
@@ -12,6 +13,12 @@ pub(super) struct Row {
 }
 
 impl Row {
+    fn clear(mul: &MInsn, store: &MInsn) -> Option<Self> {
+        let &[0xc6, 0x83, lo, hi, 0] = store.raw.as_slice() else { return None };
+        if mul.reloc || store.reloc || mul.end() != store.addr { return None }
+        Self::new(mul, lo, hi)
+    }
+
     fn new(mul: &MInsn, lo: u8, hi: u8) -> Option<Self> {
         let (7, ImulSource::Frame(d), stride @ 3..=256) = imul_immediate(mul)? else { return None };
         let folded = -i64::from(i16::from_le_bytes([lo, hi]));
@@ -56,12 +63,19 @@ pub(crate) fn declare_rows(code: &[MInsn], ctx: &SpanCtx, decls: &mut LocalDecla
     };
     if captured.is_none() && !locals.values().any(|entry| entry.1 == "text") { return }
     let mut evidence = captured.cloned().unwrap_or_default();
+    // A length-byte clear at the identical indexed address can corroborate
+    // a single capacity-bearing read. Clears alone cannot type a row.
+    let cleared: std::collections::HashSet<_> = code.windows(2)
+        .filter_map(|pair| Row::clear(&pair[0], &pair[1])).collect();
     for window in code.windows(11) {
         let Some((file, row, read)) = io(window, ctx) else { continue };
         if locals.get(&file).is_some_and(|v| v.1 == "text")
             && locals.get(&row.index).is_some_and(|v| matches!(v.1.as_str(), "word" | "integer"))
         {
             evidence.local_io(row.folded, row.stride, read);
+            if read && cleared.contains(&row) {
+                evidence.local_io(row.folded, row.stride, false);
+            }
         }
     }
     evidence.declare(decls, ctx.sub_sp, &[], &[]);
@@ -79,8 +93,8 @@ impl Engine {
         let v = self.insns.get(pos as usize..)?;
         if !self.ctx.g_plus || !matches!(v.first()?.raw.first(), Some(0x6b | 0x69)) { return None }
         let (count, line) = match v.get(1)?.raw.as_slice() {
-            &[0xc6, 0x83, lo, hi, 0] => {
-                let row = Row::new(&v[0], lo, hi)?.element(&self.ctx)?;
+            &[0xc6, ..] => {
+                let row = Row::clear(&v[0], &v[1])?.element(&self.ctx)?;
                 (2, format!("  {row} := '';"))
             }
             &[0x8a, 0x83, lo, hi] => {
@@ -121,16 +135,21 @@ mod tests {
     use crate::model::HelperMirror;
 
     fn example(cap: u8) -> Engine {
+        with_clear(cap, true, 0xdb)
+    }
+
+    fn with_clear(cap: u8, write: bool, low: u8) -> Engine {
         let mut bytes = vec![];
         for (limit, op, ln) in [(cap, 1, 2), (0, 3, 4)] {
+            if !write && op == 3 { continue }
             bytes.extend([
                 0x8d, 0xbe, 0, 0xff, 0x16, 0x57, 0x6b, 0xbe, 0xe2, 0xfe, 9,
                 0x8d, 0xbb, 0xdb, 0xfe, 0x16, 0x57, 0x6a, limit,
                 0x9a, op, 0, 7, 0, 0x9a, ln, 0, 7, 0, 0x9a, 5, 0, 7, 0,
             ]);
         }
-        bytes.extend_from_slice(b"\x6b\xbe\xe2\xfe\x09\xc6\x83\xdb\xfe\x00\
-            \x6b\xbe\xe2\xfe\x09\x8a\x83\xdb\xfe\x30\xe4\x6b\xbe\xe2\xfe\x09\
+        bytes.extend([0x6b, 0xbe, 0xe2, 0xfe, 9, 0xc6, 0x83, low, 0xfe, 0]);
+        bytes.extend_from_slice(b"\x6b\xbe\xe2\xfe\x09\x8a\x83\xdb\xfe\x30\xe4\x6b\xbe\xe2\xfe\x09\
             \x03\xf8\x80\xbb\xdb\xfe\x20\x75\x20\x6b\xbe\xe2\xfe\x09\x8d\xbb\
             \xdb\xfe\x16\x57\x6b\xbe\xe2\xfe\x09\x8a\x83\xdb\xfe\x30\xe4\x50\
             \x6a\x01\x9a\x06\x00\x07\x00\xeb\xc7");
@@ -157,6 +176,15 @@ mod tests {
         declare_rows(&code, &ctx, &mut declarations, &mut locals);
         ctx.frame_locals = locals;
         Engine::new(code, ctx, false)
+    }
+
+    #[test]
+    fn single_read_needs_a_matching_length_byte_clear() {
+        let mut e = with_clear(8, false, 0xdb);
+        assert_eq!(e.frame_readln(0), Some(10));
+        assert_eq!(e.local_row_operation(11), Some(13));
+        assert_eq!(with_clear(8, false, 0xdc).frame_readln(0), None);
+        assert_eq!(with_clear(7, false, 0xdb).frame_readln(0), None);
     }
 
     #[test]
