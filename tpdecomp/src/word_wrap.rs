@@ -8,8 +8,8 @@ impl Engine {
             else { return false };
         let Some(join) = skip.branch_target else { return false };
         let update = match branch.raw.as_slice() {
-            [0x76, _] => 0x08, // > lower bound: Dec
-            [0x73, _] => 0x00, // < upper bound: Inc
+            [0x76 | 0x7e, _] => 0x08, // > lower bound: Dec
+            [0x73 | 0x7d, _] => 0x00, // < upper bound: Inc
             _ => return false,
         };
         let [0xfe, mode, disp @ ..] = step.raw.as_slice() else { return false };
@@ -115,7 +115,10 @@ mod tests {
     #[test]
     fn bounded_byte_step_skips_a_nested_guard() {
         let code = b"\x80\xbe\x00\xff\x00\x76\x06\xfe\x8e\x00\xff\xeb\x0b\x80\xbe\xff\xfe\x00\x76\x04\xfe\x8e\xff\xfe\x90";
-        for (limit, branch, mode, text) in [(0, 0x76, 0x8e, "X > 0"), (12, 0x73, 0x86, "X < 12")] {
+        for (limit, branch, mode, text) in [
+            (0, 0x76, 0x8e, "X > 0"), (12, 0x73, 0x86, "X < 12"),
+            (0, 0x7d, 0x86, "ShortInt(X) < 0"), (255, 0x7e, 0x8e, "ShortInt(X) > -1"),
+        ] {
             let mut bytes = *code;
             bytes[4] = limit;
             bytes[5] = branch;

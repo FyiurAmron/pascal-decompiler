@@ -3192,9 +3192,8 @@ impl Engine {
                 }
             }
         }
-        let bounded_step = entry.1 == "byte" && owned.4 == 0
-            && matches!(owned.5.as_str(), "jbe" | "jae")
-            && (depth <= 128) == (owned.7 == 6)
+        let bounded_step = byte_threshold
+            && matches!(owned.5.as_str(), "jbe" | "jae" | "jle" | "jge")
             && self.byte_step_else(pos);
         let string_split = self.ctx.g_plus && entry.1 == "string" && owned.4 == 0 && owned.2 == 0
             && matches!(owned.5.as_str(), "je" | "jne") && (depth <= 128) == (owned.7 == 6)
@@ -3382,8 +3381,11 @@ impl Engine {
                     && jump.branch_target == Some(self.ctx.body_end)
                     && self.ctx.body_end - jump.end() > 127
             });
-        let stop = self.commit_cond_scoped(Some(owned), pos, cond.as_deref(),
-            exit_ok || empty_exit || bound_exit, false);
+        let step_exit = byte_threshold && owned.2 == 0 && owned.5 == "je"
+            && self.captured_step_exit(pos, owned.6).is_some();
+        let stop = self.commit_cond_scoped(
+            Some(owned), pos, cond.as_deref(), exit_ok || empty_exit || bound_exit || step_exit, false,
+        );
         match stop {
             Some(stop) => RowVerdict::Commit(stop),
             None => RowVerdict::Next,

@@ -60,12 +60,7 @@ impl Engine {
                 return Some(end);
             }
         }
-        let start = self.insns[pos as usize].addr;
-        let end = self.insns[stop as usize - 1].end();
-        if self.take(pos, end - start)? != stop { return None }
-        self.consumed.extend(pos..stop);
-        self.found.flats.insert(start, (end, lines));
-        Some(stop)
+        self.commit_captured_stores(pos, stop, &first.base, lines)
     }
 }
 
@@ -137,6 +132,36 @@ mod tests {
             body.extend([0x99, 0xb9, 4, 0, 0xf7, 0xf9, 0x92, 0x26, 0x88, 0x85, field, 2]);
         }
         example(&body)
+    }
+
+    #[test]
+    fn boolean_skip_reuses_pointer_only_for_a_private_increment() {
+        for case in 0..6 {
+            let mut e = example(&[
+                0x26, 0x8a, 0x45, 8, 0x30, 0xe4, 0x40, 0x99, 0xb9, 100, 0, 0xf7, 0xf9,
+                0x92, 0x26, 0x88, 0x45, 8, 0x80, 0x7e, 6, 0, 0x74, 3, 0x26, 0xfe, 5,
+            ]);
+            e.ctx.slots.insert(0, ParamSlotMirror {
+                offset: 6, size: 2, typename: "Boolean".into(), capacity: None,
+                is_link: false, is_result: false, is_var: false,
+            });
+            e.ctx.ancestor_param_names.insert((128, 0), "Data".into());
+            match case {
+                0 => {
+                    assert_eq!(e.field_remainder(0), Some(13));
+                    assert_eq!(e.found.flats[&0].1[1], "  if A0 then Inc(Data);");
+                    continue;
+                }
+                1 => e.ctx.slots[0].typename = "Byte".into(),
+                2 => e.insns[11].branch_target = Some(e.insns[12].addr),
+                3 => { e.label_addrs.insert(e.insns[10].addr); }
+                4 => { e.label_addrs.insert(e.insns[12].addr); }
+                _ => e.insns[11].raw[0] = 0x75,
+            }
+            assert_eq!(e.field_remainder(0), Some(10));
+            assert_eq!(e.found.flats[&0].1.len(), 1);
+            assert!(!e.consumed.contains(&10));
+        }
     }
 
     #[test]

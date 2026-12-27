@@ -12,9 +12,13 @@ fn captured(base: &Base) -> bool {
 
 impl Engine {
     pub(crate) fn byte_value_slot(&self, offset: i64, size: usize) -> Option<String> {
+        self.ordinal_value_slot(offset, size, "Byte")
+    }
+
+    fn ordinal_value_slot(&self, offset: i64, size: usize, kind: &str) -> Option<String> {
         let (name, slot) = s1b_help::value_param(&self.ctx, offset)?;
         if offset < 6 || offset % 2 != 0 || (offset <= 127) != (size == 3)
-            || slot.size != 2 || slot.typename != "Byte"
+            || slot.size != 2 || slot.typename != kind
             || self.ctx.slots.iter().filter(|s| s.offset < offset + 2
                 && s.offset.saturating_add(s.size) > offset).count() != 1
             || self.ctx.frame_locals.values().any(|(n, _)| n.eq_ignore_ascii_case(&name))
@@ -22,6 +26,49 @@ impl Engine {
             return None;
         }
         Some(name)
+    }
+
+    // TPC 7.0 retains the last store's ES:DI through a Boolean test
+    // and a final Inc. Require the exact skip and no other entry.
+    fn retained_increment(&self, base: &Base, at: i64) -> Option<(i64, String)> {
+        let code = self.insns.get(at as usize..)?;
+        let (index, guard) = match code.first()?.raw.as_slice() {
+            [0x26, 0xfe, 5] => (0, String::new()),
+            [0x80, 0x7e, d, 0] if code.get(1)?.raw == [0x74, 3]
+                && code[1].branch_target == Some(self.ctx.body_end) => {
+                let flag = self.ordinal_value_slot(i64::from(*d), 3, "Boolean")?;
+                if flag.eq_ignore_ascii_case(&base.name) { return None }
+                (2, format!("if {flag} then "))
+            }
+            _ => return None,
+        };
+        let inc = code.get(index)?;
+        let stop = at + index as i64 + 1;
+        if inc.raw != [0x26, 0xfe, 5] || inc.end() != self.ctx.body_end
+            || &self.live_far_base(at)? != base || self.take(at, inc.end() - code[0].addr)? != stop
+        {
+            return None;
+        }
+        self.far_span(base.start, stop)?;
+        let line = format!("  {guard}Inc({});", base.name);
+        (line.len() <= STATEMENT_CAP).then_some((stop, line))
+    }
+
+    pub(crate) fn commit_captured_stores(&mut self, pos: i64, mut stop: i64, base: &Base,
+        mut lines: Vec<String>) -> Option<i64>
+    {
+        let start = self.insns[pos as usize].addr;
+        let end = self.insns[stop as usize - 1].end();
+        if lines.iter().any(|line| line.len() > STATEMENT_CAP) || self.take(pos, end - start)? != stop {
+            return None;
+        }
+        if let Some((next, line)) = self.retained_increment(base, stop) {
+            lines.push(line);
+            stop = next;
+        }
+        self.consumed.extend(pos..stop);
+        self.found.flats.insert(start, (self.insns[stop as usize - 1].end(), lines));
+        Some(stop)
     }
 
     // CBW before the link reload, then a second CBW without reloading DI.
@@ -173,8 +220,10 @@ impl Engine {
         let (stop, lines) = match first.raw.as_slice() {
             [0x8b, 0x7e, 4] => {
                 let base = self.far_base(pos)?;
-                if self.ctx.g_plus && self.insns.get(base.end as usize)?.raw == [0x26, 0x8a, 5] {
-                    if let Some(stop) = self.captured_triple_copy(pos) {
+                if self.ctx.g_plus && matches!(self.insns.get(base.end as usize)?.raw.as_slice(),
+                    [0x26, 0x8a, 5] | [0x26, 0x80, ..])
+                {
+                    if let Some(stop) = self.captured_triple_copy(&base) {
                         return Some(stop);
                     }
                 }
