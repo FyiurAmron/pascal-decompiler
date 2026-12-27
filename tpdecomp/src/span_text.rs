@@ -931,7 +931,7 @@ pub(crate) fn assembler_items(
             Some(context.entries), Some(context.data_symbols), Some(context.data_names),
         ));
         if !unshortenable && matches!(insn.id, X86_INS_INT | X86_INS_INT3) && context.comments {
-            let verdict = " { non-liftable, no pure Pascal spelling }";
+            let verdict = " { interrupt retained in assembly }";
             if text.chars().count() + verdict.len() <= 120 {
                 text.push_str(verdict);
             }
