@@ -122,6 +122,51 @@ use crate::s1b_nest::{StrOperand, TablePart};
 use crate::span::{MInsn, has_pfx};
 
 #[cfg(test)]
+mod shortint_call_exit_tests {
+    use crate::model::ParamSlotMirror;
+    use crate::s1b::{Engine, RowVerdict, SpanCtx};
+    use crate::s6::disassemble_rs;
+
+    fn scan(skip: u8, value: u8, distance: u8) -> Engine {
+        // TPC 7.0: the sibling call pushes its parent's frame before CALL.
+        let mut code = vec![
+            0x80, 0x7e, 6, value, skip, 10, 0x8b, 0x7e, 4, 0x57,
+            0xe8, 0xd3, 0xff, 0xe9, distance, 0,
+        ];
+        code.extend([0x90; 160]);
+        let ctx = SpanCtx {
+            slots: vec![ParamSlotMirror {
+                offset: 6, size: 2, is_var: false, typename: "ShortInt".into(),
+                capacity: None, is_link: false, is_result: false,
+            }],
+            body_start: 32, body_end: 32 + code.len() as i64,
+            ..Default::default()
+        };
+        Engine::new(disassemble_rs(&code, 32, &Default::default()), ctx, true)
+    }
+
+    #[test]
+    fn signed_byte_comparison_leaves_call_and_exit_available() {
+        for (skip, imm, text) in [(0x75, 0, "= 0"), (0x7d, 0, "< 0"), (0x7c, 255, ">= -1")] {
+            let mut e = scan(skip, imm, 160);
+            assert!(matches!(e.attempt_param_cond(0), RowVerdict::Commit(2)));
+            assert_eq!(e.found.conds[&32], (48, format!("  if A0 {text} then"), 38));
+            assert_eq!(e.consumed.len(), 2);
+        }
+    }
+
+    #[test]
+    fn reject_unsigned_jump_reference_or_private_join() {
+        let mut reference = scan(0x75, 0, 160);
+        reference.ctx.slots[0].is_var = true;
+        for mut e in [reference, scan(0x73, 0, 160), scan(0x7d, 0, 140)] {
+            assert!(matches!(e.attempt_param_cond(0), RowVerdict::Next));
+            assert!(e.consumed.is_empty());
+        }
+    }
+}
+
+#[cfg(test)]
 mod integer_param_else_tests {
     use crate::model::ParamSlotMirror;
     use crate::s1b::{Engine, RowVerdict, SpanCtx};
@@ -169,6 +214,71 @@ mod integer_param_else_tests {
     }
 }
 use crate::x86_ids::{X86_INS_CALL, X86_INS_CMP, X86_INS_DEC, X86_INS_INC, X86_INS_JA, X86_INS_JAE, X86_INS_JB, X86_INS_JBE, X86_INS_JE, X86_INS_JG, X86_INS_JGE, X86_INS_JL, X86_INS_JLE, X86_INS_JMP, X86_INS_JNE, X86_INS_LCALL, X86_INS_LES, X86_INS_MOV, X86_INS_PUSH, X86_INS_XOR};
+
+#[cfg(test)]
+mod local_scan_tests {
+    use crate::s1b::{Engine, RowVerdict, SpanCtx};
+
+    fn scan(code: &[u8]) -> Engine {
+        let mut ctx = SpanCtx { g_plus: true, body_end: code.len() as i64, ..Default::default() };
+        ctx.frame_locals.extend([
+            (1, ("I".into(), "byte".into())), (2, ("J".into(), "byte".into())),
+            (256, ("Text".into(), "string".into())),
+        ]);
+        Engine::new(crate::s6::disassemble_rs(code, 0, &Default::default()), ctx, true)
+    }
+
+    #[test]
+    fn empty_string_splits_share_a_join() {
+        let mut e = scan(b"\x80\xbe\x00\xff\x00\x74\x05\xfe\x46\xff\xeb\x0f\
+            \x80\xbe\x00\xff\x00\x75\x05\xfe\x46\xfe\xeb\x03\xfe\x4e\xfe\x90");
+        assert_eq!(e.attempt_local_if(0), RowVerdict::Commit(2));
+        assert_eq!(e.attempt_local_if(4), RowVerdict::Commit(6));
+        assert_eq!(e.found.conds[&0].1, "  if Text <> '' then");
+        assert_eq!(e.found.conds[&12].1, "  if Text = '' then");
+        assert_eq!(e.found.elses[&0], (12, 27, 10));
+        assert_eq!(e.found.elses[&12], (24, 27, 22));
+    }
+
+    #[test]
+    fn copy_precedes_the_reload_at_loop_entry() {
+        let code = b"\x8a\x46\xff\x88\x46\xfe\x8a\x46\xfe\x50\x58\x75\xf9";
+        let mut e = scan(code);
+        assert_eq!(e.attempt_byte_copy(0), RowVerdict::Commit(2));
+        assert_eq!(e.found.flats[&0].1, ["  J := I;"]);
+        for case in 0..3 {
+            let mut e = scan(code);
+            match case {
+                0 => e.jumpers.clear(),
+                1 => e.insns[2].raw[2] = 255,
+                _ => { e.label_addrs.insert(3); }
+            }
+            assert_eq!(e.local_counter_copy(0), None);
+            assert!(e.consumed.is_empty());
+        }
+    }
+
+    #[test]
+    fn near_repeat_or_requires_private_jump_and_common_exit() {
+        let mut code = vec![0x90; 160];
+        code.extend([0x80, 0x7e, 255, 7, 0x74, 9, 0x80, 0x7e, 254, 8, 0x75, 3, 0xe9, 81, 255]);
+        for case in 0..3 {
+            let mut e = scan(&code);
+            e.commit_flat(0, 1, "  P;".into());
+            match case {
+                0 => e.insns[161].branch_target = Some(172),
+                1 => { e.jumpers.insert(172, vec![5]); }
+                _ => {
+                    assert_eq!(e.attempt_local_repeat_or(160), RowVerdict::Commit(165));
+                    assert_eq!(e.found.repeats[&160], (0, 175, "  until (I = 7) or (J <> 8);".into()));
+                    continue;
+                }
+            }
+            assert_eq!(e.attempt_local_repeat_or(160), RowVerdict::Next);
+            assert!(e.found.repeats.is_empty());
+        }
+    }
+}
 
 #[cfg(test)]
 mod repeat_local_long_eq_tests {
@@ -1589,8 +1699,31 @@ impl Engine {
         (line.len() <= crate::s1b::STATEMENT_CAP).then_some(line)
     }
 
+    // A copy initializes a local counter before the loop reloads it
+    // as a byte argument. The back edge must bypass the assignment.
+    fn local_counter_copy(&mut self, pos: i64) -> Option<i64> {
+        let [load, save, reload, push, ..] = self.insns.get(pos as usize..)? else { return None };
+        if !self.ctx.g_plus || load.raw.first() != Some(&0x8a) || push.raw != [0x50]
+            || reload.raw.first() != Some(&0x8a) || reload.raw.get(1..) != save.raw.get(1..)
+            || !self.jumpers.get(&reload.addr)?.iter().any(|&from| from > reload.addr)
+        {
+            return None;
+        }
+        let src = self.frame_disp(pos, 0x8a, 0)?;
+        let dst = self.frame_disp(pos + 1, 0x88, 0)?;
+        if src == dst || (src <= 128) != (load.raw.len() == 3)
+            || (dst <= 128) != (save.raw.len() == 3) { return None; }
+        let rhs = self.scalar_local_text(-src, &["byte"])?;
+        let lhs = self.scalar_local_text(-dst, &["byte"])?;
+        self.far_span(pos, pos + 2)?;
+        self.commit_line(pos, pos + 2, format!("  {lhs} := {rhs};"))
+    }
+
     /// Twin of `attempt_byte_copy`.
     pub fn attempt_byte_copy(&mut self, pos: i64) -> RowVerdict {
+        if let Some(stop) = self.local_counter_copy(pos) {
+            return RowVerdict::Commit(stop);
+        }
         if let Some(stop) = self.linked_byte_copy(pos) {
             return RowVerdict::Commit(stop);
         }
@@ -3039,10 +3172,18 @@ impl Engine {
             && matches!(owned.5.as_str(), "jbe" | "jae")
             && (depth <= 128) == (owned.7 == 6)
             && self.byte_step_else(pos);
+        let string_split = self.ctx.g_plus && entry.1 == "string" && owned.4 == 0 && owned.2 == 0
+            && matches!(owned.5.as_str(), "je" | "jne") && (depth <= 128) == (owned.7 == 6)
+            && self.far_span(pos, pos + 2).is_some()
+            && self.jumpers.get(&owned.6).is_some_and(|from| {
+                from.as_slice() == [self.insns[pos as usize + 1].addr]
+            })
+            && self.by_addr.get(&owned.6).is_some_and(|&alt| alt > pos + 3
+                && matches!(self.insns[alt as usize - 1].raw.as_slice(), [0xeb, 1..=127]));
         let mut single = HashMap::with_capacity(1);
         single.insert(depth, entry);
         let cond = s1a::if_cond_text(owned.clone(), &single, "");
-        if bounded_step {
+        if bounded_step || string_split {
             if let Some(stop) = cond.as_deref().and_then(|text| self.commit_cond_else(pos, &owned, text)) {
                 return RowVerdict::Commit(stop);
             }
@@ -3712,6 +3853,40 @@ impl Engine {
         (origins.len() == 1 && target == callee(split, stop)?).then_some(())
     }
 
+    // A ShortInt occupies a stack word, but the comparison reads only
+    // its low byte. Leave the call (including any static link) and Exit
+    // to their own rows. A transfer to a private join could be an else.
+    fn shortint_call_exit(&mut self, pos: i64) -> Option<i64> {
+        let (_, off, imm, true, 0, jump, join, 6) = s1a::param_cmp_cond(&self.insns, pos)? else {
+            return None;
+        };
+        let skip = &self.insns[pos as usize + 1];
+        let (op, signed) = s1b_help::jcc_skip(skip.id, &skip.raw)?;
+        if signed == Some("u") {
+            return None;
+        }
+        let (name, slot) = s1b_help::value_param(&self.ctx, off)?;
+        if slot.size != 2 || slot.typename != "ShortInt" {
+            return None;
+        }
+        let end = *self.by_addr.get(&join)? as usize;
+        let [args @ .., call, exit] = self.insns.get(pos as usize + 2..end)? else {
+            return None;
+        };
+        if args.iter().any(|i| i.branch_target.is_some())
+            || !matches!(call.raw.as_slice(), [0xe8, _, _]) || call.reloc
+            || !matches!(exit.raw.as_slice(), [0xe9, _, _]) || exit.reloc
+            || exit.end() != join || self.ctx.body_end - join <= 127
+            || exit.branch_target != Some(self.ctx.body_end)
+            || self.jumpers.contains_key(&exit.addr)
+        {
+            return None;
+        }
+        let text = format!("{name} {op} {}", imm as i8);
+        let got = ("param".into(), off, imm, true, 0, jump, join, 6);
+        self.commit_cond_scoped(Some(got), pos, Some(&text), true, false)
+    }
+
     /// Twin of `attempt_param_cond`.
     pub fn attempt_param_cond(&mut self, pos: i64) -> RowVerdict {
         if let Some(stop) = self.word_pair_equality(pos) {
@@ -3741,6 +3916,9 @@ impl Engine {
         }
         let cond = match self.param_cond_text(pos, pos + 1) {
             Some(cond) => cond,
+            None if matches!(first.raw.as_slice(), [0x80, 0x7e, 1..=127, _]) => {
+                return self.shortint_call_exit(pos).map_or(RowVerdict::Next, RowVerdict::Commit);
+            }
             // In a by-value string copy S[1] is one byte above the
             // length. JE skips the whole then block on a prefix match.
             None if matches!(jump.raw[0], 0x74 | 0x75) => {
@@ -11814,6 +11992,7 @@ impl Engine {
         let mut rungs = Vec::new();
         let mut cur = pos;
         let mut top = None;
+        let mut near = false;
         while cur < total && rungs.len() <= 16 {
             let got = std::panic::catch_unwind(|| {
                 s1a::local_cmp_cond(&self.insns, cur)
@@ -11842,6 +12021,19 @@ impl Engine {
                 rungs.push((owned, stop_i));
                 break;
             }
+            // A distant loop head needs a near back edge. The final
+            // comparison then branches to the exit like every earlier one.
+            if self.ctx.g_plus && !rungs.is_empty() && self.insns.get(stop_i as usize).is_some_and(|back| {
+                matches!(back.raw.as_slice(), [0xe9, _, _]) && got.6 == back.end()
+                    && back.branch_target.is_some_and(|addr| addr < first_addr && self.found.flats.contains_key(&addr))
+                    && !s1a::shortenable_jump(back) && self.far_span(pos, stop_i + 1).is_some()
+                    && self.take(pos, back.end() - first_addr) == Some(stop_i + 1)
+            }) {
+                top = self.insns[stop_i as usize].branch_target;
+                near = true;
+                rungs.push((owned, stop_i + 1));
+                break;
+            }
             rungs.push((owned, stop_i));
             cur = stop_i;
         }
@@ -11855,31 +12047,26 @@ impl Engine {
             return RowVerdict::Next;
         }
         let mut parts = Vec::new();
-        for (got, _) in rungs.iter().take(rungs.len() - 1) {
+        for (got, after) in &rungs {
             let entry = match self.ctx.frame_locals.get(&got.1) {
                 Some(entry) => entry.clone(),
                 None => return RowVerdict::Next,
             };
+            if near && (entry.1 != "byte" || got.4 != 0 || (got.1 <= 128) != (got.7 == 6)) {
+                return RowVerdict::Next;
+            }
             let mut single = HashMap::with_capacity(1);
             single.insert(got.1, entry);
-            let text = s1a::or_rung_text(got.clone(), &single, "");
+            let text = if !near && *after == stop {
+                s1a::if_cond_text(got.clone(), &single, "")
+            } else {
+                s1a::or_rung_text(got.clone(), &single, "")
+            };
             if text.is_none() {
                 return RowVerdict::Next;
             }
             parts.push(format!("({})", text.unwrap()));
         }
-        let got = &rungs[rungs.len() - 1].0;
-        let entry = match self.ctx.frame_locals.get(&got.1) {
-            Some(entry) => entry.clone(),
-            None => return RowVerdict::Next,
-        };
-        let mut single = HashMap::with_capacity(1);
-        single.insert(got.1, entry);
-        let text = s1a::if_cond_text(got.clone(), &single, "");
-        if text.is_none() {
-            return RowVerdict::Next;
-        }
-        parts.push(format!("({})", text.unwrap()));
         let header = s1a::fold_call(
             "  until ",
             &parts,

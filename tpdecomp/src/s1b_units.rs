@@ -260,6 +260,26 @@ impl Engine {
 
     fn byte_return_move(&mut self, pos: i64) -> Option<i64> {
         let code = self.insns.get(pos as usize..)?;
+        if code.first()?.far_call.is_some() {
+            // TPC stores AL unchanged for a Byte cast of a Boolean call.
+            // The destination may be a local used before returning it.
+            let store = code.get(1)?;
+            let depth = self.frame_disp(pos + 1, 0x88, 0)?;
+            if (depth <= 128) != (store.raw.len() == 3) { return None; }
+            let name = if depth == 1 {
+                if !self.has_link() || self.ctx.frame_locals.contains_key(&1)
+                    || s1a::frame_temp_bytes(&self.ctx.slots) != 0 { return None; }
+                self.unit_result_name(pos, "Byte")?
+            } else {
+                self.scalar_local_text(-depth, &["byte"])?
+            };
+            let (_, args, 5, slots, function, Some(key)) = self.resolve_bool_call(pos)? else { return None };
+            if !args.is_empty() || !slots.is_empty() { return None; }
+            let line = format!("  {name} := Byte({function});");
+            let stop = self.commit_line(pos, self.straight_group(pos, 2)?, line)?;
+            self.found.crossed.insert(key);
+            return Some(stop);
+        }
         if self.ctx.funct.as_deref() == Some("Boolean") && !self.ctx.frame_locals.contains_key(&1)
             && code.get(1)?.raw == [0x88, 0x46, 0xff] {
             let name = self.unit_result_name(pos, "Boolean")?;
@@ -281,22 +301,15 @@ impl Engine {
                 let stop = self.straight_group(pos, 1)?;
                 return self.commit_line(pos, stop, format!("  {name} := {value};"));
             }
-            if self.has_link() && !self.ctx.frame_locals.contains_key(&1) {
-                if code[0].far_call.is_some() && code.get(1)?.raw == [0x88, 0x46, 0xff] {
-                    let (_, args, 5, slots, function, Some(key)) = self.resolve_bool_call(pos)? else { return None };
-                    if !args.is_empty() || !slots.is_empty() { return None; }
-                    let line = format!("  {name} := Byte({function});");
-                    let stop = self.commit_line(pos, self.straight_group(pos, 2)?, line)?;
-                    self.found.crossed.insert(key);
-                    return Some(stop);
-                }
-            }
             let (rhs, store) = match s1a::byte_load(&code[0])? {
                 ("mem", offset) if code[0].raw[0] == 0xa0 => {
                     let entry = self.ctx.variables.get(&offset)?;
                     if entry.1 != "byte" { return None; }
                     (s1b_help::var_text(&self.ctx, offset, entry), 1)
                 }
+                ("frame", d) if d < -1 && code.get(1)?.raw == [0x88, 0x46, 0xff]
+                    && (d >= -128) == (code[0].raw.len() == 3) && !self.ctx.frame_locals.contains_key(&1) =>
+                    (self.scalar_local_text(d, &["byte"])?, 1),
                 ("frame", d) if d < -1 && code.get(1)?.raw == [0x30, 0xe4] => {
                     let [0x05, n @ 3..=255, 0] = code.get(2)?.raw.as_slice() else { return None };
                     let local = self.scalar_local_text(d, &["byte"])?;
@@ -913,6 +926,36 @@ impl Engine {
 mod byte_return_tests {
     use super::*;
     use crate::s1b::SpanCtx;
+
+    #[test]
+    fn far_boolean_saved_as_byte_then_returned() {
+        let code = b"\x9a\0\0\x01\0\x88\x46\xf8\x8a\x46\xf8\x88\x46\xff";
+        let insns = crate::s6::disassemble_rs(code, 0, &[3].into_iter().collect());
+        let mut ctx = SpanCtx {
+            g_plus: true, body_end: code.len() as i64, spans: vec![0],
+            funct: Some("Byte".into()), ..Default::default()
+        };
+        ctx.results.insert(0, "Byte".into());
+        ctx.entries.entry(1).or_default().insert(0, "ReadValue".into());
+        ctx.cross_names.insert((1, 0), "U.ReadValue".into());
+        ctx.cross_results.insert((1, 0), "Boolean".into());
+        ctx.cross_bytes.insert(1 << 16, 0);
+        ctx.cross_slots.insert((1, 0), vec![]);
+        ctx.frame_locals.insert(8, ("Value".into(), "boolean".into()));
+        let mut e = Engine::new(insns, ctx, false);
+        assert_eq!(e.byte_return_move(0), None);
+        assert_eq!(e.byte_return_move(2), None);
+        e.ctx.frame_locals.get_mut(&8).unwrap().1 = "byte".into();
+        e.jumpers.insert(5, vec![0]);
+        assert_eq!(e.byte_return_move(0), None);
+        assert!(e.found.crossed.is_empty());
+        e.jumpers.remove(&5);
+        assert_eq!(e.byte_return_move(0), Some(2));
+        assert!(e.found.crossed.contains(&(1, 0)));
+        assert_eq!(e.found.flats[&0].1, ["  Value := Byte(U.ReadValue);"]);
+        assert_eq!(e.byte_return_move(2), Some(4));
+        assert_eq!(e.found.flats[&8].1, ["  P0000 := Value;"]);
+    }
 
     #[test]
     fn constant_and_al_returns_share_the_reloaded_slot() {
