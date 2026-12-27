@@ -333,7 +333,8 @@ impl Engine {
             }
         }
         // A loop's skipped INC or the next indexed load kills the cached
-        // link. A captured signed counter can be changed independently.
+        // link. TPC emits the same clear and Inc for Byte and ShortInt;
+        // signed index casts may refine the declaration after this scan.
         if let [change, next, rest @ ..] = &code[depth..] {
             let clear = store(change).filter(|_| change.raw.last() == Some(&0));
             let inc = field(change, 0xfe, 0, false);
@@ -348,16 +349,19 @@ impl Engine {
                         self.far_span(pos, stop)?;
                         return self.commit_line(pos, stop, format!("  {name}[0] := #0;"));
                     }
-                    if kind == "shortint" {
+                    let link_killed = || if clear.is_some() {
+                        matches!((next.raw.as_slice(), rest),
+                            (&[0xc6, 0x46, d @ 128..=255, _], [skip, step, ..])
+                            if skip.raw == [0xeb, 3] && step.raw == [0xfe, 0x46, d]
+                                && skip.branch_target == Some(step.end()))
+                    } else {
+                        crate::index_expr::parse(&code[depth + 1..], crate::index_expr::LiveDi::None)
+                            .is_some_and(|index| index.reg == 7 && index.uses_dx)
+                    };
+                    if matches!(kind.as_str(), "byte" | "shortint") && link_killed() {
                         let line = if clear.is_some() {
-                            let &[0xc6, 0x46, d @ 128..=255, _] = next.raw.as_slice() else { return None };
-                            let [skip, step, ..] = rest else { return None };
-                            if skip.raw != [0xeb, 3] || step.raw != [0xfe, 0x46, d]
-                                || skip.branch_target != Some(step.end()) { return None }
                             format!("  {name} := 0;")
                         } else {
-                            let index = crate::index_expr::parse(&code[depth + 1..], crate::index_expr::LiveDi::None)?;
-                            if index.reg != 7 || !index.uses_dx { return None }
                             format!("  Inc({name});")
                         };
                         let stop = self.straight_group(pos, depth + 1)?;
@@ -780,6 +784,25 @@ mod tests {
             assert_eq!(e.unit_link_updates(0), None);
             e.insns[2].raw[0] ^= 1;
             assert_eq!(e.unit_link_updates(0), Some(2));
+            assert_eq!(e.found.flats[&68].1, [line]);
+        }
+    }
+
+    #[test]
+    fn captured_byte_counter_before_loop_and_scaled_index() {
+        let clear = b"\x36\xc6\x85\x00\xff\x00\xc6\x46\xff\x01\xeb\x03\xfe\x46\xff";
+        let step = b"\x36\xfe\x85\x00\xff\x8a\x46\xfe\x98\xd1\xe0\x8b\xf0\xd1\xe0\x01\xf0\
+                     \x8b\xd0\x8a\x46\xff\x98\x8b\xf8\xc1\xe7\x04\x03\xfa";
+        for (code, line) in [(&clear[..], "  Total := 0;"), (&step[..], "  Inc(Total);")] {
+            let mut e = scan(code);
+            e.ctx.outer_frames.get_mut(&64).unwrap().insert(256, ("Total".into(), "word".into()));
+            assert_eq!(e.unit_link_updates(0), None);
+            e.ctx.outer_frames.get_mut(&64).unwrap().get_mut(&256).unwrap().1 = "byte".into();
+            e.label_addrs.insert(71);
+            assert_eq!(e.unit_link_updates(0), None);
+            assert!(e.consumed.is_empty());
+            e.label_addrs.remove(&71);
+            assert_eq!(e.attempt_near_call(0), RowVerdict::Commit(2));
             assert_eq!(e.found.flats[&68].1, [line]);
         }
     }
