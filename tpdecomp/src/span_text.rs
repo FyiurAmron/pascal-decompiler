@@ -113,6 +113,37 @@ mod native_guard_rendering {
     use crate::s6::disassemble_rs;
 
     #[test]
+    fn string_alignment_keeps_the_parent_buffer_visible_after_trimming() {
+        let body = disassemble_rs(b"\x8a\x46\xff", 0, &HashSet::new());
+        let mut evidence = frame_layout::FrameEvidence::default();
+        evidence.caps.insert(6, 3);
+        let (mut locals, names, partitioned) =
+            frame_layout::prepare_local_declarations(&body, 262, 0, &mut evidence);
+        let mut ctx = SpanCtx {
+            g_plus: true, sub_sp: 262, frame_ws: vec![1], frame_locals: names,
+            ..Default::default()
+        };
+        ctx.outer_buffers.insert(0, [(300, ("Pad1".into(), 280))].into());
+        assert_eq!(locals[1].0, "Pad1");
+        let mut renamed = Vec::new();
+        unshadow_string_padding(&mut locals, &ctx, &mut renamed);
+        assert_eq!(renamed, ["Pad1"]);
+        assert_eq!(locals[1].0, "Pad1Local");
+        frame_layout::trim_local_declarations(
+            &body, &ctx, &Found::default(), &[], 0, &mut locals, partitioned, &evidence,
+        ).unwrap();
+        assert_eq!(locals.len(), 3);
+        let original = locals.clone();
+        ctx.frame_locals.insert(2, ("Pad1".into(), "byte".into()));
+        unshadow_string_padding(&mut locals, &ctx, &mut renamed);
+        assert_eq!(locals, original);
+        ctx.frame_locals.shift_remove(&2);
+        unshadow_string_padding(&mut locals, &ctx, &mut renamed);
+        assert_eq!(locals[1].0, "Pad1Local");
+        assert_eq!(locals[2].1, "string[3]");
+    }
+
+    #[test]
     fn main_tape_pins_a_conditional_through_its_closing_line() {
         let insns = disassemble_rs(b"\x74\x01\x90\x90", 0x100, &HashSet::new());
         let mut shapes = Found::default();
@@ -234,6 +265,46 @@ fn stock_char_results(insns: &[MInsn], context: &SpanCtx) -> Vec<i64> {
     }).collect()
 }
 
+// A byte followed by an even-sized short string can leave a one-byte
+// alignment gap. Its generated name must not hide a captured array.
+// Trimming a string workspace partitions the frame again, so apply the
+// same rule to the final declarations. Keep the Pad prefix for cleanup.
+fn unshadow_string_padding(locals: &mut LocalDeclarations, ctx: &SpanCtx, renamed: &mut Vec<String>) {
+    if !ctx.g_plus || ctx.outer_buffers.is_empty() { return; }
+    for i in 1..locals.len() {
+        let (before, after) = locals.split_at_mut(i);
+        let (name, ty, size) = &mut before[i - 1];
+        let (next, kind, width) = &after[0];
+        if *size == 1 && ty == "Byte" && name.starts_with("Pad")
+            && kind.starts_with("string[") && width % 2 == 0
+            && frame_layout::declared_depth(next, kind).is_some_and(|depth| depth % 2 == 0)
+            && !ctx.frame_locals.values().any(|(id, _)| id == name)
+            && ctx.outer_buffers.values().any(|buffers| buffers.values().any(|(id, _)| id == name))
+        {
+            renamed.push(name.clone());
+            name.push_str("Local");
+        }
+    }
+}
+
+// A byte counter may leave one anonymous alignment byte at the end of
+// the child frame. Avoid hiding the parent's array when the folded row
+// address and the bounded copy agree on its anchor and stride.
+fn captured_row_store(body: &[MInsn], ctx: &SpanCtx, anchor: &str) -> bool {
+    use crate::s1b_help::{imul_immediate, push_immediate, ImulSource};
+    let Some(start) = ctx.spans.iter().filter(|&&s| s <= ctx.body_start).max() else { return false };
+    let Some(buffers) = ctx.outer_buffers.get(start) else { return false };
+    body.windows(8).any(|w| {
+        let [mul, link, add, bias, ss, di, cap, call] = w else { return false };
+        let Some((0, ImulSource::Register(0), stride @ 3..=256)) = imul_immediate(mul) else { return false };
+        let &[0x81, 0xc7, lo, hi] = bias.raw.as_slice() else { return false };
+        let depth = -i64::from(i16::from_le_bytes([lo, hi])) - stride;
+        link.raw == [0x8b, 0x7e, 4] && add.raw == [3, 0xf8] && ss.raw == [0x16] && di.raw == [0x57]
+            && push_immediate(cap) == Some(stride - 1) && ctx.system_call(call, "str_insert")
+            && buffers.get(&depth).is_some_and(|(name, size)| name == anchor && *size >= 2 * stride)
+    })
+}
+
 pub(crate) fn convert_span(
     mut insns: Vec<MInsn>,
     mut context: SpanCtx,
@@ -325,15 +396,18 @@ pub(crate) fn convert_span(
     context.frame_locals = locals;
     // An anonymous trailing pad can hide the anchor of a captured array.
     // Rename only unused padding, before deriving any local buffer views.
-    let mut renamed_pad = None;
+    let mut renamed_pads = Vec::new();
     if context.g_plus {
+        unshadow_string_padding(&mut declarations, &context, &mut renamed_pads);
         if let Some((name, _, size)) = declarations.last_mut() {
             if name.starts_with("Pad")
                 && !context.frame_locals.values().any(|(id, _)| id == name)
                 && context.outer_buffers.values().any(|buffers| buffers.values().any(|(anchor, bytes)| {
                     anchor == name && (*size == 256 || *bytes > *size)
                 }))
-                && match *size {
+            {
+                let keep_prefix = *size == 1 && captured_row_store(&insns, &context, name);
+                let rename = match *size {
                     1 | 2 => insns.windows(3).any(|w| w[0].raw == [3, 0xf8] && w[1].raw == [3, 0xfa]
                         && w[2].raw.starts_with(&[0x36, 0x8a])),
                     // A Char converted to a local short string reserves a
@@ -347,10 +421,15 @@ pub(crate) fn convert_span(
                             && crate::m1::lea_str_arm(w, 7).is_some()
                     }),
                     _ => false,
+                };
+                if keep_prefix {
+                    renamed_pads.push(name.clone());
+                    // Keep the Pad prefix for the alignment cleanup pass.
+                    name.push_str("Local");
+                } else if rename {
+                    renamed_pads.push(name.clone());
+                    name.insert_str(0, "Local");
                 }
-            {
-                renamed_pad = Some(name.clone());
-                name.insert_str(0, "Local");
             }
         }
         context.frame_buffers = crate::ancestor_arrays::byte_buffers(&declarations);
@@ -434,7 +513,8 @@ pub(crate) fn convert_span(
         &engine.insns, ctx, &engine.found, &lines, temps,
         &mut declarations, partitioned, &evidence,
     )?;
-    if let Some(old) = renamed_pad {
+    unshadow_string_padding(&mut declarations, ctx, &mut renamed_pads);
+    for old in renamed_pads {
         if declarations.iter().any(|(id, _, _)| id == &old)
             && ctx.index_views.values().any(|ty| ty.ends_with(&format!(" absolute {old}")))
         {

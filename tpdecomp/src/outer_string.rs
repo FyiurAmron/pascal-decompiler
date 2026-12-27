@@ -853,6 +853,20 @@ mod tests {
         assert_eq!(e.outer_string_assignment(0), None);
         e.jumpers.get_mut(&body).unwrap().pop();
         assert!(e.found.order.is_empty() && e.ctx.index_views.is_empty());
+        // Exercise frame partitioning too: the counter's alignment byte
+        // would otherwise be Pad1, hiding the enclosing array.
+        let mut ctx = e.ctx.clone();
+        ctx.sub_sp = 2;
+        ctx.run_order = vec![12];
+        ctx.code_units.insert(3, ("System".into(), String::new()));
+        ctx.outer_buffers.get_mut(&0).unwrap().insert(200, ("Pad1".into(), 37));
+        let slots = ctx.slots.clone();
+        let span = crate::span_text::convert_span(
+            e.insns.clone(), ctx, &Default::default(), slots, false, crate::span_text::SpanOrigin::LinkedUnit,
+        ).unwrap();
+        assert!(span.lines.iter().any(|line| line.contains("for L1 := L40 + L42 - 1 to 3 do")));
+        assert!(span.declarations.iter().all(|(name, _, _)| name != "Pad1"));
+        assert_eq!(span.engine.ctx.index_views["OuterStrings209x9"], "array[1..4] of string[8] absolute Pad1");
         assert_eq!(e.outer_string_assignment(0), Some(44));
         assert_eq!(e.found.order, [12]);
         assert_eq!(e.found.flats[&0].1, [
