@@ -56,7 +56,11 @@ impl Engine {
                 break;
             }
         }
-        if values.is_empty() {
+        // A literal may be the only explicit argument of a sibling
+        // procedure. Require the proven owner and the forwarded link.
+        if values.is_empty() && (self.ctx.nested_owners.is_empty()
+            || self.insns.get(at as usize)?.raw.first() != Some(&0xbf))
+        {
             return None;
         }
         // Link recovery marks the callee's hidden slot only after proving
@@ -64,7 +68,7 @@ impl Engine {
         // that path: no intervening arguments or other uses of DI.
         let tail = self.insns.get(at as usize + 3..)?;
         let link_len = match tail {
-            [bp, ..] if bp.raw == [0x55] => 1,
+            [bp, ..] if bp.raw == [0x55] && !values.is_empty() => 1,
             [load, rest @ ..] if load.raw == [0x8b, 0x7e, 4] && self.has_link() => {
                 let hops = rest.iter().take_while(|i| i.raw == [0x36, 0x8b, 0x7d, 4]).count();
                 if rest.get(hops)?.raw != [0x57] {
@@ -168,6 +172,26 @@ mod tests {
         assert_eq!(e.linked_literal_call(0), Some(15));
         assert_eq!(e.found.flats[&256].1, ["  P0000(300 - Length(L258) * 6, L258);"]);
         assert!(e.found.order.is_empty());
+    }
+
+    #[test]
+    fn sole_literal_requires_a_shared_parent() {
+        let mut ctx = sample().ctx;
+        ctx.spans.push(256);
+        ctx.params.get_mut(&0).unwrap().remove(0);
+        ctx.ret_of_memo = None;
+        ctx.span_set_memo = None;
+        ctx.slots.push(ctx.params[&0][1].clone());
+        ctx.nested_owners.insert(256, 512);
+        ctx.nested_owners.insert(0, 384);
+        let code = [0xbf, 64, 0, 0x0e, 0x57, 0x8b, 0x7e, 4, 0x57, 0xe8, 0xf4, 0xfe];
+        let mut e = Engine::new(disassemble_rs(&code, 256, &Default::default()), ctx, false);
+        assert_eq!(e.linked_literal_call(0), None);
+        assert!(e.found.order.is_empty());
+        e.ctx.nested_owners.insert(0, 512);
+        assert_eq!(e.linked_literal_call(0), Some(6));
+        assert_eq!(e.found.flats[&256].1, ["  P0000('a''b');"]);
+        assert_eq!(e.found.order, [64]);
     }
 
     #[test]

@@ -12,7 +12,8 @@ mod coordinate_guard;
 
 struct Test {
     text: String,
-    memory: bool,
+    try_else: bool,
+    exit_ok: bool,
     hit: i64,
     miss: i64,
     next: usize,
@@ -32,12 +33,37 @@ fn near_escape(jump: &MInsn) -> bool {
 }
 
 impl Engine {
+    fn byte_set_call(&self, call: &MInsn) -> Option<(String, String)> {
+        let target = call.branch_target?;
+        if !matches!(call.raw.as_slice(), [0xe8, _, _]) || target >= self.ctx.body_start
+            || !self.span_set.contains(&target) || self.ctx.declined_calls.contains_key(&target)
+            || self.ctx.results.get(&target)? != "Byte" || !self.ctx.params.get(&target)?.is_empty()
+            || self.ret_of.get(&target) != Some(&0)
+        {
+            return None;
+        }
+        Some((crate::s1b_help::own_name(&self.ctx, target), "byte".into()))
+    }
+
     fn membership_test(&self, start: usize) -> Option<Test> {
         let code = &self.insns;
         let mut indexed = None;
-        let (source, kind, load) = if code.get(start + 1)?.raw.starts_with(&[0x3c]) {
+        let call = code.get(start)?.raw.first() == Some(&0xe8);
+        let direct = code.get(start + 1)?.raw.starts_with(&[0x3c]);
+        // As in a case selector, TPC folds S[1] into the BP displacement.
+        // Do not guess between a scalar and an overlapping string.
+        let string = self.frame_disp(start as i64, 0x8a, 0)
+            .filter(|&depth| direct && depth > 128)
+            .and_then(|depth| Some((depth, self.frame_string(depth + 1)?)));
+        let first_char = string.is_some();
+        let (source, kind, load) = if let Some((depth, (space, name))) = string {
+            if space != "local" || self.ctx.frame_locals.contains_key(&depth) {
+                return None;
+            }
+            (format!("{name}[1]"), "char".into(), start)
+        } else if direct {
             let ins = code.get(start)?;
-            let (source, kind) = self.range_source(ins).or_else(|| {
+            let (source, kind) = self.range_source(ins).or_else(|| self.byte_set_call(ins)).or_else(|| {
                 let ("mem", offset) = s1a::byte_load(ins)? else { return None };
                 let entry = self.ctx.variables.get(&offset)?;
                 if entry.1 != "shortint" || ins.raw[0] != 0xa0 { return None; }
@@ -76,6 +102,7 @@ impl Engine {
             let lower = code.get(i + 1)?;
             let range = matches!(lower.raw.as_slice(), [0x72 | 0x73 | 0x7c | 0x7d, _]);
             if range {
+                if call { return None }
                 let sign = lower.raw[0] >= 0x7c;
                 if *signed.get_or_insert(sign) != sign || sign && (indexed.is_none() || kind == "char") {
                     return None;
@@ -131,6 +158,11 @@ impl Engine {
                 }
                 // Short-circuit OR: the miss continues to the next load.
                 _ if miss == Some(next.addr) && hit? > next.addr => {}
+                // In a negated list every JE skips the body. A range
+                // also has an explicit lower-bound miss (checked above).
+                _ if (call || first_char) && miss.is_none() && runs.len() >= 2 && hit? > next.addr => {
+                    miss = Some(next.addr);
+                }
                 // A list of isolated values emits only JE hits. The
                 // coordinate guard still has to verify the shared body.
                 _ if miss.is_none() && signed.is_none() && runs.len() >= 2
@@ -150,7 +182,8 @@ impl Engine {
         }
         // A single excluded range branches below Lo into the body
         // and skips it for AL <= Hi. Above Hi falls through.
-        let inverted = runs.len() == 1 && load == start && i == start + 5
+        let inverted = ((call || first_char) && miss? == code.get(i)?.addr && hit? > miss?)
+            || runs.len() == 1 && load == start && i == start + 5
             && runs[0].1.is_some() && miss? == code[i].addr && hit? > code[i].addr
             && !matches!(code[i].raw.as_slice(), [0x3c, _]);
         if inverted {
@@ -179,7 +212,8 @@ impl Engine {
         let text = format!("{source} in [{labels}]");
         Some(Test {
             text: if inverted { format!("not ({text})") } else { text },
-            memory: load != start,
+            try_else: load != start || first_char && !inverted,
+            exit_ok: call || first_char,
             hit: hit?,
             miss: miss?,
             next: i,
@@ -230,7 +264,8 @@ impl Engine {
                 return Some(stop);
             }
         }
-        let Test { mut text, memory, hit, mut miss, mut next, indexed, signed_labels } = self.membership_test(start)?;
+        let Test { mut text, try_else, exit_ok, hit, mut miss, mut next, indexed, signed_labels }
+            = self.membership_test(start)?;
         if self.insns.get(next)?.addr == miss {
             if let Some(member) = &indexed {
                 if signed_labels.is_none() && member.key.is_none() && member.view.is_some() {
@@ -314,11 +349,103 @@ impl Engine {
         }
         if miss <= hit { return None }
         let header = ("set".into(), 0, 0, false, 1, "jne".into(), miss, length);
-        if memory {
+        if try_else {
             if let Some(stop) = self.commit_cond_else(pos, &header, &text) {
                 return Some(stop);
             }
         }
-        self.commit_cond(Some(header), pos, Some(&text))
+        self.commit_cond_scoped(Some(header), pos, Some(&text), exit_ok, false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{s1b::SpanCtx, s6::disassemble_rs};
+
+    fn string_test(tail: &[u8]) -> Engine {
+        let mut code = vec![0x8a, 0x86, 1, 0xff];
+        code.extend_from_slice(tail);
+        let mut ctx = SpanCtx { g_plus: true, body_end: code.len() as i64, ..Default::default() };
+        ctx.frame_locals.insert(256, ("S".into(), "string".into()));
+        Engine::new(disassemble_rs(&code, 0, &Default::default()), ctx, false)
+    }
+
+    #[test]
+    fn first_character_exclusions_allow_exit() {
+        for (tests, labels) in [
+            (&[0x3c, 65, 0x72, 12, 0x3c, 69, 0x76, 10,
+               0x3c, 88, 0x72, 4, 0x3c, 89, 0x76, 2], "'A'..'E', 'X'..'Y'"),
+            (&[0x3c, 66, 0x74, 14, 0x3c, 70, 0x74, 10,
+               0x3c, 76, 0x74, 6, 0x3c, 82, 0x74, 2], "'B', 'F', 'L', 'R'"),
+        ] {
+            let mut e = string_test(&[tests.as_slice(), &[0xeb, 1, 0x90]].concat());
+            assert_eq!(e.commit_membership(0), Some(9));
+            assert_eq!(e.found.conds[&0], (22, format!("  if not (S[1] in [{labels}]) then"), 20));
+        }
+    }
+
+    #[test]
+    fn first_character_ranges_keep_private_else() {
+        let mut e = string_test(&[
+            0x3c, 65, 0x72, 15, 0x3c, 69, 0x76, 8,
+            0x3c, 88, 0x72, 7, 0x3c, 89, 0x77, 3,
+            0x90, 0xeb, 1, 0x90, 0x90,
+        ]);
+        e.ctx.frame_locals.insert(255, ("C".into(), "byte".into()));
+        assert_eq!(e.commit_membership(0), None);
+        e.ctx.frame_locals.swap_remove(&255);
+        assert_eq!(e.commit_membership(0), Some(9));
+        assert_eq!(e.found.conds[&0], (24, "  if S[1] in ['A'..'E', 'X'..'Y'] then".into(), 20));
+        assert_eq!(e.found.elses[&0], (23, 24, 21));
+    }
+
+    #[test]
+    fn long_character_ranges_require_a_shared_miss() {
+        // JAE skips a near escape for each lower bound. Both JBE
+        // hits jump over the final escape to the same then block.
+        let mut tail = vec![
+            0x3c, 65, 0x73, 3, 0xe9, 146, 0, 0x3c, 69, 0x76, 14,
+            0x3c, 88, 0x73, 3, 0xe9, 135, 0, 0x3c, 89, 0x76, 3,
+            0xe9, 128, 0,
+        ];
+        tail.extend([0x90; 129]);
+        let mut e = string_test(&tail);
+        assert_eq!(e.commit_membership(0), Some(12));
+        assert_eq!(e.found.conds[&0], (157, "  if S[1] in ['A'..'E', 'X'..'Y'] then".into(), 29));
+        tail[5] += 1;
+        assert_eq!(string_test(&tail).commit_membership(0), None);
+    }
+
+    fn scan(last: u8, value: u8, skip: u8) -> Engine {
+        let code = [
+            0xe8, 0xfd, 0xfe, 0x3c, 1, 0x74, 8 + skip, 0x3c, value, 0x74, 4 + skip,
+            0x3c, 9, last, 2, 0xeb, 1, 0x90,
+        ];
+        let mut ctx = SpanCtx { g_plus: true, body_start: 256, body_end: 274, ..Default::default() };
+        ctx.spans.push(0);
+        ctx.params.insert(0, vec![]);
+        ctx.results.insert(0, "Byte".into());
+        Engine::new(disassemble_rs(&code, 256, &Default::default()), ctx, false)
+    }
+
+    #[test]
+    fn call_set_keeps_one_evaluation_and_allows_exit() {
+        for last in [0x74, 0x75] {
+            let mut e = scan(last, 5, if last == 0x74 { 2 } else { 0 });
+            assert_eq!(e.commit_membership(0), Some(7));
+            let text = if last == 0x74 { "not (P0000 in [1, 5, 9])" } else { "P0000 in [1, 5, 9]" };
+            assert_eq!(e.found.conds[&256], (273, format!("  if {text} then"), 271));
+        }
+    }
+
+    #[test]
+    fn reject_split_hits_adjacent_values_and_wide_results() {
+        let mut wide = scan(0x75, 5, 0);
+        wide.ctx.results.insert(0, "Word".into());
+        for mut e in [wide, scan(0x74, 5, 0), scan(0x75, 2, 0)] {
+            assert_eq!(e.commit_membership(0), None);
+            assert!(e.consumed.is_empty());
+        }
     }
 }
