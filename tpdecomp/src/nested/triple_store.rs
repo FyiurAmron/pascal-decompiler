@@ -9,18 +9,23 @@ use std::collections::BTreeSet;
 
 const LINK: [u8; 3] = [0x8b, 0x7e, 4];
 
-/// Decode the common address and store without consuming anything.
+/// Decode the common address without consuming anything.
 /// The caller must establish DI from a link in this same statement.
-pub(crate) fn tail(code: &[MInsn]) -> Option<(i64, i64, Option<u8>)> {
-    let [load, _, _, _, _, add, store] = code.get(..7)? else { return None };
+fn address(code: &[MInsn]) -> Option<(i64, i64)> {
+    let [load, _, _, _, _, add, access] = code.get(..7)? else { return None };
     if add.raw != [3, 0xf8] || !load.raw.starts_with(&[0x36, 0x8a]) { return None }
     let index = parse(code, LiveDi::Outer(1))?;
     let Expr::Scale(inner, 3) = index.expr else { return None };
     let Expr::Leaf(Source::Outer(1, offset), Widen::Unsigned) = *inner else { return None };
     if offset >= 0 || !index.uses_si || index.end != 5 || index.reg != 0 { return None }
-    let (disp, 1) = field_access(store)? else { return None };
-    if (store.raw[2] & 0xc0 == 0x40) != i8::try_from(disp).is_ok() { return None }
-    let literal = match store.raw.as_slice() {
+    let (disp, 1) = field_access(access)? else { return None };
+    if (access.raw[2] & 0xc0 == 0x40) != i8::try_from(disp).is_ok() { return None }
+    Some((offset, disp))
+}
+
+pub(crate) fn tail(code: &[MInsn]) -> Option<(i64, i64, Option<u8>)> {
+    let (offset, disp) = address(code)?;
+    let literal = match code[6].raw.as_slice() {
         [0x36, 0xc6, 0x45 | 0x85, .., n] => Some(*n),
         [0x36, 0x88, 0x55 | 0x95, ..] => None,
         _ => return None,
@@ -65,14 +70,39 @@ struct Destination {
 }
 
 impl Engine {
-    fn triple_destination(&self, at: i64) -> Option<Destination> {
-        let (offset, disp, literal) = tail(self.insns.get(at as usize..)?)?;
+    fn triple_link(&self) -> bool {
+        self.ctx.g_plus && self.ctx.slots.iter().any(|slot| {
+            slot.is_link && slot.offset == 4 && slot.size == 2 && !slot.is_var && !slot.is_result
+        })
+    }
+
+    fn triple_cell(&self, offset: i64, disp: i64) -> Option<((i64, String), String, i64)> {
         let (depth, field) = location(offset, disp)?;
         let (index, kind) = self.ancestor_local(1, offset)?;
         if kind != "byte" { return None }
         let owner = self.ctx.nested_owners.get(&self.own_start()?)?;
         let alias = self.ctx.unit_arrays.get(owner)?.1.get(&depth)?;
         let key = self.unit_array_key(1, alias)?;
+        Some((key, index, field))
+    }
+
+    // Reuse a view established by stores in this frame. A read alone
+    // does not establish a buffer or its bounds.
+    pub(crate) fn unit_triple_load(&self, start: usize) -> Option<(String, (i64, String))> {
+        let code = self.insns.get(start..start + 8)?;
+        if code[0].raw != LINK || !matches!(code[7].raw.as_slice(), [0x36, 0x8a, 0x45 | 0x85, ..])
+            || !self.triple_link()
+        {
+            return None;
+        }
+        let (offset, disp) = address(&code[1..])?;
+        let (key, index, field) = self.triple_cell(offset, disp)?;
+        Some((format!("{}[{index}, {field}]", key.1), key))
+    }
+
+    fn triple_destination(&self, at: i64) -> Option<Destination> {
+        let (offset, disp, literal) = tail(self.insns.get(at as usize..)?)?;
+        let (key, index, field) = self.triple_cell(offset, disp)?;
         Some(Destination { key, index, field, end: at + 7, literal })
     }
 
@@ -106,11 +136,7 @@ impl Engine {
     }
 
     pub(super) fn unit_triple_store(&mut self, pos: i64) -> Option<i64> {
-        if !self.ctx.g_plus || !self.ctx.slots.iter().any(|slot| {
-            slot.is_link && slot.offset == 4 && slot.size == 2 && !slot.is_var && !slot.is_result
-        }) {
-            return None;
-        }
+        if !self.triple_link() { return None }
         let code = self.insns.get(pos as usize..)?;
         let outer = code.first()?.raw == LINK;
         let start = usize::from(outer);
@@ -230,6 +256,32 @@ mod tests {
         layout.finish(&mut bodies);
         assert_eq!(bodies[0].locals.last().unwrap(),
             &("Rows762".into(), "array[1..250,0..2] of Byte absolute Pad1".into(), 0));
+    }
+
+    #[test]
+    fn captured_row_range_preserves_the_shared_success_jump() {
+        use crate::s1b::RowVerdict;
+        let (mut e, _, _) = example();
+        let pos = e.by_addr[&0x218c];
+        assert_eq!(e.attempt_range_test(pos), RowVerdict::Commit(pos + 12));
+        assert_eq!(e.found.conds[&0x218c],
+            (0x21d7, "  if Rows762[L764, 0] in [13..14] then".into(), 0x21ab));
+        assert!(e.found.array_refs.contains(&(0x26dd, "Rows762".into())));
+        assert!(!e.consumed.contains(&e.by_addr[&0x21d5]));
+
+        for case in 0..5 {
+            let (mut e, _, _) = example();
+            let i = pos as usize;
+            match case {
+                0 => e.ctx.unit_arrays.clear(),
+                1 => e.insns[i + 7].raw[0] = 0x26,
+                2 => e.insns[i + 9].branch_target = Some(0x21db),
+                3 => e.insns[i - 1].branch_target = Some(0x21d7),
+                _ => { e.label_addrs.insert(e.insns[i + 4].addr); }
+            }
+            assert_eq!(e.attempt_range_test(pos), RowVerdict::Next, "case {case}");
+            assert!(e.found.array_refs.is_empty() && e.consumed.is_empty());
+        }
     }
 
     #[test]

@@ -256,6 +256,13 @@ impl Engine {
 
     fn byte_return_move(&mut self, pos: i64) -> Option<i64> {
         let code = self.insns.get(pos as usize..)?;
+        if self.ctx.funct.as_deref() == Some("Boolean") && !self.ctx.frame_locals.contains_key(&1)
+            && code.get(1)?.raw == [0x88, 0x46, 0xff] {
+            let name = self.unit_result_name(pos, "Boolean")?;
+            let (function, _) = self.byte_set_call(code.first()?)?;
+            let stop = self.straight_group(pos, 2)?;
+            return self.commit_line(pos, stop, format!("  {name} := Boolean({function});"));
+        }
         let (lhs, rhs, count) = if code.first()?.raw == [0x55] {
             let function = self.child_byte_function(pos)?;
             let depth = self.frame_disp(pos + 2, 0x88, 0)?;

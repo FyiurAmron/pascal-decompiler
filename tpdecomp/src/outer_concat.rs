@@ -53,7 +53,14 @@ impl Engine {
             return None;
         }
         let name = crate::s1b_help::own_name(&self.ctx, target);
-        lines.push(format!("  {name}({prefix} + {text} + {suffix});"));
+        let call = format!("{name}({prefix} + {text} + {suffix})");
+        let (stop, end) = if let Some((next, line)) = self.call_set_exit(target, stop as usize - 1, call.clone()) {
+            lines.push(line);
+            (next, self.insns[next as usize - 1].end())
+        } else {
+            lines.push(format!("  {call};"));
+            (stop, end)
+        };
         if lines.iter().any(|line| line.len() > crate::s1b::STATEMENT_CAP) { return None }
         let addr = code[0].addr;
         self.note_literal(left);

@@ -45,6 +45,9 @@ impl Engine {
             [0x8a, ..] => self.grid_member(pos),
             _ => None,
         }.or_else(|| {
+            let (text, key) = self.unit_triple_load(start)?;
+            Some(Indexed { text, load: start + 7, view: None, key: Some(key) })
+        }).or_else(|| {
             let field = self.unit_row_field(pos)?;
             let load = field.access as usize;
             if field.width != 1 || !matches!(self.insns[load].raw.as_slice(), [0x36, 0x8a, 0x45 | 0x85, ..]) {

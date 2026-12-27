@@ -33,7 +33,7 @@ fn near_escape(jump: &MInsn) -> bool {
 }
 
 impl Engine {
-    fn byte_set_call(&self, call: &MInsn) -> Option<(String, String)> {
+    pub(crate) fn byte_set_call(&self, call: &MInsn) -> Option<(String, String)> {
         let target = call.branch_target?;
         if !matches!(call.raw.as_slice(), [0xe8, _, _]) || target >= self.ctx.body_start
             || !self.span_set.contains(&target) || self.ctx.declined_calls.contains_key(&target)
@@ -43,6 +43,50 @@ impl Engine {
             return None;
         }
         Some((crate::s1b_help::own_name(&self.ctx, target), "byte".into()))
+    }
+
+    // A linked function can leave a byte in AL for a comparison list
+    // even when its result slot was inferred as Boolean. Keep the cast
+    // explicit: the original comparisons use the full byte.
+    fn literal_set_exit(&mut self, pos: i64) -> Option<i64> {
+        let (id, arg, at) = self.cs_literal_arg(pos, None)?;
+        let (target, end) = self.scalar_link_target(at as usize)?;
+        let [slot, link] = self.ctx.params.get(&target)?.as_slice() else { return None };
+        if slot.offset != 6 || slot.size != 4 || slot.is_var || slot.is_link || slot.is_result
+            || slot.typename != "string" || slot.capacity.is_some()
+            || !link.is_link || link.offset != 4 || link.size != 2 || link.is_result || link.is_var
+            || self.ctx.declined_calls.contains_key(&target)
+            || !self.ctx.run_order.is_empty() && !self.ctx.run_order.contains(&id)
+        {
+            return None;
+        }
+        let name = crate::s1b_help::own_name(&self.ctx, target);
+        let load = self.by_addr.get(&end)?.checked_sub(1)? as usize;
+        let (stop, line) = self.call_set_exit(target, load, format!("{name}({arg})"))?;
+        self.far_span(pos, load as i64 + 1)?;
+        self.commit_line(pos, stop, line)?;
+        self.note_literal(id);
+        Some(stop)
+    }
+
+    pub(crate) fn call_set_exit(&self, target: i64, load: usize, call: String) -> Option<(i64, String)> {
+        let source = match self.ctx.results.get(&target)?.as_str() {
+            "Boolean" => format!("Byte({call})"),
+            "Byte" => call,
+            _ => return None,
+        };
+        let test = self.set_comparisons(load, source, "byte".into(), load, true, false, None)?;
+        let jump = self.insns.get(test.next)?;
+        if test.hit != jump.addr || test.miss != jump.end() || jump.branch_target != Some(self.ctx.body_end)
+            || !(near_escape(jump) || matches!(jump.raw.as_slice(), [0xeb, 1..=127]))
+            || self.insns[load + 1..=test.next].iter().any(|i| i.reloc || self.ctx.unlifted_sites.contains(&i.addr)
+                || self.jumpers.get(&i.addr).is_some_and(|from| i.addr != jump.addr
+                    || from.iter().any(|&a| a <= self.insns[load].addr || a >= jump.addr)))
+        {
+            return None;
+        }
+        let stop = test.next as i64 + 1;
+        Some((stop, format!("  if {} then Exit;", test.text)))
     }
 
     fn membership_test(&self, start: usize) -> Option<Test> {
@@ -92,6 +136,13 @@ impl Engine {
             indexed = Some(member);
             (source, "byte".into(), load)
         };
+        self.set_comparisons(start, source, kind, load, call, first_char, indexed)
+    }
+
+    fn set_comparisons(&self, start: usize, source: String, kind: String, load: usize,
+        call: bool, first_char: bool, indexed: Option<index::Indexed>) -> Option<Test>
+    {
+        let code = &self.insns;
         let mut runs = Vec::new();
         let mut signed = None;
         let mut single_range = false;
@@ -130,11 +181,25 @@ impl Engine {
             match branch.raw.as_slice() {
                 [op, _] if *op == accept + 1 => {
                     shared(&mut miss, branch)?;
-                    // For a lone indexed range, JB and JA skip the body.
+                    // For a lone range, JB and JA skip the body.
                     // There is no earlier equality branch to establish hit.
-                    if indexed.is_some() && runs.len() == 1 && lower.raw[0] == 0x72
+                    if runs.len() == 1 && lower.raw[0] == 0x72
                         && *op == 0x77 && miss? > branch.end()
                     {
+                        if indexed.is_none() {
+                            // Leave a continued AL dispatch alone.
+                            let (_, Some(hi)) = runs[0] else { return None };
+                            let global = load == start && kind == "byte" && code[load].raw.first() == Some(&0xa0)
+                                && lo != 0 && hi != 255 && hi.saturating_sub(lo) >= 2;
+                            let captured = load == start + 1 && self.captured_selector(start).is_some()
+                                && self.by_addr.contains_key(&miss?);
+                            if !(global || captured)
+                                || self.by_addr.get(&miss?).and_then(|&at| code.get(at as usize))
+                                    .is_some_and(|ins| ins.raw.first() == Some(&0x3c))
+                            {
+                                return None;
+                            }
+                        }
                         hit = Some(branch.end());
                         single_range = true;
                     }
@@ -149,7 +214,8 @@ impl Engine {
             let next = code.get(i)?;
             match next.raw.as_slice() {
                 [0x3c, _] => continue,
-                [0xe9, _, _] if near_escape(next) => {
+                [0xe9, _, _] if near_escape(next) && !(call && next.branch_target == Some(self.ctx.body_end)
+                    && hit == Some(next.end()) && miss.is_none()) => {
                     shared(&mut miss, next)?;
                     if hit? != next.end() {
                         return None;
@@ -254,11 +320,30 @@ impl Engine {
         Some(stop)
     }
 
+    // Inside a dispatch arm the nested success path can jump over the
+    // fallback to the same join as the preceding selector mismatch.
+    fn shared_arm_exit(&self, start: usize, body: usize, miss: i64) -> Option<()> {
+        let guard = self.insns.get(start.checked_sub(1)?)?;
+        let join = guard.branch_target?;
+        if !matches!(guard.raw.as_slice(), [0x75, 1..=127]) || guard.reloc
+            || guard.end() != self.insns[start].addr || join <= miss || !self.by_addr.contains_key(&join)
+        {
+            return None;
+        }
+        let (tail, inner) = self.insns.get(body..*self.by_addr.get(&miss)? as usize)?.split_last()?;
+        (matches!(tail.raw.as_slice(), [0xeb, 1..=127]) && !tail.reloc
+            && tail.end() == miss && tail.branch_target == Some(join)
+            && inner.iter().all(|i| !matches!(i.raw.first(), Some(0xeb | 0xe9)))).then_some(())
+    }
+
     pub(super) fn commit_membership(&mut self, pos: i64) -> Option<i64> {
         if !self.ctx.g_plus {
             return None;
         }
         let start = pos as usize;
+        if self.insns.get(start)?.raw.first() == Some(&0xbf) {
+            return self.literal_set_exit(pos);
+        }
         if self.insns.get(start)?.raw == [0x8b, 0x7e, 4] {
             if let Some(stop) = self.captured_pair_retry(pos) {
                 return Some(stop);
@@ -361,7 +446,8 @@ impl Engine {
             } else {
                 if miss <= hit { return None }
                 let header = ("set".into(), 0, 0, false, 1, "jne".into(), miss, length);
-                self.commit_cond(Some(header), pos, Some(&text))?;
+                let past = member.key.is_some() && self.shared_arm_exit(start, next, miss).is_some();
+                self.commit_cond_scoped(Some(header), pos, Some(&text), false, past)?;
             }
             if let Some((name, view)) = member.view {
                 self.ctx.index_views.insert(name, view);
@@ -387,6 +473,59 @@ mod tests {
     use super::*;
     use crate::{s1b::SpanCtx, s6::disassemble_rs};
 
+    #[test]
+    fn global_range_requires_one_join_and_preserves_unsigned_comparisons() {
+        let scan = |kind: &str, below, after| {
+            let code = [
+                0xa0, 32, 0, 0x3c, 12, 0x72, below, 0x3c, 19, 0x77, 1,
+                0x90, after, 0x90,
+            ];
+            let mut ctx = SpanCtx { g_plus: true, body_end: code.len() as i64, ..Default::default() };
+            ctx.variables.insert(32, ("Key".into(), kind.into()));
+            Engine::new(disassemble_rs(&code, 0, &Default::default()), ctx, false)
+        };
+        for (kind, source) in [("byte", "Key"), ("shortint", "Byte(Key)")] {
+            let mut e = scan(kind, 5, 0x90);
+            assert_eq!(e.commit_membership(0), Some(5));
+            assert_eq!(e.found.conds[&0], (12, format!("  if {source} in [12..19] then"), 11));
+        }
+        for mut e in [scan("byte", 6, 0x90), scan("byte", 5, 0x3c), scan("word", 5, 0x90)] {
+            assert_eq!(e.commit_membership(0), None);
+            assert!(e.consumed.is_empty());
+        }
+    }
+
+    #[test]
+    fn literal_call_rejects_split_hits_and_preserves_the_byte() {
+        use crate::model::ParamSlotMirror;
+        // A sibling call, two JE hits over a near exit, then the body.
+        let mut bytes = vec![0xbf, 16, 0, 0x0e, 0x57, 0x8b, 0x7e, 4, 0x57, 0xe8, 0xd4, 0xff,
+            0x3c, 13, 0x74, 7, 0x3c, 84, 0x74, 3, 0xe9, 128, 0];
+        bytes.resize(bytes.len() + 128, 0x90);
+        let mut ctx = SpanCtx {
+            g_plus: true, spans: vec![0, 32, 256], body_start: 32, body_end: 32 + bytes.len() as i64,
+            nested_owners: [(0, 256), (32, 256)].into(), ..Default::default()
+        };
+        let link = ParamSlotMirror {
+            offset: 4, size: 2, typename: "Word".into(), capacity: None,
+            is_link: true, is_result: false, is_var: false,
+        };
+        ctx.slots.push(link.clone());
+        ctx.params.insert(0, vec![ParamSlotMirror {
+            offset: 6, size: 4, typename: "string".into(), is_link: false, ..link.clone()
+        }, link]);
+        ctx.results.insert(0, "Boolean".into());
+        ctx.record_text.insert(16, b"Confirm".to_vec());
+        let mut e = Engine::new(disassemble_rs(&bytes, 32, &Default::default()), ctx.clone(), false);
+        assert_eq!(e.commit_membership(0), Some(11));
+        assert_eq!(e.found.flats[&32].1, ["  if not (Byte(P0000('Confirm')) in [13, 84]) then Exit;"]);
+        assert_eq!(e.found.order, [16]);
+        bytes[15] += 1;
+        let mut e = Engine::new(disassemble_rs(&bytes, 32, &Default::default()), ctx, false);
+        assert_eq!(e.commit_membership(0), None);
+        assert!(e.found.order.is_empty() && e.consumed.is_empty());
+    }
+
     fn string_test(tail: &[u8]) -> Engine {
         let mut code = vec![0x8a, 0x86, 1, 0xff];
         code.extend_from_slice(tail);
@@ -407,6 +546,34 @@ mod tests {
             assert_eq!(e.commit_membership(0), Some(9));
             assert_eq!(e.found.conds[&0], (22, format!("  if not (S[1] in [{labels}]) then"), 20));
         }
+    }
+
+    #[test]
+    fn captured_byte_range_requires_a_shared_miss() {
+        let bytes = [
+            0x8b, 0x7e, 4, 0x36, 0x8a, 0x45, 0xf8,
+            0x3c, 2, 0x72, 7, 0x3c, 9, 0x77, 3,
+            0x90, 0xeb, 1, 0x90, 0x90,
+        ];
+        let mut ctx = SpanCtx {
+            g_plus: true, spans: vec![0], body_end: bytes.len() as i64, ..Default::default()
+        };
+        ctx.slots.push(crate::model::ParamSlotMirror {
+            offset: 4, size: 2, typename: "Word".into(), capacity: None,
+            is_link: true, is_result: false, is_var: false,
+        });
+        ctx.outer_frames.insert(0, [(8, ("Choice".into(), "byte".into()))].into());
+        let mut e = Engine::new(disassemble_rs(&bytes, 0, &Default::default()), ctx, false);
+        e.insns[3].branch_target = Some(19);
+        assert_eq!(e.commit_membership(0), None);
+        e.insns[3].branch_target = Some(18);
+        e.insns[8].raw = vec![0x3c, 11];
+        assert_eq!(e.commit_membership(0), None);
+        assert!(e.consumed.is_empty());
+        e.insns[8].raw = vec![0x90];
+        assert_eq!(e.commit_membership(0), Some(6));
+        assert_eq!(e.found.conds[&0], (19, "  if Choice in [2..9] then".into(), 15));
+        assert_eq!(e.found.elses[&0], (18, 19, 16));
     }
 
     #[test]
