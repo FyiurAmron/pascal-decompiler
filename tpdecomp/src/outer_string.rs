@@ -253,6 +253,9 @@ impl Engine {
         if let Some(stop) = self.outer_suffix_count(pos) {
             return Some(stop);
         }
+        if let Some(stop) = self.outer_ordinal_literal(pos) {
+            return Some(stop);
+        }
         if let Some(stop) = self.outer_string_pos(pos) {
             return Some(stop);
         }
@@ -754,6 +757,53 @@ mod tests {
         e.insns[3].raw[2] = 4;
         assert_eq!(e.outer_string_assignment(0), Some(18));
         assert_eq!(e.found.flats[&0].1, ["  S := L24[L41 + I - 1];"]);
+    }
+
+    #[test]
+    fn ordinal_adjusted_loop_and_literal_share_a_byte_view() {
+        use crate::s1b::RowVerdict;
+        // The loop and the literal reuse the sum; only the row address
+        // decrements AX before adding the saved Boolean.
+        let sum = b"\x36\x8a\x45\xd7\x3a\x06\x40\x00\xb0\x00\x76\x01\x40\x98\x8b\xc8\
+            \x36\x8a\x45\xd6\x30\xe4\x8b\xd0\x36\x8a\x45\xd8\x30\xe4\x03\xc2";
+        let mut bytes = b"\x8b\x7e\x04\x36\xc6\x45\xd5\x01".to_vec();
+        bytes.extend(sum);
+        bytes.extend(b"\x03\xc1\x88\x46\xfe\xb0\x04\x3a\x46\xfe\x72\x3e\x88\x46\xff\xeb\x03\xfe\x4e\xff\
+            \x8a\x46\xff\x30\xe4\x48\x6b\xc0\x09\x8b\x7e\x04\x03\xf8\x81\xc7\x2f\xff\x16\x57\
+            \x8a\x46\xff\x30\xe4\x6b\xc0\x09\x8b\x7e\x04\x03\xf8\x81\xc7\x2f\xff\x16\x57\
+            \x6a\x08\x9a\x08\x00\x03\x00\x8a\x46\xff\x3a\x46\xfe\x75\xc7\xbf\x0c\x00\x0e\x57\x8b\x7e\x04");
+        bytes.extend(sum);
+        bytes.extend(b"\x48\x03\xc1\x6b\xc0\x09\x03\xf8\x81\xc7\x2f\xff\x16\x57\x6a\x08");
+        let mut e = example(&bytes);
+        e.ctx.allow_for = true;
+        e.ctx.sub_sp = 2;
+        e.ctx.linked_prefix_end = Some(512);
+        e.ctx.frame_locals.clear();
+        e.ctx.frame_locals.insert(1, ("I".into(), "byte".into()));
+        e.ctx.frame_locals.insert(2, ("Tmp".into(), "byte".into()));
+        for depth in 40..=43 {
+            e.ctx.outer_frames.get_mut(&0).unwrap().insert(depth, (format!("L{depth}"), "byte".into()));
+        }
+        e.ctx.outer_buffers.entry(0).or_default().insert(200, ("Pad".into(), 36));
+        e.insns[5].raw[0] = 0x72;
+        assert!(matches!(e.attempt_for_local(0), RowVerdict::Next));
+        assert!(e.ctx.index_views.is_empty() && e.found.flats.is_empty());
+        e.insns[5].raw[0] = 0x76;
+        assert!(matches!(e.attempt_for_local(0), RowVerdict::Commit(23)));
+        assert_eq!(e.found.flats[&0].1, ["  L43 := 1;"]);
+        let row = &e.found.fors[&e.insns[2].addr];
+        assert_eq!(row.3, "  for I := 4 downto L40 + L42 + Ord(L41 > Lookup0040B1.A[0]) do");
+        assert_eq!(row.6, Some(2));
+        assert_eq!(e.outer_string_assignment(23), Some(42));
+        e.insns[69].raw[1] = 7;
+        assert_eq!(e.outer_string_assignment(45), None);
+        assert!(e.found.order.is_empty());
+        e.insns[69].raw[1] = 8;
+        assert_eq!(e.outer_string_assignment(45), Some(71));
+        assert_eq!(e.found.flats[&e.insns[45].addr].1,
+            ["  OuterStrings209x9[L40 + L42 - 1 + Ord(L41 > Lookup0040B1.A[0])] := 'Hi';"]);
+        assert_eq!(e.found.order, [12]);
+        assert_eq!(e.ctx.index_views.len(), 2);
     }
 
     #[test]

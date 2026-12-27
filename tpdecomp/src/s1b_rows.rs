@@ -53,6 +53,8 @@ mod indexed_string_copy;
 mod record_call;
 #[path = "outer_string.rs"]
 mod outer_string;
+#[path = "outer_ordinal_sum.rs"]
+mod outer_ordinal_sum;
 #[path = "outer_concat.rs"]
 mod outer_concat;
 #[path = "buffer_flags.rs"]
@@ -21342,12 +21344,17 @@ impl Engine {
         let mut byte_kind = None;
         let bounds = self.unsigned_byte_bounds(pos);
         let word = self.saved_word_input(pos);
+        let ordinal = self.outer_ordinal_bound(pos);
         if let Some(ref w) = word {
             limit = Some(w.upper.clone());
             cur = w.save;
         } else if let Some(ref b) = bounds {
             byte_kind = Some("byte");
             limit = Some(b.upper.clone());
+            cur = b.save;
+        } else if let Some(ref b) = ordinal {
+            byte_kind = Some("byte");
+            limit = Some(b.text.clone());
             cur = b.save;
         } else if self.ctx.g_plus && !load.reloc && cur + 8 <= n
             && matches!(load.raw.as_slice(), [0xa0, _, _])
@@ -21740,7 +21747,14 @@ impl Engine {
         for n in tail_pos..end_pos {
             self.consumed.insert(n);
         }
-        let load_addr = self.insns[pos as usize].addr;
+        let head = if let Some(b) = ordinal {
+            self.ctx.index_views.insert(b.name, b.view);
+            self.commit_flat(pos, pos + 2, b.store);
+            pos + 2
+        } else {
+            pos
+        };
+        let load_addr = self.insns[head as usize].addr;
         self.found.fors.insert(
             load_addr,
             (
