@@ -207,6 +207,48 @@ impl Engine {
         Some(Endpoint { next, text, capacity, outer: kind == "outer", literal: (kind == "lit").then_some(id), view: None })
     }
 
+    // TPC folds a constant row index into ADD DI,disp. The pushed bound
+    // belongs to the local destination. For an undeclared buffer only use
+    // a matching-width view if the source fills its last complete row.
+    fn fixed_row_source(&self, pos: i64) -> Option<Endpoint> {
+        let depth = -self.outer_address_disp(pos)?;
+        let child = self.own_start()?;
+        if depth <= 0 || self.ctx.outer_frames.get(&child)?.contains_key(&depth) {
+            return None;
+        }
+        let (local, _) = crate::m1::lea_str_arm(&self.insns, pos + 4)?;
+        let stride = self.ctx.frame_caps.get(&local)? + 1;
+        if !(3..=256).contains(&stride) { return None }
+        let mut view = None;
+        let (name, index) = if let Some((&base, _)) = self.ctx.nested_owners.get(&child)
+            .and_then(|owner| self.ctx.unit_arrays.get(owner))
+            .and_then(|arrays| arrays.5.range(depth..).next())
+            .filter(|&(&base, &size)| base - depth < size)
+        {
+            if (base - depth) % stride != 0 { return None }
+            let (name, _) = self.outer_storage(-base)?;
+            let lower = [0, 1].into_iter().find(|&lo| {
+                self.outer_string_array(1, base + lo * stride, stride).as_ref() == Some(&name)
+            })?;
+            (name, lower + (base - depth) / stride)
+        } else {
+            let mut candidates = self.ctx.outer_buffers.get(&child)?.iter().filter(|&(&base, (anchor, size))| {
+                anchor.starts_with("Pad") && *size >= 2 * stride && *size % stride <= 1
+                    && base - (*size / stride - 1) * stride == depth
+            });
+            let (&base, (_, size)) = candidates.next()?;
+            if candidates.next().is_some() { return None }
+            let alias = self.outer_string_alias(base + stride, stride)?;
+            let name = alias.0.clone();
+            view = Some(alias);
+            (name, size / stride)
+        };
+        Some(Endpoint {
+            next: pos + 4, text: format!("{name}[{index}]"), capacity: stride - 1,
+            outer: true, literal: None, view,
+        })
+    }
+
     // A circular search stops at the sentinel or a prefix match. A previous
     // bounded assignment establishes the view over a captured length byte.
     pub(super) fn prefix_search(&mut self, pos: i64) -> Option<i64> {
@@ -284,11 +326,16 @@ impl Engine {
         if let Some(stop) = self.indexed_outer_assignment(pos) {
             return Some(stop);
         }
-        let source = self.string_endpoint(pos, false)?;
+        let (source, fixed) = match self.string_endpoint(pos, false) {
+            Some(source) => (source, false),
+            None => (self.fixed_row_source(pos)?, true),
+        };
         let target = self.string_endpoint(source.next, true)?;
         // A full-width literal can corroborate the row stride in place
         // of a second row address. Check the helper's bound separately.
-        if source.view != target.view {
+        if fixed {
+            if target.capacity != source.capacity || target.view.is_some() { return None }
+        } else if source.view != target.view {
             let literal = self.ctx.record_text.get(&source.literal?)?;
             if literal.len() as i64 != target.capacity { return None; }
         }
@@ -307,7 +354,7 @@ impl Engine {
         if line.len() > STATEMENT_CAP || source.literal.is_some_and(|id| !self.note_literal(id)) {
             return None;
         }
-        if let Some((name, decl)) = target.view {
+        if let Some((name, decl)) = target.view.or(source.view) {
             self.ctx.index_views.insert(name, decl);
         }
         self.commit_flat(pos, stop, line);
@@ -506,6 +553,45 @@ mod tests {
         ctx.record_text.insert(12, b"Hi".to_vec());
         ctx.frame_locals.insert(258, ("L258".into(), "string".into()));
         Engine::new(crate::s6::disassemble_rs(&code, 0, &Default::default()), ctx, false)
+    }
+
+    #[test]
+    fn constant_captured_row_copy_checks_extent_and_destination() {
+        let make = || {
+            let mut e = example(b"\x8b\x7e\x04\x81\xc7\x53\xff\x16\x57\x8d\x7e\xf6\x16\x57\x6a\x08");
+            e.ctx.frame_locals.insert(10, ("Local".into(), "string".into()));
+            e.ctx.frame_caps.insert(10, 8);
+            e
+        };
+        let mut e = make();
+        e.ctx.nested_owners.insert(0, 64);
+        e.ctx.outer_frames.insert(0, crate::nested::frame_of(&[
+            ("LC8".into(), "array[1..4] of string[8]".into(), 36),
+        ]));
+        e.ctx.unit_arrays.entry(64).or_default().5.insert(200, 36);
+        e.insns[1].raw[2] = 0x5c; // One past the last row.
+        assert_eq!(e.outer_string_assignment(0), None);
+        e.insns[1].raw[2] = 0x52; // Inside the previous row.
+        assert_eq!(e.outer_string_assignment(0), None);
+        e.insns[1].raw[2] = 0x53;
+        e.ctx.frame_caps.insert(10, 7);
+        assert_eq!(e.outer_string_assignment(0), None);
+        e.ctx.frame_caps.insert(10, 8);
+        assert_eq!(e.outer_string_assignment(0), Some(9));
+        assert_eq!(e.found.flats[&0].1, ["  Local := LC8[4];"]);
+        assert!(e.ctx.index_views.is_empty());
+
+        let mut e = make();
+        e.ctx.outer_buffers.entry(0).or_default().insert(200, ("Pad".into(), 38));
+        assert_eq!(e.outer_string_assignment(0), None);
+        e.ctx.outer_buffers.get_mut(&0).unwrap().insert(200, ("Pad".into(), 37));
+        e.insns[7].raw[1] = 7;
+        assert_eq!(e.outer_string_assignment(0), None);
+        assert!(e.ctx.index_views.is_empty());
+        e.insns[7].raw[1] = 8;
+        assert_eq!(e.outer_string_assignment(0), Some(9));
+        assert_eq!(e.found.flats[&0].1, ["  Local := OuterStrings209x9[4];"]);
+        assert_eq!(e.ctx.index_views["OuterStrings209x9"], "array[1..4] of string[8] absolute Pad");
     }
 
     #[test]

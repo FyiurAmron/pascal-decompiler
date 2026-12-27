@@ -28,6 +28,8 @@ pub struct Arrays(
     // One-based records keyed by depth, stride and leading string capacity.
     // Keep the declared alias separate from an optional field selector.
     pub(crate) BTreeMap<(i64, i64, i64), (String, &'static str)>,
+    // Byte extents of declared short-string arrays, for constant subscripts.
+    pub(crate) BTreeMap<i64, i64>,
 );
 
 /// Absolute aliases consume no space. Return the temporary area and the

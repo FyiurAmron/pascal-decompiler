@@ -97,6 +97,15 @@ impl Layout {
                 fixed.declare(&mut text.locals, sub_sp, &text.statements);
             }
         }
+        if let Some((arrays, _)) = self.views.get_mut(&text.start) {
+            for (name, ty, size) in &text.locals {
+                if *size > 0 && ty.starts_with("array[") && ty.contains("] of string[") {
+                    if let Some(depth) = crate::frame_layout::declared_depth(name, ty) {
+                        arrays.5.insert(depth, *size);
+                    }
+                }
+            }
+        }
         // Prefer a declared string array. An absolute view would pin its
         // pad and hide the row type from Length, Copy and concatenation.
         if let Some(keys) = self.string_rows.remove(&text.start).filter(|set| !set.is_empty()) {
@@ -164,7 +173,7 @@ impl Layout {
             // A declined or assembly-only owner has no verified declarations.
             let Some((arrays, aliases)) = self.views.get(&owner) else { break };
             // The owner can already have committed all the views itself.
-            if !aliases.is_empty() || !arrays.1.is_empty() || !arrays.4.is_empty() {
+            if !aliases.is_empty() || !arrays.1.is_empty() || !arrays.4.is_empty() || !arrays.5.is_empty() {
                 ctx.unit_arrays.insert(owner, arrays.clone());
             }
             child = owner;
