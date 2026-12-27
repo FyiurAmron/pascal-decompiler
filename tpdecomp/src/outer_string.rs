@@ -8,6 +8,8 @@ use crate::s6::MInsn;
 mod row_shift;
 #[path = "outer_prefix.rs"]
 mod prefix;
+#[path = "string_long_pair.rs"]
+mod string_long_pair;
 
 struct Endpoint {
     next: i64,
@@ -440,6 +442,7 @@ impl Engine {
 
     fn local_global_string(&mut self, pos: i64) -> Option<i64> {
         let code = self.insns.get(pos as usize..pos as usize + 8)?;
+        let length = code[7].end() - code[0].addr;
         let bound = s1b_help::push_immediate(&code[6])?;
         if !self.is_helper(&code[7], "str_insert")
             || code[1..].iter().any(|i| self.label_addrs.contains(&i.addr) || self.jumpers.contains_key(&i.addr))
@@ -450,6 +453,11 @@ impl Engine {
             _ => return None,
         };
         let (space, local) = self.frame_string(depth)?;
+        if !to_local && self.ctx.program_gaps.contains_key(&offset) {
+            if let Some(stop) = self.string_long_pair(pos, offset, bound, &local) {
+                return Some(stop);
+            }
+        }
         let (global, cap, view) = if let Some((name, decl, cap)) = self.bounded_string_view(offset) {
             (name, cap, Some(decl))
         } else {
@@ -465,7 +473,7 @@ impl Engine {
             if bound != cap { return None; }
             format!("  {global} := {local};")
         };
-        let stop = self.take_rtl(pos, code[7].end() - code[0].addr)?;
+        let stop = self.take_rtl(pos, length)?;
         let stop = self.commit_line(pos, stop, line)?;
         if let Some(decl) = view {
             self.ctx.index_views.insert(global, decl);
