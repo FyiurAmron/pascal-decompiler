@@ -10,9 +10,9 @@ Use the TP 5.5 compiler, TURBO.TPL and GRAPH.TPU from
 `tools/fetch_tp55.sh`. In a fresh directory containing those files and
 the two sources, compile with `TPC /B /GD BUBBLE.PAS`. The opt-in
 `native_bubble` tests run the corresponding make build. The second
-test replaces 13 main routines and the entire sprite unit with generated
+test replaces 15 main routines and the entire sprite unit with generated
 Pascal. It binds external names, maps the Boolean representation of
-`AllSameType`, and inserts the control's reserved word before the first
+`AllSameType` and `IntroSettled`, and inserts the reserved word before the first
 sprite global. The CLI supplies the procedure bodies, local declarations
 and sprite pointer table. The other main routines and global declarations
 still come from this control.

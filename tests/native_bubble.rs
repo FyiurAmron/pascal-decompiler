@@ -24,7 +24,9 @@ fn generated_procedures_and_sprite_unit_recompile_in_the_control() {
     // Bind only external symbols and the control's Boolean representation.
     // All local declarations, control flow and calculations come from the EXE.
     for (start, end, original, next) in [
+        ("procedure P024C;", "{ CS:05CF", "procedure AnimateIntroAndReadOptions;", "procedure InitializeGraphics;"),
         ("procedure P0696;", "procedure P06B6;", "procedure ShowIntro;", "procedure UpdateScoreboard;"),
+        ("function P0DFC:", "function P0E86:", "function PlayAgain:", "function AdvanceBubbleQueue:"),
         ("function P13BE(", "procedure P1465(", "function MatchOwner(", "procedure RemoveBubble("),
         ("procedure P19B9(", "procedure P1B35(", "procedure ResolveSpecialBubbles(", "procedure CrushOverloadedBubbles("),
         ("function P1BCA(", "function P2381:", "function ApplyMatchBonus(", "function ChooseComputerColumn:"),
@@ -34,6 +36,13 @@ fn generated_procedures_and_sprite_unit_recompile_in_the_control() {
         let mut scan = source[source.find(start).unwrap()..source.find(end).unwrap()].to_owned();
         assert!(!scan.contains("inline("));
         for (from, to) in [
+            ("P0036", "PrepareIntroAndLoadScores"), ("G0286", "ScreenScale"),
+            ("P0DFC", "PlayAgain"), ("U0449.P031C", "ScaledBar"),
+            ("BA03C3[L0002] = 0", "not IntroSettled[L0002]"),
+            ("BA03C3[L0002] := 1", "IntroSettled[L0002] := True"),
+            ("RA03C4", "IntroVelocity"), ("W03AA", "IntroY"), ("W03B6", "IntroX"),
+            ("U0449.P0154", "Sprite"), ("U0449.P0185", "SpriteBar"), ("U0449.P021E", "Shadow"),
+            ("G028E", "PlayerCount"), ("G0292", "SettledCount"), ("G0294", "GlueOption"),
             ("P0696", "ShowIntro"), ("U0449.P0040", "LoadSprites"),
             ("P024C", "AnimateIntroAndReadOptions"), ("U0449.P0202", "FreeLast"),
             ("P1914", "ApplySpecialBubble"), ("P19B9", "ResolveSpecialBubbles"),

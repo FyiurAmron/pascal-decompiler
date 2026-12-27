@@ -950,6 +950,9 @@ fn project_55_reports_unverified_source_and_near_procedures() {
     assert!(source.contains("U0449.P031C(G02A2 div 50 + 187, 4, 286, 10);"));
     assert!(source.contains("W03AA[L0002] := 100 - (L0002 * 16);"));
     assert!(source.contains("RA03C4[L0002] := 0.4;"));
+    assert!(source.contains("W03AA[L0002] := W03AA[L0002] + Trunc(RA03C4[L0002]);"));
+    assert!(source.contains("until (G0292 = 6) or Crt.KeyPressed;"));
+    assert!(source.contains("case Ord(Crt.ReadKey) of"));
     assert!(source.contains("P0DFC := True;"));
     assert!(source.contains("until G028E > 0;"));
     assert!(source.contains("case L0008 of"));

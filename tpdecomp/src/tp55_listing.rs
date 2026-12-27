@@ -458,7 +458,12 @@ fn emit_body(ctx: &Context, p: &Procedure, lines: &mut Vec<String>) -> usize {
             let inside = code[0].addr + 1..code[end - 1].end();
             let external = body[..pos].iter().chain(&body[pos + end..])
                 .any(|i| i.branch_target.is_some_and(|t| inside.contains(&t)));
-            if !external && -slot <= p.locals && loops.len() < 32 && !loops.iter().any(|l| l.2 == slot) {
+            let outer_repeat = targets.contains(&code[0].addr)
+                && crate::tp55_repeat::keyboard_loop(code, &ctx.facts).is_some_and(|(test, _, stop)| {
+                    test >= end && !body[..pos].iter().chain(&body[pos + stop..])
+                        .any(|i| i.branch_target.is_some_and(|t| (code[0].addr + 1..code[stop - 1].end()).contains(&t)))
+                });
+            if !external && !outer_repeat && -slot <= p.locals && loops.len() < 32 && !loops.iter().any(|l| l.2 == slot) {
                 lines.extend(crate::main_text::render_data_inline(&pending, &indent));
                 pending.clear();
                 let direction = if down { "downto" } else { "to" };
@@ -493,6 +498,10 @@ fn emit_body(ctx: &Context, p: &Procedure, lines: &mut Vec<String>) -> usize {
         }
         let arm = |rest: &[MInsn]| complete_arm(ctx, rest, result, &name, 0);
         let switch = crate::tp55_case_arms::case_arms(code).or_else(|| {
+            if code[0].reloc && ctx.facts.names.get(&code[0].far_call.unwrap_or((-1, -1))) == Some(&"ReadKey") {
+                let (arms, end) = crate::tp55_case_arms::byte_arms(code)?;
+                return Some(("Ord(Crt.ReadKey)".into(), arms, end));
+            }
             let (n, selector) = crate::tp55_random::expression(code, &ctx.facts)?;
             let (arms, end) = crate::tp55_case_arms::arms(code, n)?;
             Some((selector, arms, end))

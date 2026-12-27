@@ -60,10 +60,18 @@ fn value(ins: &MInsn, byte: bool) -> Option<i16> {
 /// Parse from the first CMP after a caller-validated AX selector. All
 /// instruction indices are relative to the original slice, including ELSE.
 pub fn arms(code: &[MInsn], first: usize) -> Option<(Vec<(String, usize, usize)>, usize)> {
+    parse(code, first, first == 1 && code.first()?.raw.first() == Some(&0xa0))
+}
+
+pub fn byte_arms(code: &[MInsn]) -> Option<(Vec<(String, usize, usize)>, usize)> {
+    if code.first()?.end() != code.get(1)?.addr { return None; }
+    parse(code, 1, true)
+}
+
+fn parse(code: &[MInsn], first: usize, byte: bool) -> Option<(Vec<(String, usize, usize)>, usize)> {
     let code = &code[..code.len().min(512)];
     let start = code.first()?.addr;
     let mut addr = code.get(first)?.addr;
-    let byte = first == 1 && code[0].raw.first() == Some(&0xa0);
     value(&code[first], byte)?;
     if !(0..=0xffff).contains(&start) || !(start..=0xffff).contains(&addr) { return None; }
     let mut result = Vec::new();
