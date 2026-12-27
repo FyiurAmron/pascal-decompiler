@@ -118,6 +118,23 @@ impl Engine {
         self.byte_lookup_cell(base, stride, index, None)
     }
 
+    // The provisional unit uses a filler until rebase_lookups installs
+    // the initialized prefix. A folded literal must fit the declared A
+    // field in either layout, even when the subscript is otherwise dynamic.
+    pub(crate) fn bounded_byte_lookup(&self, base: i64, index: &str, high: i64) -> Option<(String, String, String)> {
+        let end = match self.ctx.linked_prefix_end {
+            Some(end) if base >= 2 => end,
+            Some(_) => return None,
+            None => {
+                let storage = Storage::find(&self.ctx, base, true)?;
+                if !storage.gap { return None; }
+                storage.start + storage.size
+            }
+        };
+        if !(0..=255).contains(&high) || base.checked_add(high)? >= end { return None; }
+        self.byte_lookup_view(base, 1, index)
+    }
+
     pub(crate) fn byte_lookup_cell(
         &self, base: i64, stride: i64, index: &str, column: Option<&str>,
     ) -> Option<(String, String, String)> {

@@ -12,6 +12,8 @@ mod far_index_guard;
 mod guarded_row;
 #[path = "masked_lookup.rs"]
 mod masked_lookup;
+#[path = "outer_lookup_scan.rs"]
+mod outer_lookup_scan;
 
 struct Guard {
     left: String,
@@ -22,7 +24,7 @@ struct Guard {
 
 impl Engine {
     pub(crate) fn indexed_byte_guard(&mut self, pos: i64) -> Option<i64> {
-        if let Some(stop) = self.guarded_row(pos) {
+        if let Some(stop) = self.outer_lookup_scan(pos).or_else(|| self.guarded_row(pos)) {
             return Some(stop);
         }
         if let Some(stop) = self.outer_matrix_clamp(pos).or_else(|| self.outer_field_negation(pos))
@@ -87,10 +89,10 @@ impl Engine {
             format!("{} {relation} {}", guard.left, guard.right)
         };
         let length = code[last].end() - code[0].addr;
-        // A sentinel scan has the same header as the following table
-        // test. Let the loop validator claim its private back edge first.
+        // CBW signs the index only. The table element is a Byte, so
+        // scans can test an unsigned bound as well as equality.
         let scan = last == 4 && code[1].raw == [0x98] && code[2].raw == [0x8b, 0xf8]
-            && code[3].raw.starts_with(&[0x80, 0xbd]) && matches!(jcc.raw[0], 0x74 | 0x75);
+            && code[3].raw.starts_with(&[0x80, 0xbd]) && matches!(jcc.raw[0], 0x72..=0x77);
         let got = ("table".into(), 0, 0, true, 1, jcc.mnemonic.clone(), target, length);
         let stop = if scan {
             self.commit_while_body(pos, &text, target, length)
@@ -222,11 +224,10 @@ mod tests {
     use crate::s1b::SpanCtx;
     use crate::s6::disassemble_rs;
 
-    #[test]
-    fn signed_table_scan_and_copy_share_a_view() {
+    fn table_scan(exit: u8, limit: u8) -> Engine {
         let bytes = [
-            0xa0, 4, 0, 0x98, 0x8b, 0xf8, 0x80, 0xbd, 0x20, 1, 42,
-            0x75, 6, 0xfe, 6, 4, 0, 0xeb, 0xed,
+            0xa0, 4, 0, 0x98, 0x8b, 0xf8, 0x80, 0xbd, 0x20, 1, limit,
+            exit, 6, 0xfe, 6, 4, 0, 0xeb, 0xed,
             0xa0, 4, 0, 0x98, 0x8b, 0xf8, 0x8a, 0x85, 0x20, 1, 0xa2, 5, 0,
         ];
         let mut ctx = SpanCtx { g_plus: true, body_end: bytes.len() as i64, ..Default::default() };
@@ -234,7 +235,25 @@ mod tests {
         ctx.variables.insert(5, ("B".into(), "byte".into()));
         ctx.local_names.extend([4, 5]);
         ctx.program_gaps.insert(256, 96);
-        let mut e = Engine::new(disassemble_rs(&bytes, 0, &Default::default()), ctx, false);
+        Engine::new(disassemble_rs(&bytes, 0, &Default::default()), ctx, false)
+    }
+
+    #[test]
+    fn signed_index_keeps_unsigned_table_bounds() {
+        for (exit, relation) in [(0x72, ">="), (0x73, "<"), (0x76, ">"), (0x77, "<=")] {
+            let mut e = table_scan(exit, 201);
+            assert_eq!(e.indexed_byte_guard(0), Some(5));
+            assert_eq!(e.found.conds[&0].1, format!("  while Lookup0120B1.A[ShortInt(I)] {relation} 201 do"));
+            assert!(e.found.dropped.contains(&6));
+        }
+        let mut signed = table_scan(0x7d, 201);
+        assert_eq!(signed.indexed_byte_guard(0), None);
+        assert!(signed.ctx.index_views.is_empty());
+    }
+
+    #[test]
+    fn signed_table_scan_and_copy_share_a_view() {
+        let mut e = table_scan(0x75, 42);
         assert_eq!(e.indexed_byte_guard(0), Some(5));
         assert_eq!(e.found.conds[&0].1, "  while Lookup0120B1.A[ShortInt(I)] = 42 do");
         assert!(e.found.dropped.contains(&6));
