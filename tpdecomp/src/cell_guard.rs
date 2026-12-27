@@ -1,4 +1,4 @@
-//! Two pairs of Word tests. On the fall-through path from each first
+//! Packed cell guards. In paired Word tests, after each first
 //! comparison DI still points at the scalar's frame. The OR join needs
 //! a fresh link walk, since either comparison can reach it.
 
@@ -27,6 +27,21 @@ fn word(ins: &MInsn, op: u8) -> Option<i64> {
 }
 
 impl Engine {
+    // The byte comparison uses the same address as a literal store.
+    // Require a separately established Byte field in the linked frame.
+    pub(super) fn cell_byte_test(&self, pos: i64) -> Option<Test> {
+        let start = self.insns.get(pos as usize)?;
+        if self.ctx.unit_arrays.is_empty() || start.raw.first() != Some(&0x8a) { return None }
+        let (branch, left, key) = self.cell_destination(pos, 1)?;
+        // A low-byte view of a Word would need a cast.
+        if !left.starts_with(&key.1) { return None }
+        let [0x36, 0x80, 0x7d | 0xbd, .., value] = self.insns[branch as usize - 1].raw.as_slice()
+            else { return None };
+        let (stop, target, skip, _) = self.row_branch(branch)?;
+        if !matches!(skip, "=" | "<>") { return None }
+        Some(Test { start: start.addr, stop, target, skip, left, right: value.to_string(), key: Some(key) })
+    }
+
     pub(crate) fn cell_scalar(&self, hops: usize, disp: i64) -> Option<String> {
         self.cell_ordinal(hops, disp, "Word")
     }
@@ -95,9 +110,9 @@ impl Engine {
         Some(stop)
     }
 
-    // Static TPC 7.0 retains DI through the second comparison and byte
-    // store. Comparing ShortInt with Word would promote both to LongInt.
-    pub(crate) fn signed_pair_store(&mut self, pos: i64) -> Option<i64> {
+    // Static TPC 7.0 retains DI through the second comparison. Comparing
+    // ShortInt with Word would promote both to LongInt.
+    fn signed_pair(&self, pos: i64) -> Option<(usize, String, &MInsn, &MInsn)> {
         let code = self.insns.get(pos as usize..)?;
         if !self.ctx.g_plus || !matches!(code.first()?.raw.as_slice(), [0x8a, 0x46, 128..=255])
             || code.get(1)?.raw != [0x98] || !self.has_link()
@@ -106,20 +121,16 @@ impl Engine {
         }
         let hops = links(&code[2..])?;
         let at = 2 + hops;
-        let [a, skip, y, extend, b, miss, store] = code.get(at..at + 7)? else { return None };
-        let [0x36, 0xc6, op @ .., value] = store.raw.as_slice() else { return None };
-        let flag = crate::far_record::disp(op)?;
+        let [a, skip, y, extend, b, branch] = code.get(at..at + 6)? else { return None };
         let first = word(a, 0x3b)?;
-        if op[0] & 0x38 != 0 || word(b, 0x3b)? != first + 2
+        if word(b, 0x3b)? != first + 2
             || !matches!(y.raw.as_slice(), [0x8a, 0x46, 128..=255]) || extend.raw != [0x98]
-            || [skip, miss].iter().any(|j| j.raw.first() != Some(&0x75) || j.branch_target != Some(store.end()))
-            || code[..at + 7].iter().any(|i| i.reloc || self.ctx.unlifted_sites.contains(&i.addr))
-            || code[..at + 7].windows(2).any(|p| p[0].end() != p[1].addr || self.label_addrs.contains(&p[1].addr))
+            || skip.raw.first() != Some(&0x75)
+            || code[..at + 6].iter().any(|i| i.reloc || self.ctx.unlifted_sites.contains(&i.addr))
+            || code[..at + 6].windows(2).any(|p| p[0].end() != p[1].addr || self.label_addrs.contains(&p[1].addr))
         {
             return None;
         }
-        let (target, kind) = self.ancestor_local(hops, flag)?;
-        if kind != "byte" { return None }
         let test = |index, disp| {
             let depth = self.frame_disp(index, 0x8a, 0)?;
             let name = crate::s1b_help::widen_name(&self.ctx, "local", depth, &["byte"])?;
@@ -128,7 +139,44 @@ impl Engine {
         };
         let x = test(pos, first)?;
         let y = test(pos + at as i64 + 2, first + 2)?;
-        let line = format!("  if {x} and {y} then {target} := {value};");
+        Some((hops, format!("{x} and {y}"), skip, branch))
+    }
+
+    // Each OR alternative walks the link chain afresh. A failed first
+    // comparison skips its partner; the last pair skips the then arm.
+    pub(crate) fn signed_pair_alternatives(&self, mut at: usize, hit: i64) -> Option<(String, i64)> {
+        let mut tests = Vec::new();
+        loop {
+            let (hops, text, skip, branch) = self.signed_pair(at as i64)?;
+            tests.push(format!("({text})"));
+            at += hops + 8;
+            if self.insns.get(at)?.addr != branch.end() { return None }
+            match branch.raw.as_slice() {
+                [0x74, _] if skip.branch_target? == branch.end() && branch.branch_target? == hit
+                    && branch.end() < hit => {}
+                [0x75, _] if skip.branch_target? == branch.branch_target? && branch.end() == hit
+                    && branch.branch_target? > hit => return Some((tests.join(" or\n    "), branch.branch_target?)),
+                _ => return None,
+            }
+        }
+    }
+
+    pub(crate) fn signed_pair_store(&mut self, pos: i64) -> Option<i64> {
+        let (hops, test, skip, miss) = self.signed_pair(pos)?;
+        let code = self.insns.get(pos as usize..)?;
+        let store = code.get(hops + 8)?;
+        let [0x36, 0xc6, op @ .., value] = store.raw.as_slice() else { return None };
+        let flag = crate::far_record::disp(op)?;
+        if op[0] & 0x38 != 0 || miss.raw.first() != Some(&0x75)
+            || skip.branch_target? != store.end() || miss.branch_target? != store.end()
+            || store.reloc || self.ctx.unlifted_sites.contains(&store.addr)
+            || miss.end() != store.addr || self.label_addrs.contains(&store.addr)
+        {
+            return None;
+        }
+        let (target, kind) = self.ancestor_local(hops, flag)?;
+        if kind != "byte" { return None }
+        let line = format!("  if {test} then {target} := {value};");
         if line.len() > crate::s1b::STATEMENT_CAP { return None }
         let stop = self.take(pos, store.end() - code[0].addr)?;
         self.commit_flat(pos, stop, line);
@@ -238,12 +286,68 @@ mod tests {
         ctx.outer_buffers.insert(512, [(5784, ("Pad4".into(), 1182)), (6550, ("Pad6".into(), 764))].into());
         // Independent, fully linked accesses establish both field widths.
         let mut evidence = Evidence::default();
-        for load in [X, Y] {
+        for load in [X, Y, b"\x03\xf8\x03\xfa\x36\xc6\x85\x3c\xdb\x00"] {
             evidence.observe(&decode(&[INDEX, LINK, load].concat()), 2);
         }
         let mut locals = vec![("Rest".into(), "array[0..9129] of Byte".into(), 9130)];
         ctx.unit_arrays.insert(768, evidence.declare(&mut locals, 9130));
         Engine::new(decode(bytes), ctx, false)
+    }
+
+    #[test]
+    fn byte_cell_guard_uses_declared_width_and_inverts_near_branch() {
+        let mut bytes = [
+            INDEX, LINK, b"\x03\xf8\x03\xfa\x36\x80\xbd\x3c\xdb\x00\x75\x03\xe9\x80\x00",
+        ].concat();
+        bytes.extend([0x90; 128]);
+        let mut e = scan(&bytes);
+        assert_eq!(e.attempt_or_ands(0), RowVerdict::Commit(14));
+        let (body, end, lines) = &e.found.ors[&0];
+        assert_eq!((*body, *end), (39, 167));
+        assert!(lines[0].ends_with(".Rows[ShortInt(I)].Cells[ShortInt(J)].F12 <> 0) then"));
+        assert_eq!(e.found.array_refs.len(), 1);
+        for variant in 0..3 {
+            let mut e = scan(&bytes);
+            match variant {
+                0 => e.insns[11].raw[3] = 0x30, // Word field
+                1 => e.insns[10].raw[1] = 0xf8, // adds AX twice
+                _ => { e.label_addrs.insert(e.insns[7].addr); }
+            }
+            assert_eq!(e.unit_row_guard(0), None);
+            assert!(e.found.array_refs.is_empty() && e.consumed.is_empty());
+        }
+    }
+
+    #[test]
+    fn grid_membership_and_signed_pairs_share_one_then_arm() {
+        let bytes = [
+            &b"\x8a\x46\xfe\x98\x8b\xd0\x8a\x46\xff\x98\x6b\xc0\x0a"[..],
+            LINK, b"\x03\xf8\x03\xfa\x36\x8a\x45\x9c",
+            b"\x3c\x01\x74\x42\x3c\x04\x72\x04\x3c\x06\x76\x3a",
+            b"\x8a\x46\xff\x98", LINK,
+            b"\x36\x3b\x85\xfa\xed\x75\x0b\x8a\x46\xfe\x98\x36\x3b\x85\xfc\xed\x74\x1d",
+            b"\x8a\x46\xff\x98", LINK,
+            b"\x36\x3b\x85\x5a\xe9\x75\x0f\x8a\x46\xfe\x98\x36\x3b\x85\x5c\xe9\x75\x04",
+            b"\xc6\x46\xff\x01",
+        ].concat();
+        let make = || {
+            let mut e = scan(&bytes);
+            e.ctx.outer_buffers.get_mut(&512).unwrap().insert(100, ("Pad1".into(), 100));
+            e
+        };
+        let mut e = make();
+        assert_eq!(e.attempt_range_test(0), RowVerdict::Commit(37));
+        let (end, text, body) = &e.found.conds[&0];
+        assert_eq!((*body, *end), (98, 102));
+        assert!(text.contains("OuterGrid2x100x10[ShortInt(I), ShortInt(J)] in [1, 4..6]"));
+        assert!(text.contains("Integer((@Pad4[1170])^)") && text.contains("Integer((@Pad6[754])^)"));
+        assert!(e.ctx.index_views.contains_key("OuterGrid2x100x10"));
+        for i in [22, 26, 32, 36] {
+            let mut e = make();
+            e.insns[i].branch_target = Some(0);
+            assert_eq!(e.attempt_range_test(0), RowVerdict::Next);
+            assert!(e.ctx.index_views.is_empty() && e.consumed.is_empty());
+        }
     }
 
     #[test]

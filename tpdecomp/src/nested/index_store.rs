@@ -89,7 +89,7 @@ impl Engine {
         Some((stop, target, key))
     }
 
-    pub(super) fn cell_destination(&self, pos: i64, width: i64) -> Option<(i64, String, (i64, String))> {
+    pub(crate) fn cell_destination(&self, pos: i64, width: i64) -> Option<(i64, String, (i64, String))> {
         if !self.ctx.g_plus || !matches!(width, 1 | 2) { return None }
         let code = self.insns.get(pos as usize..)?;
         let column = parse(code, LiveDi::None)?;

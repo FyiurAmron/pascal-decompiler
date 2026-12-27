@@ -163,7 +163,9 @@ impl Engine {
             }
             (tests, true)
         } else {
-            (self.cell_tests(pos).or_else(|| self.captured_field_tests(pos))?, false)
+            (self.cell_byte_test(pos).map(|test| vec![test])
+                .or_else(|| self.cell_tests(pos))
+                .or_else(|| self.captured_field_tests(pos))?, false)
         };
         // Adjacent nested ifs may have different joins. Use the longest
         // prefix with a consistent truth table and leave the rest unclaimed.

@@ -268,6 +268,25 @@ impl Engine {
             = self.membership_test(start)?;
         if self.insns.get(next)?.addr == miss {
             if let Some(member) = &indexed {
+                if signed_labels.is_none() {
+                    if let Some((pairs, target)) = self.signed_pair_alternatives(next, hit) {
+                        let prefix = self.insns.get(start..next)?;
+                        if prefix.iter().any(|i| i.reloc || self.ctx.unlifted_sites.contains(&i.addr))
+                            || self.insns[start..=next].windows(2).any(|p| p[0].end() != p[1].addr)
+                        {
+                            return None;
+                        }
+                        let header = ("set".into(), 0, 0, false, 1, "jne".into(), target, hit - prefix.first()?.addr);
+                        let stop = self.commit_cond(Some(header), pos, Some(&format!("({text}) or\n    {pairs}")))?;
+                        if let Some((name, view)) = member.view.clone() {
+                            self.ctx.index_views.insert(name, view);
+                        }
+                        if let Some(key) = member.key.clone() {
+                            self.found.array_refs.insert(key);
+                        }
+                        return Some(stop);
+                    }
+                }
                 if signed_labels.is_none() && member.key.is_none() && member.view.is_some() {
                     if let Some(stop) = self.coordinate_guard(start, next, Some((&text, hit))) {
                         if let Some((name, view)) = member.view.clone() {

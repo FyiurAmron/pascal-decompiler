@@ -106,6 +106,11 @@ impl Engine {
             }
         }
         let [extend, scale, tail, ..] = rest else { return None };
+        // A signed byte increment is evaluated in AX even for a Byte
+        // formal. Preserve CBW when the source was declared unsigned.
+        if hops == 0 && kind == "byte" && extend.raw == [0x98] && scale.raw == [0x40] && tail.raw == [0x50] {
+            return Some((Argument::Scalar(format!("ShortInt({name}) + 1"), kind), next + 3));
+        }
         if !matches!((kind.as_str(), extend.raw.as_slice()),
             ("byte", [0x30, 0xe4]) | ("shortint", [0x98]))
         {
@@ -335,6 +340,22 @@ mod tests {
         ctx.frame_locals.insert(1, ("L1".into(), "byte".into()));
         ctx.frame_locals.insert(4, ("L4".into(), "word".into()));
         Engine::new(disassemble_rs(code, base, &Default::default()), ctx, true)
+    }
+
+    #[test]
+    fn signed_increment_before_recursive_link_requires_byte_formal() {
+        let mut e = scan(0, &[
+            0x8a, 0x46, 0xff, 0x50, 0x8a, 0x46, 0xfe, 0x50,
+            0x8a, 0x46, 6, 0x98, 0x40, 0x50, 0x8b, 0x7e, 4, 0x57, 0xe8, 0xeb, 0xff,
+        ]);
+        e.ctx.frame_locals.insert(2, ("L2".into(), "byte".into()));
+        for slot in &mut e.ctx.params.get_mut(&0).unwrap()[..2] {
+            slot.typename = "Byte".into();
+        }
+        e.ctx.slots = e.ctx.params[&0].clone();
+        assert_eq!(e.linked_scalar_call(0), Some((11, "  P0000(L1, L2, ShortInt(A2) + 1);".into())));
+        e.ctx.params.get_mut(&0).unwrap()[2].typename = "Word".into();
+        assert_eq!(e.linked_scalar_call(0), None);
     }
 
     #[test]
