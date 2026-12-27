@@ -95,21 +95,49 @@ impl Engine {
         Some(format!("Word((@{cell})^)"))
     }
 
+    // TPC copies a structured value forward, unlike Move. Declaring both
+    // adjacent buffers in one field list gives them the same Pascal type.
+    pub(crate) fn adjacent_buffer_assignment(&mut self, pos: i64) -> Option<i64> {
+        let code = self.insns.get(pos as usize..)?;
+        if !self.ctx.g_plus || code.first()?.raw.first() != Some(&0xbf) { return None }
+        let ("global", src, 3) = crate::s1a::block_far_ptr(code, 0)? else { return None };
+        let ("global", dst, 3) = crate::s1a::block_far_ptr(code, 3)? else { return None };
+        let size = crate::s1b_help::push_immediate(code.get(6)?)?;
+        let call = code.get(7)?;
+        if size < 128 || (src - dst).abs() != size || !self.helper_named(pos + 7, "block_assign") {
+            return None;
+        }
+        let base = src.min(dst);
+        let storage = Storage::find(&self.ctx, base, true)?;
+        let pad = base - storage.start;
+        if !storage.gap || pad + 2 * size > storage.size.min(65520)
+            || self.ctx.linked_prefix_end.is_some_and(|end| storage.start < end)
+        {
+            return None;
+        }
+        let name = format!("Buffers{base:04X}");
+        let prefix = if pad == 0 { String::new() } else { format!(" P: array[1..{pad}] of Byte;") };
+        let view = format!("packed record{prefix}\n    A,B: array[1..{size}] of Byte\n  end absolute {}", storage.name);
+        let (left, right) = if dst == base { ("A", "B") } else { ("B", "A") };
+        let line = format!("  {name}.{left} := {name}.{right};");
+        let (line, name, view) = self.checked_ds_view(&storage.name, line, name, view)?;
+        self.far_span(pos, pos + 7)?;
+        let stop = self.take_rtl(pos, call.end() - code[0].addr)?;
+        if stop != pos + 8 || self.label_addrs.contains(&call.addr)
+            || self.ctx.unlifted_sites.contains(&call.addr) || code[6].end() != call.addr
+        {
+            return None;
+        }
+        self.commit_line(pos, stop, line)?;
+        self.ctx.index_views.insert(name, view);
+        Some(stop)
+    }
+
     // A word can occupy two bytes of a filler, or the low byte of
     // a scalar followed by one padding byte. Do not name a filler
     // replaced by a linked prefix, or cross a live declaration.
-    pub(crate) fn gap_word_store(&mut self, pos: i64) -> Option<i64> {
-        let code = self.insns.get(pos as usize..)?;
-        let (addr, value, count) = match code.first()?.raw.as_slice() {
-            [0x31, 0xc0] => {
-                let &[0xa3, lo, hi] = code.get(1)?.raw.as_slice() else { return None };
-                (u16::from_le_bytes([lo, hi]), 0, 2)
-            }
-            &[0xc7, 6, lo, hi, a, b] if (a, b) != (0, 0) =>
-                (u16::from_le_bytes([lo, hi]), u16::from_le_bytes([a, b]), 1),
-            _ => return None,
-        };
-        let base = i64::from(addr);
+    fn gap_word(&self, lo: u8, hi: u8) -> Option<String> {
+        let base = i64::from(u16::from_le_bytes([lo, hi]));
         if self.ctx.main_body || base > 65534 || self.ctx.linked_prefix_end.is_some_and(|end| base < end) {
             return None;
         }
@@ -123,15 +151,91 @@ impl Engine {
         } else {
             let storage = Storage::find(&self.ctx, base, true)?;
             if !storage.gap || base + 2 > storage.start + storage.size
+                || self.ctx.frame_locals.values().chain(self.ctx.outer_frames.values().flat_map(|f| f.values()))
+                    .any(|(n, _)| n.eq_ignore_ascii_case(&storage.name))
                 || self.ctx.linked_prefix_end.is_some_and(|end| storage.start < end) { return None; }
             if base == storage.start {
                 storage.name
             } else {
-                self.move_gap_byte(base, 2)?
+                // Unit gaps wider than two bytes are emitted byte arrays,
+                // even for sizes that would normally select scalar fillers.
+                format!("{}[{}]", storage.name, base - storage.start)
             }
         };
+        Some(format!("Word((@{target})^)"))
+    }
+
+    // TPC compares the Word in place, then reloads it only on the else path.
+    // The immediate store and the AX store must address the same local.
+    fn gap_word_clamp(&mut self, pos: i64) -> Option<i64> {
+        let code = self.insns.get(pos as usize..pos as usize + 6)?;
+        let [cmp, branch, set, skip, load, store] = code else { return None };
+        let (_, addr, limit, true, width, jump, otherwise, _) = crate::s1a::num_cond(code, 0, false)?
+            else { return None };
+        let op = match jump.as_str() {
+            "jbe" => ">",
+            "jae" => "<",
+            _ => return None,
+        };
+        let (depth, value, len) = crate::s1a::frame_word_const(set)?;
+        if !matches!((width, limit), (1, 1..=127) | (2, 128..=32767))
+            || value != limit || (len == 5) != (depth <= 128)
+            || otherwise != load.addr || self.jumpers.get(&otherwise)?.as_slice() != [branch.addr]
+            || skip.raw.first() != Some(&0xeb) || skip.branch_target != Some(store.end())
+            || load.raw.first() != Some(&0xa1) || load.raw[1..] != cmp.raw[2..4]
+            || store.raw.first() != Some(&0x89) || store.raw[1..] != set.raw[1..set.raw.len() - 2]
+            || self.straight_group(pos, 4)? != pos + 4
+            || self.straight_group(pos + 4, 2)? != pos + 6
+        {
+            return None;
+        }
+        let word = self.array_gap_word(addr)?;
+        let lhs = crate::s1b_help::widen_name(&self.ctx, "local", depth, &["word"])?;
+        let line = format!("  if {word} {op} {limit} then {lhs} := {limit} else {lhs} := {word};");
+        if line.len() > STATEMENT_CAP { return None; }
+        self.commit_flat(pos, pos + 6, line);
+        Some(pos + 6)
+    }
+
+    pub(crate) fn gap_word_store(&mut self, pos: i64) -> Option<i64> {
+        let code = self.insns.get(pos as usize..)?;
+        let (word, value, count) = match code.first()?.raw.as_slice() {
+            [0x31, 0xc0] => {
+                let &[0xa3, lo, hi] = code.get(1)?.raw.as_slice() else { return None };
+                (self.gap_word(lo, hi)?, 0, 2)
+            }
+            &[0xc7, 6, lo, hi, a, b] if (a, b) != (0, 0) =>
+                (self.gap_word(lo, hi)?, u16::from_le_bytes([a, b]), 1),
+            // TPC widens the byte first. Subtraction saves it in DX
+            // while loading the word; addition uses a memory operand.
+            &[0xa0, a, b] if code.get(1)?.raw == [0x30, 0xe4] => {
+                let (lo, hi, op, count) = match code.get(2)?.raw.as_slice() {
+                    &[3, 6, lo, hi] => (lo, hi, "+", 4),
+                    [0x8b, 0xd0] if code.get(4)?.raw == [0x2b, 0xc2] => {
+                        let &[0xa1, lo, hi] = code[3].raw.as_slice() else { return None };
+                        (lo, hi, "-", 6)
+                    }
+                    _ => return None,
+                };
+                if code.get(count - 1)?.raw != [0xa3, lo, hi] { return None; }
+                let word = self.gap_word(lo, hi)?;
+                let src = i64::from(u16::from_le_bytes([a, b]));
+                let byte = crate::s1b_help::widen_name(&self.ctx, "global", src, &["byte"])?;
+                let stop = self.straight_group(pos, count)?;
+                return self.commit_line(pos, stop, format!("  {word} := {word} {op} {byte};"));
+            }
+            &[0x83, 0x3e, lo, hi, 0] if code.get(1)?.raw.first() == Some(&0x75) => {
+                self.straight_group(pos, 2)?;
+                let word = self.gap_word(lo, hi)?;
+                let target = code[1].branch_target?;
+                let test = ("mem".into(), i64::from(u16::from_le_bytes([lo, hi])), 0, false,
+                    2, "jne".into(), target, code[1].end() - code[0].addr);
+                return self.commit_cond(Some(test), pos, Some(&format!("{word} = 0")));
+            }
+            [0x81 | 0x83, 0x3e, ..] => return self.gap_word_clamp(pos),
+            _ => return None,
+        };
         let stop = self.straight_group(pos, count)?;
-        let word = format!("Word((@{target})^)");
         if self.ctx.allow_for && value == 0 && code.get(count).is_some_and(|i| i.raw == [0xeb, 4]) {
             if let crate::s1b::RowVerdict::Commit(body) = self.global_counter_loop(pos, Some(word.clone())) {
                 return Some(body);
@@ -347,6 +451,34 @@ mod tests {
     }
 
     #[test]
+    fn word_clamp_requires_matching_arms_and_private_reload() {
+        let scan = |bytes: &[u8]| {
+            let mut ctx = SpanCtx { g_plus: true, body_end: bytes.len() as i64, ..Default::default() };
+            ctx.program_gaps.insert(0x200, 32);
+            ctx.frame_locals.insert(4, ("N".into(), "word".into()));
+            ctx.frame_locals.insert(130, ("Count".into(), "word".into()));
+            Engine::new(crate::s6::disassemble_rs(bytes, 0, &Default::default()), ctx, false)
+        };
+        let bytes = *b"\x83\x3e\x12\x02\x78\x73\x07\xc7\x46\xfc\x78\x00\xeb\x06\xa1\x12\x02\x89\x46\xfc";
+        let mut e = scan(&bytes);
+        assert_eq!(e.gap_word_store(0), Some(6));
+        assert_eq!(e.found.flats[&0].1,
+            ["  if Word((@F0200[18])^) < 120 then N := 120 else N := Word((@F0200[18])^);"]);
+        let mut e = scan(b"\x81\x3e\x12\x02\x80\x00\x76\x08\xc7\x86\x7e\xff\x80\x00\xeb\x07\xa1\x12\x02\x89\x86\x7e\xff");
+        assert_eq!(e.gap_word_store(0), Some(6));
+        assert_eq!(e.found.flats[&0].1,
+            ["  if Word((@F0200[18])^) > 128 then Count := 128 else Count := Word((@F0200[18])^);"]);
+        for at in [5, 6, 10, 13, 15, 19] {
+            let mut bad = bytes;
+            bad[at] ^= 1;
+            assert_eq!(scan(&bad).gap_word_store(0), None);
+        }
+        let mut shared = bytes.to_vec();
+        shared.extend([0xeb, 0xf8]);
+        assert_eq!(scan(&shared).gap_word_store(0), None);
+    }
+
+    #[test]
     fn real_filler_only_exposes_its_first_word() {
         let code = crate::s6::disassemble_rs(b"\xc7\x06\x00\x01\x34\x12", 0, &Default::default());
         let mut ctx = SpanCtx { g_plus: true, body_end: 6, ..Default::default() };
@@ -369,6 +501,38 @@ mod tests {
         let mut e = Engine::new(code, ctx, false);
         assert_eq!(e.gap_word_store(0), Some(4));
         assert_eq!(e.found.fors[&0].3, "  for Word((@F0100[24])^) := 0 to 13 do");
+    }
+
+    #[test]
+    fn gap_word_steps_and_zero_test_require_matching_storage() {
+        let bytes = b"\xa0\x40\x00\x30\xe4\x03\x06\x00\x01\xa3\x00\x01\
+                      \xa0\x40\x00\x30\xe4\x8b\xd0\xa1\x08\x01\x2b\xc2\xa3\x08\x01\
+                      \x83\x3e\x08\x01\x00\x75\x05\xc6\x06\x41\x00\x00";
+        let mut ctx = SpanCtx { g_plus: true, body_end: bytes.len() as i64, ..Default::default() };
+        ctx.variables.insert(64, ("Step".into(), "byte".into()));
+        let layouts = crate::data_layout::GlobalLayouts {
+            pointers: &Default::default(), tables: &Default::default(), records: &Default::default(),
+            record_bases: &Default::default(), overlays: &Default::default(),
+        };
+        let record = crate::data_layout::global_record(
+            &[("filler".into(), 255, 3), ("byte".into(), 258, 1), ("word".into(), 266, 2)],
+            255, &Default::default(), layouts, false).unwrap();
+        assert_eq!(record.array_gaps, [(256, 2), (260, 6)]);
+        ctx.program_gaps.extend(record.array_gaps);
+        let code = crate::s6::disassemble_rs(bytes, 0, &Default::default());
+        let mut e = Engine::new(code.clone(), ctx.clone(), false);
+        assert_eq!(e.gap_word_store(0), Some(4));
+        assert_eq!(e.gap_word_store(4), Some(10));
+        assert_eq!(e.gap_word_store(10), Some(12));
+        assert_eq!(e.found.flats[&0].1, ["  Word((@F0100)^) := Word((@F0100)^) + Step;"]);
+        assert_eq!(e.found.flats[&12].1, ["  Word((@F0104[4])^) := Word((@F0104[4])^) - Step;"]);
+        assert_eq!(e.found.conds[&27].1, "  if Word((@F0104[4])^) = 0 then");
+        let mut bad = Engine::new(code, ctx, false);
+        bad.insns[3].raw[1] += 1;
+        assert_eq!(bad.gap_word_store(0), None);
+        bad.ctx.program_gaps.insert(260, 5);
+        assert_eq!(bad.gap_word_store(4), None);
+        assert_eq!(bad.gap_word_store(10), None);
     }
 
     #[test]

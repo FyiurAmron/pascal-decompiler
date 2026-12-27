@@ -759,8 +759,8 @@ pub(crate) fn render_global_record(
             let note = gap_note(cursor, false);
             if gap > 1 && cursor % 2 != 0 {
                 reserve(&mut fields, cursor, gap, note);
-                if gap == 3 {
-                    array_gaps.push((cursor + 1, 2));
+                if gap >= 3 {
+                    array_gaps.push((cursor + 1, gap - 1));
                 }
             } else {
                 if gap == 2 && filler(gap) == "Integer" {

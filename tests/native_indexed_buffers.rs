@@ -35,6 +35,39 @@ fn sample(code: &[u8], segment: i64) -> Engine {
 }
 
 #[test]
+fn adjacent_arrays_use_the_forward_assignment_helper() {
+    // Static TPC 7.0 {$G+}: packed record with a byte prefix and
+    // A,B: array[1..256] of Byte. The source address comes first.
+    let make = |src: u8, dst: u8| {
+        let code = [
+            0xbf, 16, src, 0x1e, 0x57, 0xbf, 16, dst, 0x1e, 0x57,
+            0x68, 0, 1, 0x9a, 0x80, 5, 8, 0,
+        ];
+        let mut e = sample(&code, 8);
+        e.ctx.helpers.get_mut(&0x580).unwrap().name = "block_assign".into();
+        e.ctx.program_gaps.insert(0x200, 528);
+        e
+    };
+    for (src, dst, expected) in [(3, 2, "A := Buffers0210.B"), (2, 3, "B := Buffers0210.A")] {
+        let mut e = make(src, dst);
+        assert_eq!(e.attempt_move(0), RowVerdict::Commit(8));
+        assert_eq!(e.found.flats[&0].1[0], format!("  Buffers0210.{expected};"));
+        assert_eq!(e.ctx.index_views["Buffers0210"],
+            "packed record P: array[1..16] of Byte;\n    A,B: array[1..256] of Byte\n  end absolute F0200");
+    }
+    let mut short = make(3, 2);
+    short.ctx.program_gaps.insert(0x200, 527);
+    let mut entered = make(3, 2);
+    entered.jumpers.insert(5, vec![30]);
+    let mut other = make(3, 2);
+    other.ctx.system_seg = Some(7);
+    for mut bad in [short, entered, other, make(4, 2), make(2, 2)] {
+        assert!(!matches!(bad.attempt_move(0), RowVerdict::Commit(_)));
+        assert!(bad.ctx.index_views.is_empty() && bad.consumed.is_empty());
+    }
+}
+
+#[test]
 fn move_requires_a_resolved_pointer_and_matching_scalar_width() {
     let mut e = sample(COPY, 8);
     assert!(matches!(e.attempt_move(0), RowVerdict::Commit(10)));

@@ -1665,6 +1665,9 @@ impl Engine {
 
     /// Twin of `attempt_move`.
     pub fn attempt_move(&mut self, pos: i64) -> RowVerdict {
+        if let Some(stop) = self.adjacent_buffer_assignment(pos) {
+            return RowVerdict::Commit(stop);
+        }
         if let Some(stop) = self.indexed_transfer(pos, false) {
             return RowVerdict::Commit(stop);
         }
