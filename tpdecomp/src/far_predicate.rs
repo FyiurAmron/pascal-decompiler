@@ -9,7 +9,7 @@ mod guarded_triple;
 mod signed_dispatch;
 
 impl Engine {
-    pub(super) fn shifted_triple(&self, pos: i64) -> Option<(String, String, String)> {
+    pub(crate) fn shifted_triple(&self, pos: i64) -> Option<(String, String, String)> {
         if !self.ctx.g_plus || self.insns.get(pos as usize)?.raw.first() != Some(&0xc4) {
             return None;
         }
@@ -46,6 +46,31 @@ impl Engine {
         let v = self.insns.get(pos as usize..)?;
         let mut guarded_store = None;
         let (count, test, views) = match v.first()?.raw.first()? {
+            // TPC retains the var parameter's ES:DI for a second byte
+            // addressed through PChar. Ord keeps the comparison unsigned.
+            0xc4 if v.get(1)?.raw == [0x26, 0x8a, 5]
+                && v.get(2)?.raw.starts_with(&[0x26, 0x3a]) =>
+            {
+                let base = self.far_base(pos)?;
+                let operand = &v[2].raw[2..];
+                let field = disp(operand)?;
+                let branch = v.get(3)?;
+                if !base.is_var || base.typename != "Byte" || operand[0] & 0x38 != 0
+                    || !(1..32767).contains(&field)
+                    || !matches!(branch.raw.as_slice(), [0x72..=0x77, _])
+                    // A long skip can start a compound guarded row loop.
+                    || v.get(4).is_some_and(|next| next.raw.first() == Some(&0xe9))
+                {
+                    return None;
+                }
+                self.far_span(pos, pos + 4)?;
+                let op = s1b_help::rel_not(s1b_help::jcc_rel(&branch.mnemonic)?)?;
+                let name = base.name;
+                let test = format!("{name} {op} Ord(PChar(@{name})[{field}])");
+                let got = ("far_record".into(), 0, 0, false, 0, branch.mnemonic.clone(),
+                    branch.branch_target?, branch.end() - v[0].addr);
+                return self.commit_cond_scoped(Some(got), pos, Some(&test), true, false);
+            }
             0xc4 => {
                 let v = v.get(..10)?;
                 let (selector, name, view) = self.shifted_triple(pos)?;
@@ -70,11 +95,15 @@ impl Engine {
                 }
                 let cmp = (base.end - pos) as usize;
                 let first = v.get(cmp + 1)?;
-                let last = v.get(cmp + 5)?;
+                // Long conjunctions use JE over JMP near for each test.
+                // The first JE enters the second load with ES:DI still live.
+                let near = first.raw == [0x74, 3] && v.get(cmp + 2)?.raw.first() == Some(&0xe9);
+                let second = cmp + 2 + usize::from(near);
+                let last = v.get(second + 3 + usize::from(near))?;
                 let target = last.branch_target?;
                 // In a two-term disjunction the first Jcc enters the body
                 // directly. Its sense is the reverse of a failure branch.
-                let either = first.branch_target != Some(target);
+                let either = !near && first.branch_target != Some(target);
                 if either && (first.branch_target != Some(last.end())
                     || !matches!(first.raw.as_slice(), [0x75, _])
                     || !matches!(last.raw.as_slice(), [0x74, _]))
@@ -83,6 +112,13 @@ impl Engine {
                 }
                 let relation = |at: usize| {
                     let branch = v.get(at)?;
+                    if near {
+                        let jump = v.get(at + 1)?;
+                        return (branch.raw == [0x74, 3] && branch.branch_target == Some(jump.end())
+                            && matches!(jump.raw.as_slice(), [0xe9, _, _])
+                            && jump.branch_target == Some(target) && target - jump.end() > 127)
+                            .then_some("=");
+                    }
                     if either && at == cmp + 1 { return Some("<>") }
                     if branch.branch_target != Some(target) { return None }
                     match branch.raw.as_slice() {
@@ -102,16 +138,34 @@ impl Engine {
                     {
                         return None;
                     }
-                    let name = s1b_help::widen_name(&self.ctx, "local", depth, &["byte"])?;
+                    let kinds: &[&str] = if near { &["byte", "shortint"] } else { &["byte"] };
+                    let name = s1b_help::widen_name(&self.ctx, "local", depth, kinds)?;
                     let index = offset / 2;
                     Some((index, format!("(ShortInt({name}) {op} {words}[{index}])")))
                 };
                 let (a, x) = coordinate(0, cmp)?;
-                let (b, y) = coordinate(cmp + 2, cmp + 4)?;
+                let (b, y) = coordinate(second, second + 2)?;
                 if a == b { return None }
-                let mut count = cmp + 6;
+                let mut count = second + 4;
                 let mut test = if either { format!("{x} or {y}") } else { format!("{x} and {y}") };
-                let mut views = vec![(words, format!("array[0..{}] of Integer absolute {}", a.max(b), base.name))];
+                let view = format!("array[0..{}] of Integer absolute {}", a.max(b), base.name);
+                if near {
+                    let next = pos + second as i64;
+                    self.far_span(pos, next)?;
+                    self.far_span(next, pos + count as i64 + 1)?;
+                    if first.branch_target != Some(v[second].addr)
+                        || self.jumpers.get(&v[second].addr)?.as_slice() != [first.addr]
+                        || self.ctx.index_views.get(&words).is_some_and(|old| old != &view)
+                    {
+                        return None;
+                    }
+                    let got = ("far_record".into(), 0, 0, false, 0, last.mnemonic.clone(),
+                        target, last.end() - v[0].addr);
+                    let stop = self.commit_cond_scoped(Some(got), pos, Some(&test), true, false)?;
+                    self.ctx.index_views.insert(words, view);
+                    return Some(stop);
+                }
+                let mut views = vec![(words, view)];
                 if let [0x26, 0x80, tail @ ..] = v.get(count)?.raw.as_slice() {
                     if either { return None }
                     let [operand @ .., 0] = tail else { return None };
@@ -272,6 +326,50 @@ mod captured_guards {
     }
 
     #[test]
+    fn near_pair_keeps_the_second_load_private_and_the_loop_head_visible() {
+        // Static TPC 7.0 /B /GD: ShortInt locals, two links and one
+        // captured var Byte. The body can Exit before the counter test.
+        let mut bytes = vec![
+            0x8a, 0x46, 255, 0x98, 0x8b, 0x7e, 4, 0x36, 0x8b, 0x7d, 4, 0x36, 0xc4, 0x7d, 8,
+            0x26, 0x3b, 0x85, 0xf0, 2, 0x74, 3, 0xe9, 142, 0,
+            0x8a, 0x46, 254, 0x98, 0x26, 0x3b, 0x85, 0xf2, 2, 0x74, 3, 0xe9, 128, 0,
+        ];
+        bytes.extend([0x90; 126]);
+        bytes.extend([0xeb, 9, 0x80, 0x7e, 253, 7, 0x74, 3, 0xe9, 0x50, 0xff]);
+        let mut ctx = example(None).ctx;
+        ctx.body_end = bytes.len() as i64;
+        ctx.spans = vec![0, 256, 512];
+        ctx.nested_owners = [(0, 256), (256, 512)].into();
+        ctx.params.insert(512, ctx.params[&128].clone());
+        ctx.params.insert(256, ctx.slots.clone());
+        ctx.outer_frames.entry(0).or_default();
+        ctx.frame_locals.insert(1, ("X".into(), "shortint".into()));
+        ctx.frame_locals.insert(2, ("Y".into(), "shortint".into()));
+        ctx.frame_locals.insert(3, ("N".into(), "byte".into()));
+        for fault in 0..6 {
+            let mut e = Engine::new(disassemble_rs(&bytes, 0, &Default::default()), ctx.clone(), false);
+            match fault {
+                0 => e.insns[7].branch_target = Some(166),
+                1 => e.insns[11].raw[0] = 0x75,
+                2 => e.insns[12].reloc = true,
+                3 => { e.jumpers.insert(25, vec![20, 45]); }
+                4 => e.ctx.params[&512][0].is_var = false,
+                _ => {
+                    assert_eq!(e.attempt_far_and(0), crate::s1b::RowVerdict::Commit(13));
+                    assert_eq!(e.found.conds[&0], (167,
+                        "  if (ShortInt(X) = CoordsA0[376]) and (ShortInt(Y) = CoordsA0[377]) then".into(), 39));
+                    let at = e.by_addr[&167];
+                    assert_eq!(e.attempt_repeat_near(at), crate::s1b::RowVerdict::Commit(at + 3));
+                    assert_eq!(e.found.repeats[&167], (0, 176, "  until N = 7;".into()));
+                    continue;
+                }
+            }
+            assert_eq!(e.far_record_predicate(0), None);
+            assert!(e.found.conds.is_empty() && e.ctx.index_views.is_empty() && e.consumed.is_empty());
+        }
+    }
+
+    #[test]
     fn optional_flag_preserves_polarity_and_body() {
         for (flag, tail) in [(None, ""), (Some(0x74), " and (FlagsA0[763] <> 0)"),
             (Some(0x75), " and (FlagsA0[763] = 0)")]
@@ -346,6 +444,29 @@ mod tests {
     }
 
     #[test]
+    fn var_byte_comparison_allows_an_exit_and_an_independent_increment() {
+        let code = b"\xc4\x7e\x08\x26\x8a\x05\x26\x3a\x45\x01\x76\x03\
+            \x90\xeb\x06\xc4\x7e\x08\x26\xfe\x05";
+        let mut e = engine(code, 8);
+        assert_eq!(e.far_record_predicate(0), Some(4));
+        assert_eq!(e.found.conds[&0], (15, "  if A0 > Ord(PChar(@A0)[1]) then".into(), 12));
+        assert_eq!(e.far_record_moves(6), Some(8));
+        assert_eq!(e.found.flats[&15].1, ["  Inc(A0);"]);
+
+        for fault in 0..3 {
+            let mut e = engine(code, 8);
+            match fault {
+                0 => e.ctx.slots[0].typename = "Word".into(),
+                1 => { e.label_addrs.extend([6, 18]); }
+                _ => { e.insns[2].raw[2] = 0x4d; e.insns[7].reloc = true; }
+            }
+            assert_eq!(e.far_record_predicate(0), None);
+            assert_eq!(e.far_record_moves(6), None);
+            assert!(e.consumed.is_empty());
+        }
+    }
+
+    #[test]
     fn singleton_keeps_the_load_and_leaves_the_following_compare() {
         let mut e = engine(SINGLE, 12);
         assert_eq!(e.far_record_predicate(0), Some(10));
@@ -363,6 +484,26 @@ mod tests {
         assert_eq!(e.attempt_case(0), crate::s1b::RowVerdict::Commit(8));
         assert_eq!(e.found.cases[&0].3.len(), 2);
         assert_eq!(e.ctx.index_views["TriplesA0Left"], "array[1..765] of Byte absolute A0");
+    }
+
+    #[test]
+    fn shifted_selector_retains_al_for_a_final_unsigned_range() {
+        use crate::s1b::RowVerdict;
+        let mut code = SINGLE[..24].to_vec();
+        code[23] = 3;
+        code.extend([0x90, 0xeb, 9, 0x3c, 2, 0x72, 5, 0x3c, 9, 0x77, 1, 0x90, 0x90]);
+        let mut e = engine(&code, 12);
+        assert_eq!(e.attempt_case_ranges(0), RowVerdict::Commit(8));
+        let (_, end, header, arms, otherwise) = &e.found.cases[&0];
+        assert_eq!(header, "  case TriplesA0Left[A0 * 3] of");
+        assert_eq!((*end, *otherwise), (36, None));
+        assert_eq!(arms[1].4, "2..9");
+        assert!(!e.consumed.contains(&10) && !e.consumed.contains(&16));
+
+        code[28] = 1; // Overlaps the singleton.
+        let mut e = engine(&code, 12);
+        assert_eq!(e.attempt_case_ranges(0), RowVerdict::Next);
+        assert!(e.ctx.index_views.is_empty() && e.consumed.is_empty());
     }
 
     #[test]

@@ -8527,17 +8527,22 @@ impl Engine {
         self.far_span(start, at + 3)
     }
 
-    // A nonzero local flag exits over the near back edge. Require a
-    // statement boundary even when the first call is still assembly.
+    // A local byte test exits over the near back edge. A counter loop
+    // may start with a conditional that exits the procedure.
     fn repeat_local_byte_flag(&mut self, pos: i64) -> Option<i64> {
-        if self.ctx.compose || !self.ctx.g_plus || self.ctx.main_body { return None; }
+        if !self.ctx.g_plus || self.ctx.main_body { return None; }
         let [cmp, skip, back, ..] = self.insns.get(pos as usize..)? else { return None };
-        let &[0x80, 0x7e, disp @ 128..=255, 0] = cmp.raw.as_slice() else { return None };
+        let &[0x80, 0x7e, disp @ 128..=255, value] = cmp.raw.as_slice() else { return None };
         let top = back.branch_target?;
         let end = back.end();
-        if skip.raw != [0x75, 3] || skip.branch_target != Some(end)
+        let op = match skip.raw.as_slice() {
+            [0x75, 3] if value == 0 && !self.ctx.compose
+                && (self.found.flats.contains_key(&top) || self.repeat_call_head(top).is_some()) => "<>",
+            [0x74, 3] if self.found.conds.get(&top).is_some_and(|(join, _, _)| *join <= cmp.addr) => "=",
+            _ => return None,
+        };
+        if skip.branch_target != Some(end)
             || !matches!(back.raw.as_slice(), [0xe9, _, _]) || top - skip.end() >= -128
-            || (!self.found.flats.contains_key(&top) && self.repeat_call_head(top).is_none())
             || !self.loop_ok(top, pos, end)
         {
             return None;
@@ -8545,7 +8550,7 @@ impl Engine {
         self.far_span(pos, pos + 3)?;
         let stop = self.take(pos, end - cmp.addr)?;
         let flag = self.scalar_local_text(i64::from(disp as i8), &["byte"])?;
-        let line = format!("  until {flag} <> 0;");
+        let line = format!("  until {flag} {op} {value};");
         if line.len() > crate::s1b::STATEMENT_CAP { return None; }
         self.consumed.extend(pos..stop);
         self.found.repeats.insert(cmp.addr, (top, end, line));

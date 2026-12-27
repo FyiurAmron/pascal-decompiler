@@ -303,6 +303,18 @@ impl Engine {
             }
             setup.name.clone()
         } else if setup.is_var && setup.typename == "Byte" {
+            if start == pos && setup.hops == 0 {
+                let step = self.insns.get(setup.end as usize)?;
+                if step.raw == [0x26, 0xfe, 5] {
+                    let stop = setup.end + 1;
+                    self.far_span(pos, stop)?;
+                    if self.take(pos, step.end() - addr)? != stop {
+                        return None;
+                    }
+                    self.commit_flat(pos, stop, format!("  Inc({});", setup.name));
+                    return Some(stop);
+                }
+            }
             format!("PChar(@{})", setup.name)
         } else {
             return None;

@@ -334,6 +334,13 @@ impl Engine {
         // The ordinary singleton case row cannot install the grid alias.
         // Keep the same common-exit and AL liveness checks as for lists.
         let grid_selector = grid.is_some();
+        // A shifted three-byte row also keeps AL across singleton misses
+        // into an unsigned range. Leave singleton-only chains to attempt_case.
+        if unit && matrix.is_none() && grid.is_none() {
+            if let Some((text, name, view)) = self.shifted_triple(pos as i64) {
+                grid = Some((text, pos + 8, (name, view)));
+            }
+        }
         let mut cell_keys = None;
         if unit && matrix.is_none() && grid.is_none() {
             if let Some(cell) = self.cell_matrix(pos as i64, 0x8a) {
