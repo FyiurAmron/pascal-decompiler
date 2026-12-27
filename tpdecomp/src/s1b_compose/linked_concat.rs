@@ -16,7 +16,8 @@ impl Engine {
         }
         let mark = self.found.order.len();
         let result = match opcode {
-            0x8d if !self.ctx.compose && !self.ctx.main_body => self.unit_concat_store(pos).or_else(|| self.local_char_append(pos)),
+            0x8d if !self.ctx.compose && !self.ctx.main_body => self.unit_concat_store(pos)
+                .or_else(|| self.local_char_append(pos)).or_else(|| self.child_concat_call(pos)),
             0xbf if !self.ctx.cross_slots.is_empty() => self.cross_concat(pos),
             0x68 | 0x6a | 0x69 | 0x6b | 0x8a | 0x8b
                 if !self.ctx.nested_owners.is_empty() || self.has_link() => self.compose_linked_concat(pos),
@@ -26,6 +27,17 @@ impl Engine {
             self.found.order.truncate(mark);
         }
         result
+    }
+
+    // With only a string argument TPC pushes BP immediately after the
+    // last append. No scalar argument is needed to identify the call.
+    fn child_concat_call(&mut self, pos: i64) -> Option<i64> {
+        let mut m = Machine::default();
+        let link = self.concat_temp(&mut m, pos, "mov")?;
+        if self.insns.get(link as usize)?.raw != [0x55] { return None }
+        let (target, _) = self.scalar_link_target(link as usize)?;
+        m.stack.push(Slot::Link);
+        self.finish_linked_concat(pos, link + 1, target, 0, 1, m)
     }
 
     // TPC builds S + UpCase(Char(K)) in two consecutive string temporaries.
