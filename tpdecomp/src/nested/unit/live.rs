@@ -1,8 +1,10 @@
 //! A static link can remain in DI while TPC pushes arguments, tests an
-//! ancestor's storage or updates it. Argument pushes only prove provenance.
+//! ancestor's storage or updates it.
 
 use super::{path, Engine, MInsn};
 use crate::s1b_help::own_name;
+
+mod byte_guard;
 
 /// Return the signed displacement of an SS:[DI + disp] operand. Check
 /// the complete encoding, including the optional immediate byte.
@@ -67,6 +69,64 @@ pub(super) fn link_push(code: &[MInsn], mut at: usize) -> Option<usize> {
 }
 
 impl Engine {
+    // TPC saves or restores two bytes with one static-link load. Require
+    // the first transfer to have been emitted as a single Pascal statement.
+    fn continued_byte_copy(&mut self, pos: i64) -> Option<i64> {
+        if pos < 3 { return None; }
+        let start = pos - 3;
+        let [a, b, c, load, write] = self.insns.get(start as usize..)?.get(..5)? else { return None };
+        let link = [0x8b, 0x7e, 4];
+        let (outer, local, saving) = if a.raw == link && field(b, 0x8a, 0, false).is_some() {
+            self.frame_disp(start + 2, 0x88, 0)?;
+            (field(load, 0x8a, 0, false)?, self.frame_disp(pos + 1, 0x88, 0)?, true)
+        } else if b.raw == link && field(c, 0x88, 0, false).is_some() {
+            self.frame_disp(start, 0x8a, 0)?;
+            (field(write, 0x88, 0, false)?, self.frame_disp(pos, 0x8a, 0)?, false)
+        } else {
+            return None;
+        };
+        let (parent, ty) = self.outer_local(outer)?;
+        let (child, kind) = self.ctx.frame_locals.get(&local)?;
+        let (end, lines) = self.found.flats.get(&a.addr)?;
+        let frame = if saving { write } else { load };
+        if *end != load.addr || lines.len() != 1 || !self.link_in_di(pos)
+            || ty != "byte" || kind != "byte" || (local <= 128) != (frame.raw.len() == 3)
+        {
+            return None;
+        }
+        let stop = self.straight_group(pos, 2)?;
+        self.far_span(start, stop)?;
+        let (dst, src) = if saving { (child, &parent) } else { (&parent, child) };
+        self.commit_line(pos, stop, format!("  {dst} := {src};"))
+    }
+
+    // LES replaces the cached link. After reading the length, TPC
+    // reloads the parent once for the computed byte and the constant.
+    fn parent_length_pair(&mut self, pos: i64) -> Option<i64> {
+        let [les, read, clear, add, link, write, set] = self.insns.get(pos as usize..)?.get(..7)? else {
+            return None;
+        };
+        let &[0xc4, 0x7e, d @ 6..=127] = les.raw.as_slice() else { return None };
+        let &[5, bias @ 3..=127, 0] = add.raw.as_slice() else { return None };
+        if read.raw != [0x26, 0x8a, 5] || clear.raw != [0x30, 0xe4] || link.raw != [0x8b, 0x7e, 4] {
+            return None;
+        }
+        let arg = crate::s1b_help::far_string_param(&self.ctx, i64::from(d), true)?;
+        let (first, t) = self.outer_local(field(write, 0x88, 0, false)?)?;
+        let (second, u) = self.outer_local(store(set)?)?;
+        if t != "byte" || u != "byte" || first == second { return None; }
+        let lines = vec![
+            format!("  {first} := Length({arg}) + {bias};"),
+            format!("  {second} := {};", set.raw.last()?),
+        ];
+        if lines.iter().any(|s| s.len() > crate::s1b::STATEMENT_CAP) { return None; }
+        let stop = self.straight_group(pos, 7)?;
+        self.far_span(pos, stop)?;
+        self.found.flats.insert(les.addr, (set.end(), lines));
+        self.consumed.extend(pos..stop);
+        Some(stop)
+    }
+
     /// BASM invalidates TPC's register cache. Only reuse a link after
     /// already lifted, uninterrupted Pascal writes, with no side entry.
     pub(super) fn committed_link_depth(&self, pos: i64) -> Option<usize> {
@@ -98,6 +158,45 @@ impl Engine {
             addr = *end;
         }
         (addr == code[call - 1].addr).then_some(depth)
+    }
+
+    // TPC reuses DI for the enclosing local and the Byte result at BP-1.
+    // The final parameter copy leaves no further uses of DI in the child.
+    fn parent_byte_result(&mut self, pos: i64) -> Option<i64> {
+        let code = self.insns.get(pos as usize..)?;
+        let (link, local, result, load, write) = match code {
+            [link, local, result, load, write] if store(result)? == -1 =>
+                (link, local, Some(result), load, write),
+            [link, local, load, write] if field(write, 0x88, 0, false)? == -1 =>
+                (link, local, None, load, write),
+            _ => return None,
+        };
+        let owner = *self.ctx.nested_owners.get(&self.own_start()?)?;
+        if self.ctx.results.get(&owner)? != "Byte"
+            || write.end() != self.ctx.body_end || self.outer_storage(-1).is_some()
+        {
+            return None;
+        }
+        let (name, kind) = self.outer_local(store(local)?)?;
+        let &[0x8a, 0x46, disp @ 6..=127] = load.raw.as_slice() else { return None };
+        let (param, slot) = crate::s1b_help::value_param(&self.ctx, i64::from(disp))?;
+        if kind != "byte" || slot.typename != "Byte" || slot.size != 2 { return None; }
+        let function = own_name(&self.ctx, owner);
+        let mut lines = vec![format!("  {name} := {};", local.raw.last()?)];
+        if let Some(result) = result {
+            let &[0xa2, lo, hi] = write.raw.as_slice() else { return None };
+            let target = crate::s1b_help::byte_target(&self.ctx, i64::from(u16::from_le_bytes([lo, hi])))?;
+            lines.push(format!("  {function} := {};", result.raw.last()?));
+            lines.push(format!("  {target} := {param};"));
+        } else {
+            lines.push(format!("  {function} := {param};"));
+        }
+        let stop = self.straight_group(pos, code.len())?;
+        self.far_span(pos, stop)?;
+        if lines.iter().any(|line| line.len() > crate::s1b::STATEMENT_CAP) { return None; }
+        self.found.flats.insert(link.addr, (write.end(), lines));
+        self.consumed.extend(pos..stop);
+        Some(stop)
     }
 
     // The function result is the first Word below its BP. A nested
@@ -152,16 +251,81 @@ impl Engine {
     /// makes a split into independent BASM and Pascal rows inexact.
     pub(crate) fn unit_link_updates(&mut self, pos: i64) -> Option<i64> {
         let code = self.insns.get(pos as usize..)?;
-        if code.first()?.raw != [0x8b, 0x7e, 4] || !self.has_link() || !self.ctx.g_plus
+        if !self.has_link() || !self.ctx.g_plus
             || pos > 0 && !self.consumed.contains(&(pos - 1))
                 && self.insns[pos as usize - 1].id == crate::x86_ids::X86_INS_PUSH
         {
             return None;
         }
+        match code.first()?.raw.as_slice() {
+            [0x36, 0x8a, ..] | [0x8a, ..] => return self.continued_byte_copy(pos),
+            [0xc4, ..] => return self.parent_length_pair(pos),
+            [0x8b, 0x7e, 4] => {}
+            _ => return None,
+        }
+        if let Some(stop) = self.parent_byte_result(pos) { return Some(stop); }
         if let Some(stop) = self.parent_word_result(pos) { return Some(stop); }
+        if let Some(stop) = self.linked_byte_guard(pos) { return Some(stop); }
         let code = self.insns.get(pos as usize..)?;
         let depth = super::link_depth(code)?;
+        // A loop's skipped INC or the next indexed load kills the cached
+        // link. A captured signed counter can be changed independently.
+        if let [change, next, rest @ ..] = &code[depth..] {
+            let clear = store(change).filter(|_| change.raw.last() == Some(&0));
+            let inc = field(change, 0xfe, 0, false);
+            if let Some(disp) = clear.or(inc) {
+                if let Some((name, kind)) = self.ancestor_local(depth, disp) {
+                    if kind == "shortint" {
+                        let line = if clear.is_some() {
+                            let &[0xc6, 0x46, d @ 128..=255, _] = next.raw.as_slice() else { return None };
+                            let [skip, step, ..] = rest else { return None };
+                            if skip.raw != [0xeb, 3] || step.raw != [0xfe, 0x46, d]
+                                || skip.branch_target != Some(step.end()) { return None }
+                            format!("  {name} := 0;")
+                        } else {
+                            let index = crate::index_expr::parse(&code[depth + 1..], crate::index_expr::LiveDi::None)?;
+                            if index.reg != 7 || !index.uses_dx { return None }
+                            format!("  Inc({name});")
+                        };
+                        let stop = self.straight_group(pos, depth + 1)?;
+                        self.far_span(pos, stop)?;
+                        return self.commit_line(pos, stop, line);
+                    }
+                }
+            }
+        }
         let byte = |disp| self.ancestor_local(depth, disp).filter(|(_, ty)| ty == "byte").map(|(name, _)| name);
+        // A join starts a fresh link load. Clearing the captured flag
+        // before a direct global copy does not use DI for the copy.
+        if let [change, load, save, ..] = &code[depth..] {
+            if self.jumpers.contains_key(&code[0].addr) && store(change).is_some()
+                && change.raw.last() == Some(&0)
+                && matches!(load.raw.as_slice(), [0xa0, _, _])
+                && matches!(save.raw.as_slice(), [0xa2, _, _])
+            {
+                let name = byte(store(change)?)?;
+                let stop = self.straight_group(pos, depth + 1)?;
+                self.far_span(pos, stop)?;
+                return self.commit_line(pos, stop, format!("  {name} := 0;"));
+            }
+        }
+        // A join after the update ends DI reuse. So does a loop backedge
+        // to a fresh link load. Leave the jump for loop recovery.
+        if let [change, next, ..] = &code[depth..] {
+            let reload = matches!(next.raw.as_slice(), [0xeb, _] | [0xe9, _, _])
+                && !next.reloc
+                && next.branch_target.and_then(|addr| self.by_addr.get(&addr))
+                    .is_some_and(|&head| head < pos && self.insns[head as usize].raw == [0x8b, 0x7e, 4]);
+            if change.end() == next.addr && (self.jumpers.contains_key(&next.addr) || reload) {
+                for (action, reg) in [("Inc", 0), ("Dec", 1)] {
+                    let Some(disp) = field(change, 0xfe, reg, false) else { continue };
+                    let name = byte(disp)?;
+                    let stop = self.straight_group(pos, depth + 1)?;
+                    self.far_span(pos, stop)?;
+                    return self.commit_line(pos, stop, format!("  {action}({name});"));
+                }
+            }
+        }
         if let [test, skip, exit, next, ..] = &code[depth..] {
             if matches!(test.raw.as_slice(), [0x36, 0x80, 0x7d | 0xbd, .., 0])
                 && skip.raw.first() == Some(&0x74) && skip.branch_target == Some(next.addr)
@@ -186,12 +350,33 @@ impl Engine {
         // captured assignments without a sibling call consuming the link.
         let writes = code[depth..].iter().take_while(|i| store(i).is_some()).count();
         let end = depth + writes;
-        if writes >= 2 && code.get(end)?.raw.starts_with(&[0x8d, 0xbe]) {
+        // A case arm starts with a fresh DI load. TPC shares it across
+        // consecutive assignments and through a local byte test guarding
+        // the rest of the arm. Leave the test and any call to their rows.
+        let case_writes = writes > 0 && self.found.cases.values().any(|case| {
+            case.3.iter().any(|arm| {
+                if arm.1 != code[0].addr { return false; }
+                let after = code[end - 1].end();
+                after == arm.2 || matches!(&code[end..], [cmp, skip, ..]
+                    if cmp.addr == after && cmp.end() == skip.addr && skip.end() < arm.2
+                    && matches!(cmp.raw.as_slice(), [0x80, 0x7e, 128..=255, _])
+                    && matches!(skip.raw.as_slice(), [0x75, 1..=127])
+                    && skip.branch_target == Some(arm.2))
+            })
+        });
+        if case_writes || writes > 0 && code.get(end)?.raw.starts_with(&[0x8d, 0xbe]) {
             let stop = self.straight_group(pos, end)?;
             self.far_span(pos, stop)?;
             let mut lines = Vec::new();
             for i in &code[depth..end] {
-                let line = format!("  {} := {};", byte(store(i)?)?, i.raw.last()?);
+                let (name, kind) = self.ancestor_local(depth, store(i)?)?;
+                let value = match (kind.as_str(), *i.raw.last()?) {
+                    ("byte", n) => n.to_string(),
+                    ("boolean", 0) => "False".into(),
+                    ("boolean", 1) => "True".into(),
+                    _ => return None,
+                };
+                let line = format!("  {name} := {value};");
                 if line.len() > crate::s1b::STATEMENT_CAP { return None; }
                 lines.push(line);
             }
@@ -200,11 +385,27 @@ impl Engine {
             return Some(stop);
         }
         let (_, at) = path(code)?;
-        let target = self.link_only_target(code, depth, at)?;
+        let (target, args) = self.linked_procedure(code, depth, at)?;
         if target >= self.own_start()? {
             return None;
         }
         let call = own_name(&self.ctx, target);
+        // A Byte value parameter uses only AL. TPC pushes AX without
+        // widening, then pushes the same DI used to read the argument.
+        if let [arg] = args {
+            let [load, push] = &code[depth..at - 1] else { return None };
+            if arg.typename != "Byte" || arg.offset != 6 || arg.size != 2
+                || arg.is_var || arg.is_result || arg.is_link || push.raw != [0x50]
+                || !self.span_set.contains(&target) || self.ret_of.get(&target) != Some(&4)
+                || self.ctx.declined_calls.contains_key(&code[at].addr)
+            {
+                return None;
+            }
+            let name = byte(field(load, 0x8a, 0, false)?)?;
+            let stop = self.straight_group(pos, at + 1)?;
+            return self.commit_line(pos, stop, format!("  {call}({name});"));
+        }
+        if !args.is_empty() { return None; }
         let lines = match &code[depth..at - 1] {
             // TPC saves the captured subtrahend in BX across signed
             // division. DI still addresses the frame for the store and call.
@@ -235,17 +436,24 @@ impl Engine {
             }
             [cmp, jump, change] if jump.branch_target == Some(code[at].end()) => {
                 let disp = field(cmp, 0x80, 7, true)?;
-                let limit = cmp.raw.last()?;
-                let (op, action, reg) = match jump.raw.first()? {
-                    0x73 => ("<", "Inc", 0),
-                    0x76 => (">", "Dec", 1),
+                let limit = *cmp.raw.last()?;
+                let (op, action, reg, signed) = match jump.raw.first()? {
+                    0x73 => ("<", "Inc", 0, false),
+                    0x76 => (">", "Dec", 1, false),
+                    0x7d => ("<", "Inc", 0, true),
+                    0x7e => (">", "Dec", 1, true),
                     _ => return None,
                 };
                 if field(change, 0xfe, reg, false)? != disp {
                     return None;
                 }
                 let name = byte(disp)?;
-                vec![format!("  if {name} {op} {limit} then begin"), format!("    {action}({name});"),
+                let test = if signed {
+                    format!("ShortInt({name}) {op} {}", limit as i8)
+                } else {
+                    format!("{name} {op} {limit}")
+                };
+                vec![format!("  if {test} then begin"), format!("    {action}({name});"),
                     format!("    {call};"), "  end;".into()]
             }
             stores @ ([_] | [_, _]) => {
@@ -279,7 +487,7 @@ mod tests {
 
     // TPC 7.0 G+ sibling call: the caller at 64 reads the frame of the
     // common parent at 256. The callee at zero pops the static link.
-    fn scan(middle: &[u8]) -> Engine {
+    pub(super) fn scan(middle: &[u8]) -> Engine {
         let mut code = vec![0x8b, 0x7e, 4];
         code.extend_from_slice(middle);
         code.extend_from_slice(&[0x57, 0xe8]);
@@ -299,6 +507,187 @@ mod tests {
             (2, ("Count".into(), "byte".into())), (3, ("Row".into(), "byte".into())),
         ]);
         Engine::new(disassemble_rs(&code, 68, &Default::default()), ctx, true)
+    }
+
+    #[test]
+    fn case_arm_stores_stop_before_a_guarded_sibling_call() {
+        for guarded in [false, true] {
+            let mut middle = vec![0x36, 0xc6, 0x85, 0x38, 0xff, 1];
+            if guarded {
+                middle.extend([0x80, 0x7e, 0xff, 2, 0x75, 4]);
+            } else {
+                middle.extend([0x36, 0xc6, 0x45, 0xfd, 0, 0xeb, 4]);
+            }
+            let mut e = scan(&middle);
+            e.ctx.outer_frames.get_mut(&64).unwrap().insert(200, ("Flag".into(), "byte".into()));
+            let end = if guarded { e.ctx.body_end } else { e.insns[2].end() };
+            let arm = (64, 68, end, (!guarded).then_some(end), "1".into());
+            e.found.cases.insert(60, (64, e.ctx.body_end, "  case Key of".into(), vec![arm], None));
+            e.label_addrs.insert(71);
+            assert_eq!(e.unit_link_updates(0), None);
+            e.label_addrs.remove(&71);
+            if guarded {
+                e.insns[3].branch_target = Some(end - 1);
+                assert_eq!(e.unit_link_updates(0), None);
+                e.insns[3].branch_target = Some(end);
+                assert_eq!(e.attempt_near_call(0), RowVerdict::Commit(2));
+                assert_eq!(e.found.flats[&68].1, ["  Flag := 1;"]);
+                assert!(!e.consumed.contains(&2));
+            } else {
+                assert_eq!(e.attempt_near_call(0), RowVerdict::Commit(3));
+                assert_eq!(e.found.flats[&68].1, ["  Flag := 1;", "  Row := 0;"]);
+            }
+        }
+    }
+
+    #[test]
+    fn signed_counter_update_needs_a_link_kill() {
+        let clear = b"\x36\xc6\x45\xfe\x00\xc6\x46\xff\x01\xeb\x03\xfe\x46\xff";
+        let step = b"\x36\xfe\x45\xfe\x8a\x46\xff\x98\x8b\xd0\x8a\x46\xfd\x98\x8b\xf8\xc1\xe7\x04\x03\xfa";
+        for (code, line) in [(&clear[..], "  Count := 0;"), (&step[..], "  Inc(Count);")] {
+            let mut e = scan(code);
+            e.ctx.outer_frames.get_mut(&64).unwrap().get_mut(&2).unwrap().1 = "shortint".into();
+            e.insns[2].raw[0] ^= 1;
+            assert_eq!(e.unit_link_updates(0), None);
+            e.insns[2].raw[0] ^= 1;
+            assert_eq!(e.unit_link_updates(0), Some(2));
+            assert_eq!(e.found.flats[&68].1, [line]);
+        }
+    }
+
+    #[test]
+    fn captured_byte_argument_reuses_the_proven_link() {
+        for case in 0..6 {
+            let mut e = scan(&[0x36, 0x8a, 0x45, 0xfe, 0x50]);
+            e.ctx.params.get_mut(&0).unwrap().insert(0, ParamSlotMirror {
+                offset: 6, size: 2, typename: "Byte".into(), capacity: None,
+                is_var: false, is_link: false, is_result: false,
+            });
+            e.ret_of.insert(0, 4);
+            match case {
+                0 => e.ctx.params.get_mut(&0).unwrap()[0].is_var = true,
+                1 => e.ctx.outer_frames.clear(),
+                2 => { e.ctx.nested_owners.insert(0, 64); }
+                3 => { e.label_addrs.insert(e.insns[2].addr); }
+                4 => { e.ret_of.insert(0, 2); }
+                _ => {
+                    assert_eq!(e.attempt_near_call(0), RowVerdict::Commit(5));
+                    assert_eq!(e.found.flats[&68].1, ["  P0000(Count);"]);
+                    continue;
+                }
+            }
+            assert_eq!(e.unit_link_updates(0), None);
+            assert!(e.consumed.is_empty());
+        }
+    }
+
+    #[test]
+    fn byte_transfers_reuse_the_link_only_in_straight_code() {
+        for (code, expected) in [
+            (b"\x8b\x7e\x04\x36\x8a\x45\xfe\x88\x46\xff\x36\x8a\x45\xfd\x88\x46\xfe",
+                "  J := Row;"),
+            (b"\x8a\x46\xff\x8b\x7e\x04\x36\x88\x45\xfe\x8a\x46\xfe\x36\x88\x45\xfd",
+                "  Row := J;"),
+        ] {
+            let mut ctx = scan(&[]).ctx;
+            ctx.body_end = ctx.body_start + code.len() as i64;
+            ctx.frame_locals.insert(1, ("I".into(), "byte".into()));
+            ctx.frame_locals.insert(2, ("J".into(), "byte".into()));
+            let mut e = Engine::new(disassemble_rs(code, ctx.body_start, &Default::default()), ctx, true);
+            assert_eq!(e.unit_link_updates(3), None);
+            assert_eq!(e.attempt_byte_copy(0), RowVerdict::Commit(3));
+            let second = e.insns[3].addr;
+            e.label_addrs.insert(second);
+            assert_eq!(e.unit_link_updates(3), None);
+            e.label_addrs.clear();
+            assert_eq!(e.unit_link_updates(3), Some(5));
+            assert_eq!(e.found.flats[&second].1, [expected]);
+        }
+    }
+
+    #[test]
+    fn length_pair_requires_var_string_and_uninterrupted_parent_link() {
+        let code = b"\xc4\x7e\x06\x26\x8a\x05\x30\xe4\x05\x05\x00\
+            \x8b\x7e\x04\x36\x88\x45\xfe\x36\xc6\x45\xfd\x0a";
+        let mut ctx = scan(&[]).ctx;
+        ctx.body_end = ctx.body_start + code.len() as i64;
+        ctx.slots.insert(0, ParamSlotMirror {
+            offset: 6, size: 4, typename: "string".into(), capacity: None,
+            is_var: true, is_link: false, is_result: false,
+        });
+        for case in 0..4 {
+            let mut e = Engine::new(disassemble_rs(code, ctx.body_start, &Default::default()), ctx.clone(), true);
+            match case {
+                0 => e.ctx.slots[0].is_var = false,
+                1 => e.insns[4].raw[2] = 8,
+                2 => { e.label_addrs.insert(e.insns[6].addr); }
+                _ => {
+                    assert_eq!(e.unit_link_updates(0), Some(7));
+                    assert_eq!(e.found.flats[&68].1, ["  Count := Length(A0) + 5;", "  Row := 10;"]);
+                    continue;
+                }
+            }
+            assert_eq!(e.unit_link_updates(0), None);
+            assert!(e.consumed.is_empty());
+        }
+    }
+
+    #[test]
+    fn byte_parameter_becomes_parent_result_through_retained_link() {
+        let code = b"\x8b\x7e\x04\x36\xc6\x45\xfe\x01\x8a\x46\x06\x36\x88\x45\xff";
+        let mut ctx = scan(&[]).ctx;
+        ctx.body_end = ctx.body_start + code.len() as i64;
+        ctx.results.insert(256, "Byte".into());
+        ctx.slots.insert(0, ParamSlotMirror {
+            offset: 6, size: 2, typename: "Byte".into(), capacity: None,
+            is_var: false, is_link: false, is_result: false,
+        });
+        for case in 0..4 {
+            let mut e = Engine::new(disassemble_rs(code, ctx.body_start, &Default::default()), ctx.clone(), true);
+            match case {
+                0 => e.insns[3].raw[3] = 0xfe,
+                1 => e.ctx.slots[0].is_var = true,
+                2 => e.ctx.body_end += 1,
+                _ => {
+                    assert_eq!(e.attempt_near_call(0), RowVerdict::Commit(4));
+                    assert_eq!(e.found.flats[&68].1, ["  Count := 1;", "  P0100 := A0;"]);
+                    continue;
+                }
+            }
+            assert_eq!(e.unit_link_updates(0), None);
+            assert!(e.consumed.is_empty());
+        }
+    }
+
+    #[test]
+    fn byte_result_and_parameter_copy_require_proven_destinations() {
+        let code = [0x8b, 0x7e, 4, 0x36, 0xc6, 0x85, 0x38, 0xff, 7,
+            0x36, 0xc6, 0x45, 0xff, 9, 0x8a, 0x46, 6, 0xa2, 0x34, 0x12];
+        let mut ctx = scan(&[]).ctx;
+        ctx.body_end = ctx.body_start + code.len() as i64;
+        ctx.outer_frames.get_mut(&64).unwrap().insert(200, ("Flag".into(), "byte".into()));
+        ctx.results.insert(256, "Byte".into());
+        ctx.variables.insert(0x1234, ("Key".into(), "shortint".into()));
+        ctx.slots.insert(0, ParamSlotMirror {
+            offset: 6, size: 2, typename: "Byte".into(), capacity: None,
+            is_var: false, is_link: false, is_result: false,
+        });
+        for case in 0..5 {
+            let mut e = Engine::new(disassemble_rs(&code, ctx.body_start, &Default::default()), ctx.clone(), true);
+            match case {
+                0 => e.ctx.results.clear(),
+                1 => e.ctx.slots[0].is_var = true,
+                2 => e.ctx.variables.clear(),
+                3 => e.insns[2].raw[3] = 0xfe,
+                _ => {
+                    assert_eq!(e.attempt_near_call(0), RowVerdict::Commit(5));
+                    assert_eq!(e.found.flats[&68].1, ["  Flag := 7;", "  P0100 := 9;", "  Key := A0;"]);
+                    continue;
+                }
+            }
+            assert_eq!(e.unit_link_updates(0), None);
+            assert!(e.consumed.is_empty());
+        }
     }
 
     #[test]
@@ -382,6 +771,58 @@ mod tests {
     }
 
     #[test]
+    fn signed_guard_casts_only_the_tested_byte() {
+        let mut dec = scan(&[0x36, 0x80, 0x7d, 0xfe, 1, 0x7e, 8, 0x36, 0xfe, 0x4d, 0xfe]);
+        assert_eq!(dec.attempt_near_call(0), RowVerdict::Commit(6));
+        assert_eq!(dec.found.flats[&68].1, [
+            "  if ShortInt(Count) > 1 then begin", "    Dec(Count);", "    P0000;", "  end;",
+        ]);
+        let mut inc = scan(&[0x36, 0x80, 0x7d, 0xfe, 254, 0x7d, 8, 0x36, 0xfe, 0x45, 0xfe]);
+        assert_eq!(inc.unit_link_updates(0), Some(6));
+        assert_eq!(inc.found.flats[&68].1[0], "  if ShortInt(Count) < -2 then begin");
+    }
+
+    #[test]
+    fn captured_update_before_a_join_rejects_an_interior_entry() {
+        let mut ctx = scan(&[]).ctx;
+        let code = [0x75, 7, 0x8b, 0x7e, 4, 0x36, 0xfe, 0x4d, 0xfe, 0x90];
+        ctx.body_end = ctx.body_start + code.len() as i64;
+        for distance in [3, 7] {
+            let mut bytes = code;
+            bytes[1] = distance;
+            let mut e = Engine::new(disassemble_rs(&bytes, 68, &Default::default()), ctx.clone(), true);
+            if distance == 7 {
+                assert_eq!(e.unit_link_updates(1), Some(3));
+                assert_eq!(e.found.flats[&70].1, ["  Dec(Count);"]);
+            } else {
+                assert_eq!(e.unit_link_updates(1), None);
+                assert!(e.consumed.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn captured_update_leaves_backedge_to_link_reload() {
+        let code = b"\x36\x8a\x45\xfd\xfe\x4e\xff\x8b\x7e\x04\x36\xfe\x45\xfe\xe9\xec\xff";
+        let mut e = scan(code);
+        assert_eq!(e.attempt_near_call(3), RowVerdict::Commit(5));
+        assert_eq!(e.found.flats[&78].1, ["  Inc(Count);"]);
+        assert!(!e.consumed.contains(&5));
+
+        for case in 0..4 {
+            let mut e = scan(code);
+            match case {
+                0 => e.insns[5].branch_target = Some(71), // DI still live
+                1 => e.insns[5].raw[0] = 0xe8,
+                2 => e.insns[4].reloc = true,
+                _ => e.ctx.outer_frames.get_mut(&64).unwrap().get_mut(&2).unwrap().1 = "word".into(),
+            }
+            assert_eq!(e.unit_link_updates(3), None);
+            assert!(e.consumed.is_empty());
+        }
+    }
+
+    #[test]
     fn preserve_guard_and_update_before_live_sibling_call() {
         let guard = [0x36, 0x80, 0x7d, 0xfe, 234, 0x73, 8, 0x36, 0xfe, 0x45, 0xfe];
         let mut e = scan(&guard);
@@ -405,6 +846,29 @@ mod tests {
                 _ => bad.ctx.params.get_mut(&0).unwrap()[0].size = 4,
             }
             assert!(bad.unit_link_updates(0).is_none());
+            assert!(bad.consumed.is_empty());
+        }
+    }
+
+    #[test]
+    fn single_captured_boolean_before_local_address() {
+        let flag = |value| {
+            let mut e = scan(&[0x36, 0xc6, 0x85, 0x38, 0xff, value, 0x8d, 0xbe, 0, 0xff]);
+            e.ctx.outer_frames.get_mut(&64).unwrap().insert(200, ("Dirty".into(), "boolean".into()));
+            e
+        };
+        for (value, line) in [(0, "  Dirty := False;"), (1, "  Dirty := True;")] {
+            let mut e = flag(value);
+            assert_eq!(e.unit_link_updates(0), Some(2));
+            assert_eq!(e.found.flats[&68].1, [line]);
+            assert!(!e.consumed.contains(&2));
+        }
+        let mut live = flag(0);
+        live.insns[2].raw[1] = 0xb6; // LEA SI leaves DI live.
+        let mut labeled = flag(0);
+        labeled.label_addrs.insert(labeled.insns[1].addr);
+        for mut bad in [flag(2), live, labeled] {
+            assert_eq!(bad.unit_link_updates(0), None);
             assert!(bad.consumed.is_empty());
         }
     }

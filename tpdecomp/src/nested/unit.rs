@@ -637,8 +637,15 @@ impl Engine {
     }
 
     fn link_only_target(&self, code: &[MInsn], depth: usize, at: usize) -> Option<i64> {
+        let (target, args) = self.linked_procedure(code, depth, at)?;
+        args.is_empty().then_some(target)
+    }
+
+    fn linked_procedure(&self, code: &[MInsn], depth: usize, at: usize)
+        -> Option<(i64, &[crate::model::ParamSlotMirror])>
+    {
         let target = code[at].branch_target?;
-        let [link] = self.ctx.params.get(&target)?.as_slice() else { return None };
+        let (link, args) = self.ctx.params.get(&target)?.split_last()?;
         if !link.is_link || link.offset != 4 || link.size != 2 || link.is_result || link.is_var
             || self.ctx.results.contains_key(&target) || self.ctx.constructors.contains(&target)
             || ancestor(&self.ctx.nested_owners, self.own_start()?, depth)? != *self.ctx.nested_owners.get(&target)?
@@ -646,6 +653,6 @@ impl Engine {
         {
             return None;
         }
-        Some(target)
+        Some((target, args))
     }
 }
