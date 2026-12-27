@@ -131,7 +131,9 @@ impl Engine {
 
     fn concat_temp(&mut self, m: &mut Machine, mut at: i64, tail_kind: &str) -> Option<i64> {
         let (depth, _) = m1::lea_str_arm(&self.insns, at)?;
-        if depth < 256 || depth > self.ctx.sub_sp || self.ctx.sub_sp - depth > 1
+        if depth < 256 || depth > self.ctx.sub_sp
+            || self.ctx.sub_sp - depth > 1 && !(matches!(m.stack.first(), Some(Slot::Word(_)))
+                && self.shares_append_temp(at + 3, depth))
             || self.ctx.frame_locals.keys().chain(self.ctx.param_temps.keys())
                 .any(|base| (depth - 255..=depth).contains(base))
         {
