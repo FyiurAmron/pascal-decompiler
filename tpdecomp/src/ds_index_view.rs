@@ -5,6 +5,9 @@ use crate::s1b::{Engine, SpanCtx, STATEMENT_CAP};
 use crate::s1b_help::var_text;
 use crate::s1b_matrix::ByteRows;
 
+#[path = "string_search.rs"]
+pub(crate) mod string_search;
+
 struct Storage {
     name: String,
     start: i64,
@@ -43,9 +46,8 @@ impl Storage {
     }
 }
 
-// Keep the prefix and byte table on one declaration line so restored
-// initialized data can replace the filler.
-pub(crate) fn byte_view(base: i64, stride: i64, start: i64, size: i64, anchor: &str) -> Option<String> {
+// Count complete rows reachable with a byte subscript after the prefix.
+fn lookup_rows(base: i64, stride: i64, start: i64, size: i64) -> Option<(i64, i64)> {
     if !(1..=32767).contains(&stride) || !(0..base).contains(&start)
         || !(1..=65520).contains(&size) || start + size > 65536
     {
@@ -53,7 +55,13 @@ pub(crate) fn byte_view(base: i64, stride: i64, start: i64, size: i64, anchor: &
     }
     let pad = base - start;
     let rows = ((size - pad) / stride).min(256);
-    if rows < 1 { return None }
+    (rows >= 1).then_some((pad, rows))
+}
+
+// Keep the prefix and byte table on one declaration line so restored
+// initialized data can replace the filler.
+pub(crate) fn byte_view(base: i64, stride: i64, start: i64, size: i64, anchor: &str) -> Option<String> {
+    let (pad, rows) = lookup_rows(base, stride, start, size)?;
     let columns = if stride == 1 { String::new() } else { format!(",0..{}", stride - 1) };
     Some(format!("packed record P: array[1..{pad}] of Byte; A: array[0..{}{columns}] of Byte end absolute {anchor}",
         rows - 1))

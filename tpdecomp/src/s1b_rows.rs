@@ -12705,6 +12705,9 @@ impl Engine {
 
     /// Twin of `attempt_str_repeat_or`: string or-repeat exit.
     pub fn attempt_str_repeat_or(&mut self, pos: i64) -> RowVerdict {
+        if let Some(stop) = self.string_search(pos) {
+            return RowVerdict::Commit(stop);
+        }
         let first_addr = crate::span::at(&self.insns, pos).addr;
         let total = self.insns.len() as i64;
         let mut rungs = Vec::new();

@@ -58,6 +58,8 @@ pub(crate) fn rebase_lookups(text: &mut String, start: i64, size: i64, prefix_en
         let make = |at, len, name: &str| {
             if let Some(stride) = suffix.strip_prefix('B') {
                 crate::ds_index_view::byte_view(i64::from(base), stride.parse().ok()?, at, len, name)
+            } else if let Some(stride) = suffix.strip_prefix('S') {
+                crate::ds_index_view::string_search::view(i64::from(base), stride.parse().ok()?, at, len, name)
             } else {
                 folded_view(i64::from(base as i16), suffix.strip_prefix('C')?.parse().ok()?, at, len, name)
             }
