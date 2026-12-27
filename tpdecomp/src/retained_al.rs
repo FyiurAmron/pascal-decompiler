@@ -252,6 +252,43 @@ mod tests {
     }
 
     #[test]
+    fn first_arm_writes_two_locals_through_the_selector_base() {
+        let make = || {
+            let bytes = [
+                0x8b, 0x7e, 4, 0x36, 0xc4, 0x7d, 6, 0x26, 0xc6, 0x45, 9, 1,
+                0x26, 0x8a, 0x45, 3, 0x3c, 0, 0x75, 16,
+                0x8a, 0x46, 0xff, 0x26, 0x88, 0x45, 4,
+                0x8a, 0x46, 0xfe, 0x26, 0x88, 0x45, 5,
+                0xeb, 8, 0x3c, 1, 0x75, 4, 0xfe, 6, 0, 0,
+            ];
+            let mut ctx = dispatch(&[], 0, 1).ctx;
+            ctx.body_end = bytes.len() as i64;
+            ctx.frame_locals.insert(1, ("X".into(), "byte".into()));
+            ctx.frame_locals.insert(2, ("Y".into(), "byte".into()));
+            let mut e = Engine::new(crate::s6::disassemble_rs(&bytes, 0, &Default::default()), ctx, false);
+            assert_eq!(e.far_record_moves(0), Some(3));
+            assert_eq!(e.attempt_case(3), RowVerdict::Commit(4));
+            e
+        };
+        let mut e = make();
+        assert_eq!(e.far_record_moves(6), Some(10));
+        assert_eq!(e.found.flats[&20].1, [
+            "  PChar(@A0)[4] := Chr(X);", "  PChar(@A0)[5] := Chr(Y);",
+        ]);
+        for variant in 0..4 {
+            let mut e = make();
+            match variant {
+                0 => e.jumpers.entry(20).or_default().push(40),
+                1 => e.insns[9].reloc = true,
+                2 => e.found.cases.clear(),
+                _ => e.insns[9].raw[2] = 0x4d,
+            }
+            assert_eq!(e.far_record_moves(6), None);
+            assert!((6..10).all(|i| !e.consumed.contains(&i)));
+        }
+    }
+
+    #[test]
     fn fixed_field_and_signed_ds_labels() {
         let mut e = dispatch(&[0xc4, 0x7e, 6, 0x26, 0x8a, 5], 110, 111);
         e.ctx.slots.insert(0, e.ctx.params[&64][0].clone());

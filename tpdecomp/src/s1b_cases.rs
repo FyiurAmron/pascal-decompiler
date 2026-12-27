@@ -65,6 +65,18 @@ mod long_parameter_tests {
     }
 
     #[test]
+    fn last_arm_can_be_a_single_exit() {
+        let code = b"\x3c\x05\x75\x02\xeb\x03\xff\x46\xfe";
+        let ctx = SpanCtx { body_end: code.len() as i64, g_plus: true, ..Default::default() };
+        let mut e = Engine::new(crate::s6::disassemble_rs(code, 0, &Default::default()), ctx, true);
+        assert_eq!(e.attempt_bare_goto(2), RowVerdict::Next);
+        let arm = (0, 4, 6, None, "5".into());
+        e.found.cases.insert(0, (0, 6, "  case A of".into(), vec![arm], None));
+        assert_eq!(e.attempt_bare_goto(2), RowVerdict::Commit(3));
+        assert_eq!(e.found.gotos[&4], (9, "  Exit;".into(), 6));
+    }
+
+    #[test]
     fn byte_parameter_and_targeted_arm_exit() {
         let mut engine = dispatch();
         assert_eq!(engine.attempt_case(0), RowVerdict::Commit(1));
@@ -330,7 +342,11 @@ impl Engine {
             return None;
         }
         let matrix = self.matrix_selector(pos);
-        let mut grid = if unit && matrix.is_none() { self.grid_case_selector(pos) } else { None };
+        let mut grid = if unit && matrix.is_none() { self.lookup_case_selector(pos) } else { None };
+        let lookup = grid.is_some();
+        if unit && matrix.is_none() && !lookup {
+            grid = self.grid_case_selector(pos);
+        }
         // The ordinary singleton case row cannot install the grid alias.
         // Keep the same common-exit and AL liveness checks as for lists.
         let grid_selector = grid.is_some();
@@ -412,6 +428,15 @@ impl Engine {
             if kind != "byte" || !matches!(v[pos].raw.as_slice(), [0x8a, 0x46, 1..=255]) {
                 return None;
             }
+            // TPC can end the last arm with a single nested range.
+            // Both bounds then miss directly to the enclosing case exit.
+            let shared_exit = |signed| {
+                let miss = arm_test(v, pos + 1, true, signed)?.miss;
+                self.found.cases.values().any(|(_, end, _, arms, _)|
+                    *end == miss && arms.last().is_some_and(|arm|
+                        arm.1 <= v[pos].addr && arm.2 == miss && arm.3.is_none()))
+                    .then_some(miss)
+            };
             match v.get(pos + 2)?.raw.first()? {
                 0x74 if v[pos + 2].raw == [0x74, 3] => {
                     // A long singleton can precede a list arm. Keep AL
@@ -425,18 +450,12 @@ impl Engine {
                 0x7c => {
                     text = format!("ShortInt({text})");
                     kind = "shortint".into();
+                    if v[pos].raw[2] >= 128 {
+                        nested_end = shared_exit(true);
+                    }
                 }
                 0x72 if v[pos].raw[2] >= 128 => {
-                    // A final nested case can reload AL and share the
-                    // enclosing case's exit, even with just one range.
-                    let miss = arm_test(v, pos + 1, true, false)?.miss;
-                    if !self.found.cases.values().any(|(_, end, _, arms, _)|
-                        *end == miss && arms.last().is_some_and(|arm|
-                            arm.1 <= v[pos].addr && arm.2 == miss && arm.3.is_none()))
-                    {
-                        return None;
-                    }
-                    nested_end = Some(miss);
+                    nested_end = Some(shared_exit(false)?);
                 }
                 _ => return None,
             }
@@ -542,8 +561,15 @@ impl Engine {
             }))) {
             return None;
         }
-        if !ranged && (!grid_selector || else_addr.is_some()
-            || claim.iter().any(|&at| crate::s1a::shortenable_jump(&v[at])))
+        // A long singleton miss already passed case_test's JE +3 and
+        // displacement > 127 checks. TPC keeps E9 even in the extra
+        // 16-byte margin used by shortenable_jump for BASM.
+        let shortenable = |&at: &usize| {
+            let ins = &v[at];
+            crate::s1a::shortenable_jump(ins) && !(lookup && at > pos && v[at - 1].raw == [0x74, 3]
+                && ins.branch_target.is_some_and(|to| to - ins.end() > 127))
+        };
+        if !ranged && (!grid_selector || else_addr.is_some() || claim.iter().any(shortenable))
         {
             return None;
         }
@@ -700,19 +726,23 @@ mod native_tests {
         assert_eq!(e.found.cases[&0].3[0].4, "-10..10");
     }
 
-    #[test]
-    fn unsigned_global_and_nested_local_ranges_share_exit() {
+    fn nested_local_range(low: u8, below: u8, high: u8, above: u8) -> Engine {
         let bytes = [
             0xa0, 0, 0, 0x3c, 1, 0x75, 3, 0x90, 0xeb, 21,
             0x3c, 5, 0x72, 17, 0x3c, 8, 0x77, 13, 0x90,
-            0x8a, 0x46, 0xfe, 0x3c, 128, 0x72, 5, 0x3c, 200, 0x77, 1, 0x90, 0x90,
+            0x8a, 0x46, 0xfe, 0x3c, low, below, 5, 0x3c, high, above, 1, 0x90, 0x90,
         ];
         let mut ctx = crate::s1b::SpanCtx {
             g_plus: true, body_end: bytes.len() as i64, ..Default::default()
         };
         ctx.variables.insert(0, ("B".into(), "shortint".into()));
         ctx.frame_locals.insert(2, ("I".into(), "byte".into()));
-        let mut e = Engine::new(crate::s6::disassemble_rs(&bytes, 0, &Default::default()), ctx, false);
+        Engine::new(crate::s6::disassemble_rs(&bytes, 0, &Default::default()), ctx, false)
+    }
+
+    #[test]
+    fn unsigned_global_and_nested_local_ranges_share_exit() {
+        let mut e = nested_local_range(128, 0x72, 200, 0x77);
         assert_eq!(e.commit_case_ranges(10), None);
         e.insns[8].branch_target = Some(30);
         assert_eq!(e.commit_case_ranges(0), None);
@@ -724,6 +754,20 @@ mod native_tests {
         assert_eq!(e.commit_case_ranges(10), Some(11));
         assert_eq!(e.found.cases[&19].3[0].4, "128..200");
         assert!([3, 9, 15].iter().all(|i| !e.consumed.contains(i)));
+    }
+
+    #[test]
+    fn signed_nested_range_needs_the_enclosing_exit() {
+        let mut e = nested_local_range(0xfc, 0x7c, 7, 0x7f);
+        assert_eq!(e.commit_case_ranges(10), None);
+        assert_eq!(e.commit_case_ranges(0), Some(1));
+        e.insns[12].branch_target = Some(30);
+        assert_eq!(e.commit_case_ranges(10), None);
+        e.insns[12].branch_target = Some(31);
+        assert_eq!(e.commit_case_ranges(10), Some(11));
+        assert_eq!(e.found.cases[&19].2, "  case ShortInt(I) of");
+        assert_eq!(e.found.cases[&19].3[0].4, "-4..7");
+        assert!(!e.consumed.contains(&15));
     }
 
     #[test]

@@ -13411,14 +13411,23 @@ impl Engine {
             // `if IOResult <> 0 then Exit` skips over the jump alone, and
             // its condition is already a recorded header. A jump to a label
             // stays for the `if C then goto L` fold.
-            let whole_then = first.branch_target == Some(self.ctx.body_end)
+            let whole_arm = first.branch_target == Some(self.ctx.body_end)
                 && ((crate::config::active().layout_flags().runtime_evidence
                     && self.found.conds.values().any(|&(target, _, header_stop)| {
                         header_stop == first.addr && target == insn_end(first)
                     }))
                     || (self.ctx.g_plus && self.found.ors.values().any(|&(body, join, _)| {
                         body == first.addr && join == insn_end(first)
-                    })));
+                    }))
+                    // A final case arm containing only Exit follows
+                    // the selector branch directly. TPC emits no
+                    // separate jump to the case join for this arm.
+                    || (self.ctx.g_plus && prev.branch_target == Some(first.end())
+                        && self.found.cases.values().any(|(_, join, _, arms, otherwise)| {
+                            *join == first.end() && otherwise.is_none()
+                                && arms.last().is_some_and(|arm| arm.1 == first.addr
+                                    && arm.2 == *join && arm.3.is_none())
+                        })));
             // A transfer ending a then arm can be followed by the jump
             // around its else arm. Keep both when the first is already
             // Pascal and another edge identifies the join or skips Exit.
@@ -13432,7 +13441,7 @@ impl Engine {
                 && prev.id != X86_INS_LCALL
                 && prev.branch_target.is_some()
                 && !self.exit_after_inner_repeat(pos)
-                && !whole_then
+                && !whole_arm
                 && !shared_join
                 && !(prev.id == X86_INS_JMP && insn_end(prev) == first.addr
                     && (self.common_exit_pair(pos) || self.common_exit_pair(pos - 1)

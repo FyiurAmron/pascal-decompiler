@@ -31,6 +31,30 @@ impl Engine {
         Some((member.text, member.load + 1, member.view?))
     }
 
+    // G+ zero-extends the local Byte before scaling to a DS row. The
+    // case row validates AL across misses and commits the view only once
+    // it has found the common exit.
+    pub(crate) fn lookup_case_selector(&self, start: usize) -> Option<(String, usize, (String, String))> {
+        let [index, extend, scale, load, test] = self.insns.get(start..start + 5)? else { return None };
+        let &[0x8a, 0x85, lo, hi] = load.raw.as_slice() else { return None };
+        let base = i16::from_le_bytes([lo, hi]);
+        if !self.ctx.g_plus || extend.raw != [0x30, 0xe4] || i8::try_from(base).is_ok()
+            || test.raw.first() != Some(&0x3c)
+        {
+            return None;
+        }
+        let depth = self.frame_disp(start as i64, 0x8a, 0)?;
+        let (7, ImulSource::Register(0), stride) = imul_immediate(scale)? else { return None };
+        if (depth <= 128) != (index.raw.len() == 3)
+            || stride <= 6 || (stride as u16).is_power_of_two()
+        {
+            return None;
+        }
+        let subscript = self.scalar_local_text(-depth, &["byte"])?;
+        let (cell, name, view) = self.byte_lookup_view(i64::from(base as u16), stride, &subscript)?;
+        self.available_index_view(&name, &view).then_some((cell, start + 4, (name, view)))
+    }
+
     pub(super) fn indexed_member(&self, start: usize) -> Option<Indexed> {
         let pos = start as i64;
         let code = self.insns.get(start..)?;
@@ -261,6 +285,38 @@ impl Engine {
             view: Some((grid.name, grid.declaration)), key: None,
         })
     }
+}
+
+#[cfg(all(test, not(feature = "python")))]
+#[test]
+fn lookup_case_keeps_long_miss_and_defers_alias() {
+    use crate::s1b::{RowVerdict, SpanCtx};
+
+    // JE skips a 136-byte near miss. A short exit follows the first body.
+    let mut bytes = vec![
+        0x8a, 0x46, 0xfc, 0x30, 0xe4, 0x6b, 0xf8, 11, 0x8a, 0x85, 0, 1,
+        0x3c, 1, 0x74, 3, 0xe9, 136, 0,
+    ];
+    bytes.extend([0x90; 134]);
+    bytes.extend([0xeb, 8, 0x3c, 3, 0x75, 4, 0xfe, 6, 0, 2]);
+    let mut ctx = SpanCtx {
+        g_plus: true, body_end: bytes.len() as i64, linked_prefix_end: Some(512),
+        ..Default::default()
+    };
+    ctx.frame_locals.insert(4, ("I".into(), "byte".into()));
+    let code = crate::s6::disassemble_rs(&bytes, 0, &Default::default());
+    let mut e = Engine::new(code, ctx, false);
+    e.insns[3].reloc = true;
+    assert_eq!(e.attempt_case_ranges(0), RowVerdict::Next);
+    e.insns[3].reloc = false;
+    e.ctx.frame_locals.get_mut(&4).unwrap().1 = "shortint".into();
+    assert_eq!(e.attempt_case_ranges(0), RowVerdict::Next);
+    assert!(e.ctx.index_views.is_empty());
+    e.ctx.frame_locals.get_mut(&4).unwrap().1 = "byte".into();
+    assert_eq!(e.attempt_case_ranges(0), RowVerdict::Commit(4));
+    assert_eq!(e.found.cases[&0].2, "  case Lookup0100B11.A[I,0] of");
+    assert!(e.ctx.index_views["Lookup0100B11"].contains("array[0..22,0..10]"));
+    assert!(!e.consumed.contains(&7));
 }
 
 #[cfg(test)]

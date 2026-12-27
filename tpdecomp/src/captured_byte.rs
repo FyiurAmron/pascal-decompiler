@@ -105,6 +105,34 @@ impl Engine {
         }
     }
 
+    // TPC retains the selector's ES:DI on the first CMP/JNE fallthrough.
+    // Later arms can reload it, so require a complete first-arm pair.
+    fn captured_case_pair(&self, pos: i64) -> Option<(i64, Vec<String>)> {
+        let selector = pos - 3;
+        let [load, cmp, miss, first, _, _, last, ..] = self.insns.get(selector as usize..)? else {
+            return None;
+        };
+        if !matches!(cmp.raw.as_slice(), [0x3c, _]) || !matches!(miss.raw.as_slice(), [0x75, _]) {
+            return None;
+        }
+        let leaf = self.far_leaf(selector)?;
+        let base = &leaf.base;
+        if !captured(base) || leaf.index.is_some() || leaf.reg != 0 || leaf.width != 1 {
+            return None;
+        }
+        let start = self.insns[base.start as usize].addr;
+        let case = self.found.cases.get(&load.addr).or_else(|| self.found.cases.get(&start))?;
+        let arm = case.3.first()?;
+        if case.0 != cmp.addr || arm.1 != first.addr || arm.2 != last.end()
+            || !(base.start..pos).all(|i| self.consumed.contains(&i))
+        {
+            return None;
+        }
+        self.far_span(base.start, pos + 1)?;
+        let write = |i| self.captured_store(i + 1, base, self.move_local(i, 0x8a, false)?);
+        Some((pos + 4, vec![write(pos)?, write(pos + 2)?]))
+    }
+
     fn captured_negation(&self, pos: i64) -> Option<(i64, Vec<String>)> {
         let (at, value, neg) = self.local_byte_value(pos)?;
         let (base, store) = match self.insns.get(at as usize)?.raw.as_slice() {
@@ -176,7 +204,9 @@ impl Engine {
                     if !captured(&base) || name.eq_ignore_ascii_case(&base.name) { return None }
                     (base.end + 1, vec![self.captured_store(base.end, &base, &name)?])
                 }
-                ("local", _, 1) => self.captured_negation(pos).or_else(|| self.captured_word_pair(pos))?,
+                ("local", _, 1) => self.captured_case_pair(pos)
+                    .or_else(|| self.captured_negation(pos))
+                    .or_else(|| self.captured_word_pair(pos))?,
                 _ => return None,
             },
             _ => return None,
