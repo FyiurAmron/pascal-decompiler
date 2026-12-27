@@ -23,6 +23,8 @@ mod frame_byte_chain;
 mod word_wrap;
 #[path = "row_guard.rs"]
 mod row_guard;
+#[path = "flag_word_exit.rs"]
+mod flag_word_exit;
 #[path = "segment_memory.rs"]
 mod segment_memory;
 #[path = "port_io.rs"]
@@ -6609,6 +6611,9 @@ impl Engine {
 
     /// Twin of `attempt_or_ands`.
     pub fn attempt_or_ands(&mut self, pos: i64) -> RowVerdict {
+        if let Some(stop) = self.flag_word_exit(pos) {
+            return RowVerdict::Commit(stop);
+        }
         if !self.ctx.unit_arrays.is_empty()
             || self.insns.get(pos as usize).is_some_and(|i| i.raw == [0x8b, 0x7e, 4])
         {
