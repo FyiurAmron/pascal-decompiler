@@ -46,8 +46,21 @@ impl Engine {
 
     pub(super) fn saved_word_input(&self, pos: i64) -> Option<Input> {
         let code = self.insns.get(pos as usize..)?;
-        if !self.ctx.g_plus || !matches!(code.first()?.raw.first(), Some(0xa1 | 0x8b)) {
+        if !self.ctx.g_plus || !matches!(code.first()?.raw.first(), Some(0xa1 | 0x8b | 0x8a)) {
             return None;
+        }
+        if code[0].raw[0] == 0x8a {
+            let [0x8a, 0x83, lo, hi] = code.get(4)?.raw.as_slice() else { return None };
+            if code.get(5)?.raw != [0x30, 0xe4] || code.get(7)?.raw != [0xb8, 1, 0]
+                || !matches!(code.get(9)?.raw.as_slice(), [0x77, _] | [0x76, 3])
+            {
+                return None;
+            }
+            let (row, view) = self.local_string_row(pos, [*lo, *hi])?;
+            return Some(Input {
+                save: pos + 6, upper: format!("Length({row})"), lower: "1".into(),
+                compare: pos + 8, view: Some(view),
+            });
         }
         // A captured limit is evaluated before the local successor.
         // Keep the increment inside the private loop header.
