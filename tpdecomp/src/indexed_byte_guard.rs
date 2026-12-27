@@ -28,10 +28,23 @@ impl Engine {
         }
         let code = self.insns.get(pos as usize..)?;
         let mut signed_grid = None;
+        let mut masked_row = false;
         let guard = if code.first()?.raw == [0x8b, 0x7e, 4] {
             self.outer_grid_guard(code).or_else(|| self.far_index_guard(pos))?
         } else if code[0].raw.first() == Some(&0xc4) {
             self.far_index_guard(pos)?
+        } else if let Some([0x24, mask @ 1..=254]) = code.get(4).map(|i| i.raw.as_slice())
+            .filter(|_| code[3].raw.starts_with(&[0x8a, 0x85]))
+        {
+            // TPC keeps both AND and CMP in AL for a masked Byte.
+            let &[0x3c, value] = code.get(5)?.raw.as_slice() else { return None };
+            if !matches!(code.get(6)?.raw.as_slice(), [0x74 | 0x75, _]) { return None }
+            let (cell, name, view) = self.lookup_param_row(code)?;
+            masked_row = true;
+            Guard {
+                left: format!("({cell} and {mask})"), right: value.to_string(),
+                branch: 6, views: vec![(name, view)],
+            }
         } else if let Some((left, value, branch, view)) = self.signed_grid_cell(pos, 0x80) {
             signed_grid = Some(value as i8);
             Guard { left, right: value.to_string(), branch, views: vec![view] }
@@ -72,6 +85,8 @@ impl Engine {
         let got = ("table".into(), 0, 0, true, 1, jcc.mnemonic.clone(), target, length);
         let stop = if scan {
             self.commit_while_body(pos, &text, target, length)
+        } else if masked_row {
+            self.commit_cond_else(pos, &got, &text)
         } else {
             None
         }.or_else(|| self.commit_cond(Some(got), pos, Some(&text)))?;

@@ -120,13 +120,9 @@ impl Engine {
         }, count))
     }
 
-    // G+ Move into a complete DS element. TPC scales a Word subscript
-    // directly in DI, then adds the folded displacement before PUSH DS:DI.
-    fn move_element(&self, code: &[MInsn]) -> Option<(Buffer, i64)> {
+    // Both Move and direct field accesses scale a local Word in DI.
+    pub(crate) fn local_word_index(&self, code: &[MInsn]) -> Option<(String, i64, usize)> {
         let first = code.first()?;
-        if first.raw.first() == Some(&0x8a) {
-            return self.move_grid_field(code);
-        }
         let (source, stride, at) = if let [0x8b, operand @ ..] = first.raw.as_slice() {
             let (7, source) = s1b_help::index_operand(None, operand)? else { return None };
             if code.get(1)?.raw == [0xd1, 0xe7] {
@@ -144,6 +140,15 @@ impl Engine {
         let ImulSource::Frame(disp) = source else { return None };
         if disp >= 0 { return None }
         let index = widen_name(&self.ctx, "local", -disp, &["word"])?;
+        Some((index, stride, at))
+    }
+
+    // G+ Move adds the folded displacement before PUSH DS:DI.
+    fn move_element(&self, code: &[MInsn]) -> Option<(Buffer, i64)> {
+        if code.first()?.raw.first() == Some(&0x8a) {
+            return self.move_grid_field(code);
+        }
+        let (index, stride, at) = self.local_word_index(code)?;
         let &[0x81, 0xc7, lo, hi] = code.get(at)?.raw.as_slice() else { return None };
         if code.get(at + 1)?.raw != [0x1e] || code.get(at + 2)?.raw != [0x57]
             || push_immediate(code.get(at + 3)?)? != stride
@@ -151,18 +156,24 @@ impl Engine {
             return None;
         }
         let base = i64::from(u16::from_le_bytes([lo, hi]));
+        let ty = if stride == 2 { "Word" } else { "Byte" };
+        let (text, name, decl) = self.gap_element(base, stride, &index, ty)?;
+        Some((Buffer { text, used: at + 4, view: Some((name, decl)) }, stride))
+    }
+
+    pub(crate) fn gap_element(&self, base: i64, stride: i64, index: &str, ty: &str)
+        -> Option<(String, String, String)>
+    {
         if self.ctx.main_body { return None }
-        let (text, name, decl) = if self.ctx.program_gaps.iter()
+        if self.ctx.program_gaps.iter()
             .any(|(&start, &size)| start <= base && base + stride <= start + size)
         {
-            let ty = if stride == 2 { "Word" } else { "Byte" };
-            self.ds_index_view(base, stride, 1, &index, ty, false)?
+            self.ds_index_view(base, stride, 1, index, ty, false)
         } else if stride == 2 {
-            self.one_based_word_gap(base, &index)?
+            self.one_based_word_gap(base, index)
         } else {
-            return None;
-        };
-        Some((Buffer { text, used: at + 4, view: Some((name, decl)) }, stride))
+            None
+        }
     }
 
     pub(super) fn indexed_transfer(&mut self, pos: i64, fill: bool) -> Option<i64> {

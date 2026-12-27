@@ -1775,7 +1775,7 @@ pub fn real_reg_leaf(
 
 /// The Real routines that take their operand in dx:bx:ax and leave the
 /// result there, by the Pascal function they implement.
-fn real_function(ctx: &SpanCtx, ins: &MInsn) -> Option<&'static str> {
+pub(crate) fn real_function(ctx: &SpanCtx, ins: &MInsn) -> Option<&'static str> {
     let (segment, offset) = ins.far_call?;
     if ins.id != X86_INS_LCALL || Some(segment) != ctx.system_seg {
         return None;
