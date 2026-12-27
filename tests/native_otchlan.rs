@@ -411,7 +411,7 @@ mod splice_source {
     #[test]
     fn otchlan_goto_ratchet() {
         super::gotos::assert_gotos(plan(), &[
-            ("OTCHLAN.PAS", 39), ("TPD0D57.PAS", 10), ("TPD13ED.PAS", 23), ("TPD17C6.PAS", 2),
+            ("OTCHLAN.PAS", 38), ("TPD0D57.PAS", 10), ("TPD13ED.PAS", 23), ("TPD17C6.PAS", 2),
         ]);
     }
 
@@ -1033,8 +1033,8 @@ fn one_sided_boolean_result_on_both_native_routes() {
         let main = main_source();
         assert_eq!(main.matches(concat!("  L258 := G02FA;\n  L260 := G02FC;\n",
             "  L262 := G02FE;\n  L264 := G0300;\n")).count(), 2);
-        assert!(main.contains(concat!("        G02FA := L2828;\n        G02FC := L2830;\n",
-            "        G02FE := L2832;\n        G0300 := L2834;\n")));
+        assert!(main.contains(concat!("          G02FA := L2828;\n          G02FC := L2830;\n",
+            "          G02FE := L2832;\n          G0300 := L2834;\n")));
         let unit = &plan().sources["TPD17C6.PAS"];
         assert!(unit.contains("  for Integer(L514) := L516 to L518 do begin\n"));
         assert!(!unit.contains("L1640: Word;"));
@@ -1745,8 +1745,8 @@ fn one_sided_boolean_result_on_both_native_routes() {
     #[test]
     fn main_strempty_or_fuses_field_rungs() {
         let main = main_source();
-        assert!(main.contains(concat!("        for L2824 := 1 to 20 do begin\n",
-            "          if (G0346[L2824].F0000 = '') or ",
+        assert!(main.contains(concat!("          for L2824 := 1 to 20 do begin\n",
+            "            if (G0346[L2824].F0000 = '') or ",
             "(G0346[L2824].F0000 = L2900) then begin")));
         assert!(!main.contains("cmp word ptr [bp - 0B08h], 14h"));
     }

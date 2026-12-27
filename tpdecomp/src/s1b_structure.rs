@@ -476,8 +476,12 @@ impl Engine {
             }
             let Some(tail) = self.goto_ending(otherwise).filter(|&tail| tail > body) else { continue };
             let join = self.found.gotos[&tail].0;
+            // Adjacent tests skipping to the same alternative encode a
+            // short-circuit conjunction. The jump ends their shared arm.
+            let pair = self.shared_else_test(head, body, otherwise, tail);
             // The jump belongs to this arm, not to a block inside it.
-            let direct = !self.block_ranges(&[]).into_iter().any(|(_, lo, hi)| {
+            let direct = !self.block_ranges(&[]).into_iter().any(|(at, lo, hi)| {
+                if pair.is_some() && at == body { return false }
                 head < lo && lo < tail && hi == otherwise
             });
             if !direct || join <= otherwise || self.entered(otherwise, join) || !self.nests(head, join, &[head], false)
@@ -485,7 +489,10 @@ impl Engine {
             {
                 continue;
             }
-            if let Some(row) = self.found.conds.get_mut(&head) {
+            if let Some((text, start)) = pair {
+                self.found.conds.shift_remove(&body);
+                self.found.conds.insert(head, (join, text, start));
+            } else if let Some(row) = self.found.conds.get_mut(&head) {
                 row.0 = join;
             } else if let Some(row) = self.found.ors.get_mut(&head) {
                 row.1 = join;
@@ -495,6 +502,20 @@ impl Engine {
             changed = true;
         }
         changed
+    }
+
+    fn shared_else_test(&self, head: i64, body: i64, other: i64, tail: i64) -> Option<(String, i64)> {
+        let (_, first, _) = self.found.conds.get(&head)?;
+        let (target, second, start) = self.found.conds.get(&body)?;
+        if *target != other || *start >= tail || self.found.elses.contains_key(&body)
+            || self.jumpers.contains_key(&body) || self.label_addrs.contains(&body)
+        {
+            return None;
+        }
+        let a = first.strip_prefix("  if ")?.strip_suffix(" then")?;
+        let b = second.strip_prefix("  if ")?.strip_suffix(" then")?;
+        let text = format!("  if ({a}) and ({b}) then");
+        (text.len() <= STATEMENT_CAP).then_some((text, *start))
     }
 
     /// The closing test of a loop back to `top`: its own exit condition.
@@ -617,6 +638,26 @@ mod tests {
         ctx.frame_locals.insert(4, ("Index".into(), "word".into()));
         ctx.frame_locals.insert(5, ("Tag".into(), "byte".into()));
         Engine::new(crate::s6::disassemble_rs(bytes, 0, &Default::default()), ctx, false)
+    }
+
+    #[test]
+    fn adjacent_tests_share_a_private_else_arm() {
+        let sample = || {
+            let mut e = guards(&[0x90; 16]);
+            e.found.conds.insert(0, (10, "  if A then".into(), 3));
+            e.found.conds.insert(3, (10, "  if B then".into(), 6));
+            e.found.gotos.insert(8, (16, "  goto L0010;".into(), 10));
+            e
+        };
+        let mut e = sample();
+        assert!(e.else_arms());
+        assert_eq!(e.found.conds[&0], (16, "  if (A) and (B) then".into(), 6));
+        assert_eq!(e.found.elses[&0], (10, 16, 8));
+        assert!(!e.found.conds.contains_key(&3));
+        let mut e = sample();
+        e.jumpers.insert(3, vec![14]);
+        assert!(!e.else_arms());
+        assert!(e.found.gotos.contains_key(&8));
     }
 
     #[test]

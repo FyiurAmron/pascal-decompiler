@@ -95,7 +95,14 @@ fn filename_workspace_is_reused_by_nested_byte_bounds() {
 
 #[test]
 fn digiwarr_goto_ratchet() {
-    gotos::assert_gotos(digiwarr_source_plan(), &[("TPD0C6B.PAS", 1)]);
+    let plan = digiwarr_source_plan();
+    gotos::assert_gotos(plan, &[]);
+    let unit = &plan.sources["TPD0C6B.PAS"];
+    assert!(unit.contains(concat!(
+        "if (Rows762[L764, 0] in [13..14]) and (L262 = 'OFF') then begin\n",
+        "            Rows762[L764, 1] := 0;\n",
+        "          end else P1B03;",
+    )));
 }
 
 #[test]
