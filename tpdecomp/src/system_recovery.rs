@@ -528,6 +528,7 @@ fn restore_pointer_prefix(
 
 fn restore_data_prefix(
     sources: &mut IndexMap<String, String>, main_file: &str, prefix: &[u8], stack: i64,
+    reader: Option<&str>,
 ) -> Option<()> {
     static FILLER: LazyLock<Regex> = LazyLock::new(|| Regex::new(
         r"(?m)^  (?:F[0-9A-F]{4}: (?:Integer|Word|(Real|LongInt|ShortInt)|array\[0\.\.(\d+)\] of Byte); \{ unreferenced gap at ds:([0-9A-F]+)h \}|P0050: Word; \{ pads TPC's ds:0050h base to ds:0052h [^\n]*\})\n",
@@ -588,7 +589,7 @@ fn restore_data_prefix(
                 let value = capture.get(1).unwrap();
                 let offset = usize::from_str_radix(value.as_str(), 16).unwrap_or(usize::MAX);
                 if (2..prefix.len()).contains(&offset) {
-                    owner = Some((filename.clone(), value.range(), offset));
+                    owner = Some((filename.clone(), Some((value.range(), offset))));
                     break;
                 }
             }
@@ -609,13 +610,23 @@ fn restore_data_prefix(
     }).collect();
     let declaration = format!("const\n  LinkedDataPrefix: array[0..{}] of Byte = (\n{});\n",
         payload.len() - 1, lines.join(",\n"));
-    if let Some((filename, at, offset)) = owner {
+    // A Pascal table access can replace the last numeric DS operand.
+    // Its absolute view keeps the typed constant live in the reader.
+    let owner = owner.or_else(|| {
+        let name = reader?;
+        let (interface, body) = sources.get(name)?.split_once("\nimplementation\n")?;
+        (interface.contains("\nvar\n") && crate::low_data::uses_prefix_view(body))
+            .then(|| (name.to_owned(), None))
+    });
+    if let Some((filename, operand)) = owner {
         let text = sources.get_mut(&filename)?;
-        text.replace_range(at, &format!("LinkedDataPrefix + 0{:X}", offset - 2));
+        if let Some((at, offset)) = operand {
+            text.replace_range(at, &format!("LinkedDataPrefix + 0{:X}", offset - 2));
+        }
         *text = text.replacen("\nvar\n", &format!("\n{declaration}var\n"), 1);
         // A folded index may name the provisional gap that just became
         // this unit's initialized data. Keep its encoded address unchanged.
-        for (_, start, size) in lookup_gaps.iter().filter(|(unit, ..)| unit == &filename) {
+        for (_, start, size) in &lookup_gaps {
             let suffix = format!(" absolute F{start:04X};");
             for source in sources.values_mut().filter(|s| s.contains(&suffix)) {
                 crate::nested::unit_arrays::rebase_lookups(source, *start as i64, *size as i64, prefix.len() as i64)?;
@@ -670,7 +681,7 @@ fn restored_prefix_preserves_folded_lookup_displacements() {
             "begin end;\nend.\n",
         ).into()),
     ]);
-    restore_data_prefix(&mut sources, "APP.PAS", &[0; 872], 16384).unwrap();
+    restore_data_prefix(&mut sources, "APP.PAS", &[0; 872], 16384, None).unwrap();
     let text = &sources["USER.PAS"];
     assert!(text.contains("P: array[1..2] of Byte; A: array[1..108,0..3] of Word end absolute LinkedDataPrefix;"));
     assert!(text.contains("P: array[1..18] of Byte; A: array[0..127] of Word end absolute LinkedDataPrefix;"));
@@ -703,7 +714,7 @@ pub(crate) fn prefix_readers_trial(
         let (interface, _) = text.split_once("\nimplementation\n")?;
         *text = format!("{interface}\nimplementation\n{body}");
     }
-    restore_data_prefix(sources, main, prefix, system.stack)?;
+    restore_data_prefix(sources, main, prefix, system.stack, Some(reader))?;
     let head = "\nconst\n  LinkedDataPrefix: array[0..";
     let owner = sources.iter().find(|(_, text)| text.contains(head))?.0.clone();
     let unit = reader.strip_suffix(".PAS")?;
@@ -782,7 +793,7 @@ pub fn recovered_bundle(
         // program's own typed constants already retain the prefix.
         restore_stack(main, system.stack);
     } else {
-        restore_data_prefix(&mut result.sources, main_file, system.data_prefix, system.stack)?;
+        restore_data_prefix(&mut result.sources, main_file, system.data_prefix, system.stack, None)?;
     }
     let stem = "SYSLINK";
     if result.sources.keys().chain(result.binaries.keys()).any(|filename| {
@@ -841,6 +852,11 @@ mod data_block_tests {
         assert!(moved.sources["OWNER.PAS"].contains("  G005C: Word;"));
         assert_eq!(files.sources["OWNER.PAS"], owner);
         assert_eq!(files.sources["READER.PAS"], reader);
+        let mut lifted = files.clone();
+        lifted.sources["OWNER.PAS"] = owner.replace("    cmp al, byte ptr [4h]", "    nop");
+        let live = trial(&lifted, &system).unwrap();
+        assert!(live.sources["READER.PAS"].contains("LinkedDataPrefix: array[0..9]"));
+        assert!(!live.sources["OWNER.PAS"].contains("F0052:"));
         let mut multiple = files.clone();
         multiple.sources.insert("OTHER.PAS".into(), "unit Other;\ninterface\nimplementation\nend.\n".into());
         let extra = "var\n  W: array[0..4] of Word absolute LinkedDataPrefix;\nend.\n";
@@ -872,7 +888,7 @@ mod data_block_tests {
             "begin\n  asm\n    mov ax, 2\n    push ax\n    mov di, 2\n    push ds\n    push di\n  end;\nend.\n",
         );
         let mut sources = [("T.PAS".to_owned(), main.to_owned())].into_iter().collect();
-        restore_data_prefix(&mut sources, "T.PAS", b"\0\0abc\0", 16384).unwrap();
+        restore_data_prefix(&mut sources, "T.PAS", b"\0\0abc\0", 16384, None).unwrap();
         let text = &sources["T.PAS"];
         assert!(text.contains("    mov ax, 2\n    push ax\n    mov di, offset LinkedDataPrefix + 00\n"), "{text}");
         assert!(text.contains("LinkedDataPrefix: array[0..3] of Byte = (\n    $61, $62, $63, $00);"), "{text}");
