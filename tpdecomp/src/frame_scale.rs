@@ -184,6 +184,40 @@ impl Engine {
         Some((d, format!("{name} mod {}", divisor(constant)?)))
     }
 
+    // TPC evaluates the product first and saves it in BX
+    // while unsigned DIV computes the left operand's remainder in DX.
+    fn scaled_byte_offset(&self, code: &[MInsn]) -> Option<String> {
+        let [load, zero, product @ .., save, _, _, _, _, _, add, store] = code else { return None };
+        let param = frame_operand(load, 0x8a)?;
+        if param < 4 || zero.raw != [0x30, 0xe4]
+            || save.raw != [0x8b, 0xd8] || add.raw != [3, 0xc3]
+        {
+            return None;
+        }
+        let (d, rem) = self.word_remainder(&code[3 + product.len()..])?;
+        if d >= -1 || frame_operand(store, 0x89)? != d { return None; }
+        let dst = self.scalar_slot(d, "word")?;
+        let src = self.scalar_slot(param, "byte")?;
+        let rhs = match product {
+            [shl] => {
+                let shift = shift_immediate(shl)?;
+                if shift.op != "shl" || shift.width != 2 || shift.rm != 0xc0
+                    || !(2..=14).contains(&shift.count) { return None; }
+                format!("{src} * {}", 1 << shift.count)
+            }
+            // TPC doubles the biased value, saves 2x in SI and adds it to 4x.
+            [sub, twice, copy, four, sum] => {
+                let &[0x2d, lo, hi] = sub.raw.as_slice() else { return None };
+                let bias = i16::from_le_bytes([lo, hi]);
+                if bias < 3 || twice.raw != [0xd1, 0xe0] || copy.raw != [0x8b, 0xf0]
+                    || four.raw != twice.raw || sum.raw != [1, 0xf0] { return None; }
+                format!("({src} - {bias}) * 6")
+            }
+            _ => return None,
+        };
+        Some(format!("  {dst} := {rem} + {rhs};"))
+    }
+
     // The high-byte product is saved in BX across DIV; the partial
     // sum moves to DX while the low-byte product is evaluated in AX.
     fn scaled_halves(&self, code: &[MInsn]) -> Option<String> {
@@ -214,6 +248,8 @@ impl Engine {
         let (count, line) = match w.first()?.raw.first()? {
             0xa0 => (17, self.scaled_byte(w.get(..17)?)?),
             0xa1 => (6, self.biased_word_quotient(w.get(..6)?)?),
+            0x8a if w.get(2)?.raw.first() == Some(&0xc1) => (11, self.scaled_byte_offset(w.get(..11)?)?),
+            0x8a if w.get(2)?.raw.first() == Some(&0x2d) => (15, self.scaled_byte_offset(w.get(..15)?)?),
             0x8a if w.get(1)?.raw == [0x30, 0xe4] => (16, self.scaled_halves(w.get(..16)?)?),
             0x8a if w.get(2)?.raw == [0x99] => (11, self.mixed_param_sum(w.get(..11)?)?),
             0x8a => self.signed_byte_sum(w)?,
@@ -517,6 +553,49 @@ mod tests {
             e.ctx.slots[0].typename = "Integer".into();
             assert!(e.frame_scale(0).is_none());
         }
+    }
+
+    #[test]
+    fn biased_byte_offset_preserves_the_si_product_and_following_pushf() {
+        let code = [
+            0x8a, 0x46, 6, 0x30, 0xe4, 0x2d, 48, 0, 0xd1, 0xe0, 0x8b, 0xf0,
+            0xd1, 0xe0, 1, 0xf0, 0x8b, 0xd8, 0x8b, 0x46, 0xfc, 0x31, 0xd2,
+            0xb9, 16, 0, 0xf7, 0xf1, 0x92, 3, 0xc3, 0x89, 0x46, 0xfc, 0x9c,
+        ];
+        let mut e = scan(&code);
+        assert_eq!(e.attempt_word_arith(0), RowVerdict::Commit(15));
+        assert_eq!(e.found.flats[&0].1, ["  L4 := L4 mod 16 + (A2 - 48) * 6;"]);
+        assert!(!e.consumed.contains(&15));
+        for (index, replacement) in [(2, 8), (6, 2), (11, 0xd0), (13, 0xe8), (15, 0xd0),
+            (27, 0xf9), (33, 0xfa)] {
+            let mut bad = code;
+            bad[index] = replacement;
+            assert!(scan(&bad).frame_scale(0).is_none());
+        }
+        let mut e = scan(&code);
+        e.label_addrs.insert(12);
+        assert!(e.frame_scale(0).is_none());
+    }
+
+    #[test]
+    fn shifted_byte_offset_requires_a_matching_unsigned_remainder() {
+        let code = [
+            0x8a, 0x46, 6, 0x30, 0xe4, 0xc1, 0xe0, 7, 0x8b, 0xd8,
+            0x8b, 0x46, 0xfc, 0x31, 0xd2, 0xb9, 16, 0, 0xf7, 0xf1,
+            0x92, 3, 0xc3, 0x89, 0x46, 0xfc, 0x9c,
+        ];
+        let mut e = scan(&code);
+        assert_eq!(e.attempt_word_arith(0), RowVerdict::Commit(11));
+        assert_eq!(e.found.flats[&0].1, ["  L4 := L4 mod 16 + A2 * 128;"]);
+        assert!(!e.consumed.contains(&11));
+        for (index, replacement) in [(2, 8), (6, 0xe8), (7, 1), (19, 0xf9), (25, 0xfa)] {
+            let mut bad = code;
+            bad[index] = replacement;
+            assert!(scan(&bad).frame_scale(0).is_none());
+        }
+        let mut e = scan(&code);
+        e.label_addrs.insert(10);
+        assert!(e.frame_scale(0).is_none());
     }
 
     #[test]

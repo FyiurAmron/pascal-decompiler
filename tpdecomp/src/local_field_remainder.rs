@@ -119,14 +119,15 @@ impl Engine {
                 return None;
             }
             let sum = format!("{size} + {}", word(&base, field)?);
-            if row {
-                let &[0x2d, lo, hi] = self.insns.get(at as usize + 1)?.raw.as_slice() else { return None };
+            // TPC uses SUB AX,imm16 from three onward for local and row results.
+            let adjust = self.insns.get(at as usize + 1)?.raw.as_slice();
+            if let &[0x2d, lo, hi] = adjust {
                 let step = i16::from_le_bytes([lo, hi]);
                 if step < 3 { return None }
                 (format!("{sum} - {step}"), at + 2)
-            } else if self.insns.get(at as usize + 1)?.raw == [0x48]
-                && self.insns.get(at as usize + 2)?.raw == [0x48]
-            {
+            } else if row {
+                return None;
+            } else if adjust == [0x48] && self.insns.get(at as usize + 2)?.raw == [0x48] {
                 (format!("{sum} - 2"), at + 3)
             } else {
                 (sum, at + 1)
@@ -198,12 +199,17 @@ mod tests {
         // Static TPC 7.0 {$G+}: a signed field sum minus two uses DEC AX twice.
         let address = b"\x8b\x7e\x04\x36\xc4\x7d\x0c";
         let divisor = b"\xa0\x34\x12\x30\xe4\x40\x8b\xc8\xa0\x34\x12\x30\xe4";
-        let tail = b"\x26\x03\x85\x00\x01\x48\x48\x99\xf7\xf9\x92\x88\x46\xfe";
-        for retained in [false, true] {
+        let add = b"\x26\x03\x85\x00\x01";
+        let tail = b"\x99\xf7\xf9\x92\x88\x46\xfe";
+        for (retained, step, adjust) in [
+            (false, 2, &b"\x48\x48"[..]),
+            (true, 2, &b"\x48\x48"[..]),
+            (false, 3, &b"\x2d\x03\x00"[..]),
+        ] {
             let bytes = if retained {
-                [&address[..], b"\x26\xc6\x45\x06\x00\xc6\x46\xff\x03", divisor, tail].concat()
+                [&address[..], b"\x26\xc6\x45\x06\x00\xc6\x46\xff\x03", divisor, add, adjust, tail].concat()
             } else {
-                [&divisor[..], address, tail].concat()
+                [&divisor[..], address, add, adjust, tail].concat()
             };
             let link = ParamSlotMirror {
                 offset: 4, size: 2, typename: "Word".into(), capacity: None,
@@ -232,12 +238,13 @@ mod tests {
                 4
             } else { 0 };
             let end = e.insns.len();
-            e.insns[end - 5].raw[0] = 0x40;
+            let index = usize::from(step > 2);
+            e.insns[end - 5].raw[index] = if step == 2 { 0x40 } else { 2 };
             assert_eq!(e.local_field_remainder(pos), None);
-            e.insns[end - 5].raw[0] = 0x48;
+            e.insns[end - 5].raw[index] = adjust[index];
             assert_eq!(e.local_field_remainder(pos), Some(end as i64));
             assert_eq!(e.found.flats[&e.insns[pos as usize].addr].1,
-                ["  J := (Byte(Max) + Integer((@PChar(@A0)[256])^) - 2) mod (Byte(Max) + 1);"]);
+                [format!("  J := (Byte(Max) + Integer((@PChar(@A0)[256])^) - {step}) mod (Byte(Max) + 1);")]);
         }
     }
 }
