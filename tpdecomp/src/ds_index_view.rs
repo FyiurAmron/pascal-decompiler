@@ -107,6 +107,12 @@ impl Engine {
     }
 
     pub(crate) fn byte_lookup_view(&self, base: i64, stride: i64, index: &str) -> Option<(String, String, String)> {
+        self.byte_lookup_cell(base, stride, index, None)
+    }
+
+    pub(crate) fn byte_lookup_cell(
+        &self, base: i64, stride: i64, index: &str, column: Option<&str>,
+    ) -> Option<(String, String, String)> {
         // A linked prefix trial can recover initialized byte tables that
         // have no provisional array or filler. DS:0..1 precede the anchor.
         let storage = match self.ctx.linked_prefix_end {
@@ -116,6 +122,7 @@ impl Engine {
             _ => {
                 let storage = Storage::find(&self.ctx, base, true)?;
                 if !storage.gap {
+                    if column.is_some() { return None; }
                     return self.ds_index_view(base, stride, 1, index, "Byte", false);
                 }
                 storage
@@ -129,7 +136,12 @@ impl Engine {
         {
             return None;
         }
-        let column = if stride == 1 { "" } else { ",0" };
+        let column = match (stride, column) {
+            (1, None) => String::new(),
+            (1, Some(_)) => return None,
+            (_, Some(col)) => format!(", {col}"),
+            (_, None) => ",0".into(),
+        };
         Some((format!("{name}.A[{index}{column}]"), name, view))
     }
 

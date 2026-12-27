@@ -8,6 +8,8 @@ use crate::span::{i_le, u_le};
 
 #[path = "far_index_guard.rs"]
 mod far_index_guard;
+#[path = "masked_lookup.rs"]
+mod masked_lookup;
 
 struct Guard {
     left: String,
@@ -20,6 +22,7 @@ impl Engine {
     pub(crate) fn indexed_byte_guard(&mut self, pos: i64) -> Option<i64> {
         if let Some(stop) = self.outer_matrix_clamp(pos).or_else(|| self.outer_field_negation(pos))
             .or_else(|| self.signed_lookup_copy(pos))
+            .or_else(|| self.masked_lookup(pos))
             .or_else(|| self.outer_matrix_loop(pos))
             .or_else(|| self.outer_matrix_update(pos))
             .or_else(|| self.outer_matrix_bounds(pos))
