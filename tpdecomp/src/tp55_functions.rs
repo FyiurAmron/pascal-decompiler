@@ -35,7 +35,7 @@ fn function(code: &[MInsn], ctx: &Facts) -> Option<Function> {
         _ => return None,
     };
     let arity = *ctx.near.get(&target)?;
-    let args = crate::tp55_calls::arguments(&code[..index])?;
+    let args = crate::tp55_arg_math::arguments(&code[..index])?;
     if args.len() != arity {
         return None;
     }
@@ -57,7 +57,7 @@ pub fn expression(code: &[MInsn], ctx: &Facts) -> Option<(usize, String)> {
 /// Accept only an immediate store of the entire result. The enclosing
 /// statement matcher checks for branches entering the matched sequence.
 pub fn statement(code: &[MInsn], ctx: &Facts) -> Option<(usize, String)> {
-    let f = function(code, ctx)?;
+    let f = sum_argument(code, ctx).or_else(|| function(code, ctx))?;
     let call = &code[f.count - 1];
     let store = code.get(f.count)?;
     if store.reloc || store.far_call.is_some() || store.branch_target.is_some()
@@ -86,6 +86,47 @@ pub fn statement(code: &[MInsn], ctx: &Facts) -> Option<(usize, String)> {
         _ => return None,
     };
     Some((f.count + 1, format!("{destination} := {};", f.text)))
+}
+
+// TP evaluates the rightmost summand first and saves it on the stack.
+// Each POP DX; ADD AX,DX consumes exactly one saved function result.
+fn sum_argument(code: &[MInsn], ctx: &Facts) -> Option<Function> {
+    let mut pos = 0;
+    let mut terms = Vec::new();
+    loop {
+        let term = function(code.get(pos..)?, ctx)?;
+        if !term.word || terms.len() == 8 { return None; }
+        terms.push(term.text);
+        pos += term.count;
+        if code.get(pos)?.raw != [0x50] { break; }
+        pos += 1;
+    }
+    if terms.len() < 2 { return None; }
+    for _ in 1..terms.len() {
+        if code.get(pos)?.raw != [0x5a] || code.get(pos + 1)?.raw != [0x03, 0xc2] {
+            return None;
+        }
+        pos += 2;
+    }
+    if code.get(pos)?.raw != [0x50] { return None; }
+    pos += 1;
+    let call_index = pos + code.get(pos..)?.iter().take(32).position(|i| i.branch_target.is_some())?;
+    let call = &code[call_index];
+    let &[0xe8, lo, hi] = call.raw.as_slice() else { return None };
+    let target = call.branch_target?;
+    if (call.end() + i64::from(i16::from_le_bytes([lo, hi]))) & 0xffff != target
+        || ctx.results.get(&target) != Some(&"Integer")
+        || code[..=call_index].iter().any(|i| i.reloc || i.far_call.is_some()
+            || i.branch_target.is_some_and(|t| (code[0].addr..call.end()).contains(&t)))
+        || code[..=call_index].windows(2).any(|p| p[0].end() != p[1].addr)
+    { return None; }
+    let mut args = crate::tp55_arg_math::arguments(&code[pos..call_index])?;
+    if args.len() + 1 != *ctx.near.get(&target)? { return None; }
+    terms.reverse();
+    // Break only between complete expressions, leaving space for the
+    // destination, indentation and longer symbols in a linked program.
+    args.insert(0, terms.join("\n    + "));
+    Some(Function { count: call_index + 1, text: format!("P{target:04X}({})", args.join(", ")), word: true })
 }
 
 fn slot(disp: i16, word: bool) -> Option<String> {

@@ -106,14 +106,16 @@ fn assignment(code: &[MInsn]) -> Option<(usize, String)> {
         }
     } else {
         // A nonconstant RHS is in AX before DI is computed.
-        if !matches!(code.first()?.raw.first(), Some(0xA1 | 0x8B)) {
-            return None;
-        }
-        let (1, src) = word(code)? else { return None };
-        let tail = &code[1..];
+        let (used, src) = crate::tp55_math::expression(code)
+            .or_else(|| crate::tp55_divmod::expression(code))
+            .or_else(|| match code.first()?.raw.first()? {
+                0xa1 | 0x8b => word(code),
+                _ => None,
+            })?;
+        let tail = &code[used..];
         let name = index(tail)?;
         let operand = tail.get(2)?.raw.strip_prefix(&[0x89])?;
-        (4, cell(operand, &name)?, src)
+        (used + 3, cell(operand, &name)?, src)
     };
     straight(code.get(..n)?).then(|| (n, format!("{dst} := {src};")))
 }

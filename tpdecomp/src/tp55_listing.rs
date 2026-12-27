@@ -122,7 +122,11 @@ impl Context {
             return None;
         }
         args.push(pool.get(&i64::from(u16::from_le_bytes([lo, hi])))?.clone());
-        Some((last + 1, format!("U{:04X}.P{:04X}({});", target.0, target.1, args.join(", "))))
+        let name = match self.facts.names.get(&target) {
+            Some(&"OutTextXY") => "Graph.OutTextXY".to_string(),
+            _ => format!("U{:04X}.P{:04X}", target.0, target.1),
+        };
+        Some((last + 1, format!("{name}({});", args.join(", "))))
     }
 
     fn computed_call(&self, code: &[MInsn]) -> Option<(usize, String)> {
@@ -148,6 +152,59 @@ impl Context {
             .or_else(|| crate::tp55_keyboard::condition(code, &self.facts))
     }
 
+    // Consecutive comparisons with a shared failure edge form a
+    // short-circuit conjunction.
+    fn guard(&self, code: &[MInsn]) -> Option<(usize, String, usize)> {
+        let (mut first, condition, skip) = self.condition(code)?;
+        let mut terms = vec![condition];
+        let end = code.binary_search_by_key(&skip, MInsn::end).ok()? + 1;
+        while terms.len() < 8 {
+            let Some((n, next, target)) = self.condition(&code[first..end]) else { break };
+            if target != skip { break; }
+            terms.push(next);
+            first += n;
+        }
+        let expr = if terms.len() == 1 { terms.pop()? } else {
+            format!("({})", terms.join(") and ("))
+        };
+        Some((first, expr, end))
+    }
+
+    fn guarded_block(&self, code: &[MInsn]) -> Option<(usize, String, usize, usize)> {
+        let (first, expr, end) = self.guard(code)?;
+        let last = &code[end - 1];
+        let looping = matches!(last.raw.first(), Some(0xeb | 0xe9))
+            && last.branch_target == Some(code[0].addr) && !last.reloc;
+        let stop = end - usize::from(looping);
+        if first >= stop { return None; }
+        let inside = code[first].addr..code[stop - 1].end();
+        for i in &code[first..stop] {
+            if i.raw.first() == Some(&0xe8) { continue; }
+            if i.branch_target.is_some_and(|t| t != inside.end && !inside.contains(&t)) {
+                return None;
+            }
+        }
+        let header = if looping { format!("while {expr} do begin") } else { format!("if {expr} then begin") };
+        Some((first, header, stop, end))
+    }
+
+    fn else_if(&self, code: &[MInsn]) -> Option<(usize, String, String, String, String)> {
+        let (start, left, other) = self.guard(code)?;
+        let jump = &code[other - 1];
+        if start >= other - 1 || jump.reloc || !matches!(jump.raw.first(), Some(0xeb | 0xe9)) {
+            return None;
+        }
+        let (second, right, length) = self.guard(&code[other..])?;
+        let end = other + length;
+        if jump.branch_target != Some(code[end - 1].end()) { return None; }
+        let single = |slice: &[MInsn]| {
+            let (n, text) = self.statement(slice)?;
+            (n == slice.len()).then_some(text)
+        };
+        Some((end, left, single(&code[start..other - 1])?, right,
+            single(&code[other + second..end])?))
+    }
+
     fn statement(&self, code: &[MInsn]) -> Option<(usize, String)> {
         let (count, text) = self.match_statement(code)?;
         let last = &code[count - 1];
@@ -167,6 +224,7 @@ impl Context {
         let matchers: &[fn(&[MInsn], &Facts) -> Option<(usize, String)>] = &[
             crate::tp55_keyboard::statement,
             crate::tp55_graph_init::statement,
+            crate::tp55_put_image::statement,
             crate::tp55_heap::statement,
             crate::tp55_halt::statement,
             crate::tp55_file_io::statement,
@@ -379,6 +437,19 @@ fn emit_body(ctx: &Context, p: &Procedure, lines: &mut Vec<String>) -> usize {
                 }
             }
         }
+        if let Some((end, left, yes, right, no)) = ctx.else_if(code).filter(|x| closed(x.0)) {
+            lines.extend(crate::main_text::render_data_inline(&pending, &indent));
+            pending.clear();
+            let yes = result_statement(yes, result, &name);
+            lines.push(format!("{indent}if {left} then begin"));
+            lines.push(format!("{indent}  {yes}"));
+            lines.push(format!("{indent}end else if {right} then begin"));
+            lines.push(format!("{indent}  {}", result_statement(no, result, &name)));
+            lines.push(format!("{indent}end;"));
+            pos += end;
+            lifted += end;
+            continue;
+        }
         if let Some((n, expr, skip)) = ctx.condition(code) {
             if let Some((m, statement)) = ctx.statement(&code[n..]) {
                 if code[n + m - 1].end() == skip && !code[1..n + m].iter().any(|i| targets.contains(&i.addr)) {
@@ -390,6 +461,17 @@ fn emit_body(ctx: &Context, p: &Procedure, lines: &mut Vec<String>) -> usize {
                     lifted += n + m;
                     continue;
                 }
+            }
+        }
+        if loops.len() < 32 {
+            if let Some((first, header, stop, end)) = ctx.guarded_block(code).filter(|x| closed(x.3)) {
+                lines.extend(crate::main_text::render_data_inline(&pending, &indent));
+                pending.clear();
+                lines.push(format!("{indent}{header}"));
+                loops.push((pos + stop, pos + end, 0, "end;".into()));
+                lifted += first + end - stop;
+                pos += first;
+                continue;
             }
         }
         let found = ctx.statement(code).filter(|(count, _)| {
@@ -404,7 +486,8 @@ fn emit_body(ctx: &Context, p: &Procedure, lines: &mut Vec<String>) -> usize {
         if let Some((count, statement)) = found {
             lines.extend(crate::main_text::render_data_inline(&pending, &indent));
             pending.clear();
-            lines.push(format!("{indent}{}", result_statement(statement, result, &name)));
+            let text = result_statement(statement, result, &name);
+            lines.extend(text.lines().map(|line| format!("{indent}{line}")));
             lifted += count;
             pos += count;
         } else {
@@ -412,7 +495,10 @@ fn emit_body(ctx: &Context, p: &Procedure, lines: &mut Vec<String>) -> usize {
             pos += 1;
         }
     }
-    lines.extend(crate::main_text::render_data_inline(&pending, "  "));
+    lines.extend(crate::main_text::render_data_inline(&pending, &"  ".repeat(loops.len() + 1)));
+    while let Some((_, _, _, close)) = loops.pop() {
+        lines.push(format!("{}{close}", "  ".repeat(loops.len() + 1)));
+    }
     lines.push("end;".into());
     lifted
 }
@@ -468,6 +554,17 @@ fn unit_sources(exe: &Mz, main: &MainCode, procs: &[Procedure], ctx: &mut Contex
         if routines.iter().any(|p| p.pop > 128) { continue; }
         ctx.unit = Some(seg);
         ctx.facts.data = data.to_vec();
+        for target in routines.iter().flat_map(|p| &p.code).filter_map(|i| i.far_call) {
+            let Some(name) = ctx.facts.names.get(&target) else { continue };
+            let words = match *name {
+                "SetColor" => 1,
+                "SetFillStyle" => 2,
+                "Line" | "Rectangle" | "Bar" | "OutTextXY" => 4,
+                _ => continue,
+            };
+            ctx.facts.far.insert(target, words);
+            if *name == "OutTextXY" { ctx.facts.strings.insert(target); }
+        }
         let mut lines = vec!["{ Partial TP 5.5 unit listing. Unresolved declarations and relocations. }".into(),
             format!("unit U{seg:04X};"), "interface".into()];
         let mut bodies = vec!["implementation".into()];

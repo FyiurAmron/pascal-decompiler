@@ -67,6 +67,10 @@ fn straight_line(code: &[MInsn]) -> bool {
 pub fn expression(code: &[MInsn]) -> Option<(usize, String)> {
     let (mut n, mut text) = word(code)?;
     let initial = n;
+    if let Some((used, value)) = crate::tp55_divmod::expression(code) {
+        n = used;
+        text = value;
+    }
     let mut sum = false;
     for _ in 0..8 {
         let rest = &code[n..];

@@ -125,6 +125,7 @@ mod tp55_keyboard;
 mod tp55_listing;
 mod tp55_math;
 mod tp55_procs;
+mod tp55_put_image;
 mod tp55_random;
 mod tp55_real_ops;
 mod tp55_real_store;

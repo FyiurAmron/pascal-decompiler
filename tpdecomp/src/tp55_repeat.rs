@@ -33,7 +33,9 @@ fn closed(code: &[MInsn], test: usize, end: usize) -> bool {
             [0x70..=0x7f | 0xeb | 0xe9, ..] => {
                 // A case arm can jump to the first instruction of the test.
                 let Some(t) = target(ins) else { return false };
-                if t <= ins.addr || code[..=test].binary_search_by_key(&t, |i| i.addr).is_err() {
+                // Nested loops may branch back within the body, but
+                // cannot restart the enclosing repeat or enter its test.
+                if t <= start || code[..=test].binary_search_by_key(&t, |i| i.addr).is_err() {
                     return false;
                 }
             }
@@ -88,11 +90,13 @@ pub fn repeat_loop(code: &[MInsn]) -> Option<(usize, String, usize)> {
         };
         let last = branch.checked_sub(1)?;
         let test = match code[last].raw.first()? {
+            0x80 if matches!(op, 0x74 | 0x75) => last,
             0x81 | 0x83 => last,
             0x3b => last.checked_sub(1)?,
             _ => return None,
         };
-        let (width, lhs, rhs) = crate::tp55_if_test::operands(&code[test..branch])?;
+        let (width, lhs, rhs) = crate::tp55_if_test::operands(&code[test..branch])
+            .or_else(|| crate::tp55_byte_test::operands(&code[test..branch]))?;
         if test == 0 || test + width != branch
             || code[test..=back].iter().any(|i| i.reloc || i.far_call.is_some())
             || code[test..branch].iter().any(|i| i.branch_target.is_some())
@@ -111,6 +115,15 @@ mod tests {
 
     fn decode(raw: &[u8]) -> Vec<MInsn> {
         crate::s6::disassemble_rs(raw, 0x100, &Default::default())
+    }
+
+    #[test]
+    fn byte_exit_with_nested_backedge() {
+        let code = decode(&[0x90, 0x90, 0x75, 0xfd, 0x80, 0x7e, 0xf9, 1, 0x75, 0xf6]);
+        assert_eq!(repeat_loop(&code), Some((3, "L0007 = 1".into(), 5)));
+        let mut bad = code;
+        bad[3].reloc = true;
+        assert!(repeat_loop(&bad).is_none());
     }
 
     #[test]

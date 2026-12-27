@@ -18,7 +18,7 @@ fn memory(modrm: u8, disp: &[u8]) -> Option<String> {
     }
 }
 
-fn operands(code: &[MInsn]) -> Option<(usize, String, String)> {
+pub(crate) fn operands(code: &[MInsn]) -> Option<(usize, String, String)> {
     let left = match code.first()?.raw.as_slice() {
         [0x80, m, disp @ .., value] if m & 0x38 == 0x38 => {
             return Some((1, memory(*m, disp)?, value.to_string()));

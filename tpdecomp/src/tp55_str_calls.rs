@@ -37,13 +37,17 @@ pub fn statement(code: &[MInsn], ctx: &Facts) -> Option<(usize, String)> {
     if disp > -2 {
         return None;
     }
-    let mut args = crate::tp55_calls::arguments(prefix)?;
+    let mut args = crate::tp55_arg_math::arguments(prefix)?;
     if args.len() + 2 != *ctx.far.get(&target)? {
         return None;
     }
     args.push(format!("L{:04X}", -disp));
     let (seg, off) = target;
-    Some((last + 1, format!("U{seg:04X}.P{off:04X}({});", args.join(", "))))
+    let name = match ctx.names.get(&target) {
+        Some(&"OutTextXY") => "Graph.OutTextXY".to_string(),
+        _ => format!("U{seg:04X}.P{off:04X}"),
+    };
+    Some((last + 1, format!("{name}({});", args.join(", "))))
 }
 
 #[cfg(test)]

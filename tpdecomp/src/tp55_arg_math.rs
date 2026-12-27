@@ -22,7 +22,10 @@ pub fn arguments(code: &[MInsn]) -> Option<Vec<String>> {
         if push.raw != [0x50] || expr.is_empty() {
             return None;
         }
-        let (used, value) = crate::tp55_math::expression(expr)?;
+        let (used, value) = crate::tp55_math::expression(expr)
+            .or_else(|| crate::tp55_divmod::expression(expr))
+            .or_else(|| crate::tp55_indexed::expression(expr))
+            .or_else(|| crate::tp55_grid::expression(expr))?;
         if used != expr.len() {
             return None;
         }
