@@ -44,7 +44,12 @@ fn straight_line(insn: &MInsn, region: &std::ops::Range<i64>) -> bool {
 /// are relative to `code` and ends are exclusive. The caller must check for
 /// entries from outside the conditional and validate each arm's statements.
 pub fn branches(code: &[MInsn]) -> Option<(usize, String, usize, usize, usize)> {
-    let (first, expression, otherwise) = condition(code)?;
+    from_condition(code, condition(code)?)
+}
+
+pub fn from_condition(code: &[MInsn], (first, expression, otherwise): (usize, String, i64))
+    -> Option<(usize, String, usize, usize, usize)>
+{
     let alternate = boundary(code, first, otherwise)?;
     let last = alternate - 1;
     let jump = &code[last];

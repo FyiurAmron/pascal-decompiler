@@ -28,88 +28,105 @@ fn straight(ins: &MInsn, start: i64, end: i64) -> bool {
 pub fn case_arms(code: &[MInsn]) -> Option<(String, Vec<(String, usize, usize)>, usize)> {
     let code = &code[..code.len().min(512)];
     let load = code.first()?;
-    if !matches!(load.raw.as_slice(), [0xa1, _, _] | [0x8b, 0x46, _] | [0x8b, 0x86, _, _])
-        || load.branch_target.is_some()
+    if !matches!(load.raw.as_slice(), [0xa0 | 0xa1, _, _] | [0x8b, 0x46, _] | [0x8b, 0x86, _, _])
+        || load.branch_target.is_some() || load.reloc || load.far_call.is_some()
+        || !(0..=0xffff).contains(&load.addr)
     {
         return None;
     }
-    let (1, selector) = crate::tp55_context::word(code)? else { return None };
-    if !matches!(code.get(1)?.raw.as_slice(), [0x3d, _, _] | [0x83, 0xf8, _]) {
-        return None;
+    let selector = if let [0xa0, lo, hi] = *load.raw.as_slice() {
+        format!("B{:04X}", u16::from_le_bytes([lo, hi]))
+    } else {
+        crate::tp55_context::word(code)?.1
+    };
+    if code.get(1)?.addr != load.end() { return None; }
+    let (arms, stop) = arms(code, 1)?;
+    Some((selector, arms, stop))
+}
+
+fn value(ins: &MInsn, byte: bool) -> Option<i16> {
+    if ins.branch_target.is_some() { return None; }
+    if byte {
+        let [0x3c, n] = *ins.raw.as_slice() else { return None };
+        return Some(i16::from(n));
     }
-    let (chain, end, mut otherwise, _) = crate::s1a::case_chain(code, 1)?;
-    if chain.len() < 2 || !(0..=0xffff).contains(&load.addr) || end > 0xffff {
-        return None;
+    match *ins.raw.as_slice() {
+        [0x3d, lo, hi] => Some(i16::from_le_bytes([lo, hi])),
+        [0x83, 0xf8, d] => Some(i16::from(d as i8)),
+        _ => None,
     }
-    let mut stop = 0;
-    let mut addr = load.addr;
-    while addr < end {
-        let ins = code.get(stop)?;
+}
+
+/// Parse from the first CMP after a caller-validated AX selector. All
+/// instruction indices are relative to the original slice, including ELSE.
+pub fn arms(code: &[MInsn], first: usize) -> Option<(Vec<(String, usize, usize)>, usize)> {
+    let code = &code[..code.len().min(512)];
+    let start = code.first()?.addr;
+    let mut addr = code.get(first)?.addr;
+    let byte = first == 1 && code[0].raw.first() == Some(&0xa0);
+    value(&code[first], byte)?;
+    if !(0..=0xffff).contains(&start) || !(start..=0xffff).contains(&addr) { return None; }
+    let mut result = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut pos = first;
+    let mut join = None;
+    loop {
+        let mut labels = Vec::new();
+        let mut hit = None;
+        // All JE hits in a label list enter the same body. Only the
+        // last comparison uses JNE to advance to the next arm.
+        let miss = loop {
+            let label = value(code.get(pos)?, byte)?;
+            if !seen.insert(label) { return None; }
+            labels.push(label.to_string());
+            let branch = code.get(pos + 1)?;
+            let &[op @ (0x74 | 0x75), d] = branch.raw.as_slice() else { return None };
+            if d > 127 || !(0..=0xffff).contains(&branch.addr) { return None; }
+            let target = branch.end() + i64::from(d);
+            if branch.branch_target != Some(target) { return None; }
+            pos += 2;
+            if op == 0x75 {
+                if hit.is_some_and(|a| a != branch.end()) { return None; }
+                break target;
+            }
+            if hit.replace(target).is_some_and(|a| a != target) { return None; }
+        };
+        let body = pos;
+        while code.get(pos).is_some_and(|i| i.addr < miss) { pos += 1; }
+        if code[pos - 1].end() != miss { return None; }
+        let tail = &code[pos - 1];
+        let end = join.or(tail.branch_target)?;
+        join = Some(end);
+        if end < miss || end > 0xffff { return None; }
+        let empty_else = end == miss && pos > body && tail.raw == [0xeb, 0];
+        let last = if end > miss || empty_else {
+            if pos <= body || !jump(tail, end) { return None; }
+            pos - 1
+        } else { pos };
+        result.push((labels.join(", "), body, last));
+        if end == miss {
+            if empty_else { result.push((String::new(), pos, pos)); }
+            break;
+        }
+        if value(code.get(pos)?, byte).is_none() {
+            let otherwise = pos;
+            while code.get(pos).is_some_and(|i| i.addr < end) { pos += 1; }
+            result.push((String::new(), otherwise, pos));
+            break;
+        }
+    }
+    let end = join?;
+    if seen.len() < 2 { return None; }
+    for ins in &code[first..pos] {
         if ins.addr != addr || ins.reloc || ins.far_call.is_some() || ins.raw.is_empty() {
             return None;
         }
         addr = ins.end();
-        stop += 1;
     }
-    if addr != end || stop < 2 {
-        return None;
-    }
-    let index = |a| {
-        if a == end { Some(stop) } else { code[..stop].binary_search_by_key(&a, |i| i.addr).ok() }
-    };
-    let body_ok = |first, last| {
-        code[first..last].iter().all(|i| straight(i, load.addr, end))
-    };
-    let mut arms = Vec::new();
-    let mut labels = BTreeSet::new();
-    let mut next = 1;
-    for (value, byte, test, body, limit, exit) in chain {
-        let label = value as i16;
-        if byte || !labels.insert(label) || index(test)? != next {
-            return None;
-        }
-        let first = index(body)?;
-        let mut last = index(limit)?;
-        if first != next + 2 || first > last || code[next].branch_target.is_some() {
-            return None;
-        }
-        if let Some(out) = exit {
-            if out != limit || last >= stop || !jump(&code[last], end) {
-                return None;
-            }
-            next = last + 1;
-        } else {
-            if last != stop {
-                return None;
-            }
-            next = stop;
-            // TP 5.5 emits a final short jump to the very next instruction
-            // for an explicit empty ELSE. It belongs to the case, not the arm.
-            if last > first && code[last - 1].raw == [0xeb, 0] {
-                last -= 1;
-                if !jump(&code[last], end) {
-                    return None;
-                }
-                otherwise = Some(end);
-            }
-        }
-        let miss = &code[first - 1];
-        let &[0x75, d] = miss.raw.as_slice() else { return None };
-        let target = miss.end() + i64::from(d as i8);
-        if miss.branch_target != Some(target) || index(target)? != next || !body_ok(first, last) {
-            return None;
-        }
-        arms.push((label.to_string(), first, last));
-    }
-    if let Some(a) = otherwise {
-        if index(a)? != next || !body_ok(next, stop) {
-            return None;
-        }
-        arms.push((String::new(), next, stop));
-    } else if next != stop {
-        return None;
-    }
-    Some((selector, arms, stop))
+    if addr != end || result.iter().any(|&(_, lo, hi)| {
+        !code[lo..hi].iter().all(|i| straight(i, start, end))
+    }) { return None; }
+    Some((result, pos))
 }
 
 #[cfg(test)]
@@ -125,6 +142,21 @@ mod tests {
         ];
         raw.extend_from_slice(tail);
         disassemble_rs(&raw, 0x100, &Default::default())
+    }
+
+    #[test]
+    fn shared_hits_with_default_after_a_computed_selector() {
+        let mut code = disassemble_rs(&[
+            0xe8, 0x40, 0,
+            0x3d, 1, 0, 0x74, 5, 0x3d, 5, 0, 0x75, 3, 0x40, 0xeb, 9,
+            0x3d, 2, 0, 0x75, 3, 0x48, 0xeb, 1, 0x42,
+        ], 0x100, &Default::default());
+        let (found, stop) = arms(&code, 1).unwrap();
+        assert_eq!(found, [("1, 5".into(), 5, 6), ("2".into(), 9, 10), ("".into(), 11, 12)]);
+        assert_eq!(stop, 12);
+        code[2].raw[1] += 1;
+        code[2].branch_target = Some(code[6].addr);
+        assert!(arms(&code, 1).is_none());
     }
 
     #[test]

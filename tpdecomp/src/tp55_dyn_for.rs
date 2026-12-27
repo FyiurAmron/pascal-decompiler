@@ -56,22 +56,22 @@ pub fn for_loop(code: &[MInsn]) -> Option<(i64, String, String, usize, usize, us
     if !matches!(code.first()?.raw.first(), Some(0x8b | 0xa1)) {
         return None;
     }
-    let (1, value) = word(code)? else { return None };
+    let (n, value) = crate::tp55_math::expression(code).or_else(|| word(code))?;
     // For a variable upper bound the compiler evaluates it first, saves it
     // below the user locals and compares against that same slot twice.
-    let saved = local(&code.get(1)?.raw, 0x89);
+    let saved = local(&code.get(n)?.raw, 0x89);
     let (low, high, guard, constant) = if let Some(tmp) = saved {
-        let (1, low) = word(&code[2..])? else { return None };
-        if local(&code.get(3)?.raw, 0x3b) != Some(tmp)
-            || uses(&code[0], tmp) || uses(&code[2], tmp)
+        let (1, low) = word(&code[n + 1..])? else { return None };
+        if local(&code.get(n + 2)?.raw, 0x3b) != Some(tmp)
+            || code[..n].iter().any(|i| uses(i, tmp)) || uses(&code[n + 1], tmp)
         {
             return None;
         }
-        (low, value, 4, None)
+        (low, value, n + 3, None)
     } else {
-        let [0x3d, l, h] = code[1].raw.as_slice() else { return None };
+        let [0x3d, l, h] = code.get(n)?.raw.as_slice() else { return None };
         let high = i16::from_le_bytes([*l, *h]);
-        (value, high.to_string(), 2, Some(high))
+        (value, high.to_string(), n + 1, Some(high))
     };
     let (store, exit) = branch(code, guard, 0x7f)?;
     let slot = local(&code.get(store)?.raw, 0x89)?;
@@ -129,6 +129,23 @@ pub fn for_loop(code: &[MInsn]) -> Option<(i64, String, String, usize, usize, us
     Some((slot, low, high, first, last, end))
 }
 
+/// Exclude only a contiguous suffix of saved bounds. The compiler
+/// allocates these itself when the source has nonconstant upper bounds.
+pub fn explicit_size(code: &[MInsn], locals: i64) -> i64 {
+    let mut implicit = std::collections::BTreeSet::new();
+    for (i, ins) in code.iter().enumerate() {
+        if !matches!(ins.raw.first(), Some(0x8b | 0xa1)) { continue; }
+        let Some((_, _, _, _, last, end)) = for_loop(&code[i..]) else { continue };
+        let Some(tmp) = local(&code[i + last + 1].raw, 0x3b) else { continue };
+        if !code[..i].iter().chain(&code[i + end..]).any(|op| uses(op, tmp)) {
+            implicit.insert(-tmp);
+        }
+    }
+    let mut size = locals;
+    while implicit.contains(&size) { size -= 2; }
+    size
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -136,6 +153,20 @@ mod tests {
 
     fn decode(raw: &[u8]) -> Vec<MInsn> {
         disassemble_rs(raw, 0x100, &Default::default())
+    }
+
+    #[test]
+    fn computed_limit_and_wide_frame_slots() {
+        let raw = b"\x8b\x46\x08\x05\x02\x00\x89\x86\xfc\xfe\x8b\x46\x08\
+                    \x3b\x86\xfc\xfe\x7f\x15\x89\x86\xfe\xfe\xeb\x04\
+                    \xff\x86\xfe\xfe\x40\x8b\x86\xfe\xfe\x3b\x86\xfc\xfe\x75\xf1";
+        let mut code = decode(raw);
+        assert_eq!(for_loop(&code), Some((-258, "A0008".into(), "A0008 + 2".into(), 9, 10, 13)));
+        code[1].reloc = true;
+        assert_eq!(for_loop(&code), None);
+        let mut alias = raw.to_vec();
+        alias.splice(3..6, [0x03, 0x86, 0xfc, 0xfe]);
+        assert_eq!(for_loop(&decode(&alias)), None);
     }
 
     #[test]

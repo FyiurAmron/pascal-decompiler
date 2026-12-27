@@ -1,6 +1,7 @@
 //! Post-tested TP 5.5 loops with a direct Integer comparison.
 
 use crate::s6::MInsn;
+use crate::tp55_context::Facts;
 
 fn target(ins: &MInsn) -> Option<i64> {
     let delta = match *ins.raw.as_slice() {
@@ -51,9 +52,8 @@ fn closed(code: &[MInsn], test: usize, end: usize) -> bool {
     !code[end..].iter().any(|i| i.branch_target.is_some_and(|t| (start..after).contains(&t)))
 }
 
-/// Return the exclusive body end, exit condition and exclusive loop end.
-/// The caller checks incoming edges preceding the slice and operand types.
-pub fn repeat_loop(code: &[MInsn]) -> Option<(usize, String, usize)> {
+// Return the conditional jump index and the exclusive loop end.
+fn backedge(code: &[MInsn]) -> Option<(usize, usize)> {
     let first = code.first()?;
     // A counted loop's backedge lands on the step skipped at first entry.
     if matches!(first.raw.as_slice(), [0xfe | 0xff, m, ..] if m & 0x38 <= 8) {
@@ -74,39 +74,80 @@ pub fn repeat_loop(code: &[MInsn]) -> Option<(usize, String, usize)> {
         let long = ins.raw[0] == 0xe9;
         let branch = back.checked_sub(usize::from(long))?;
         let jump = &code[branch];
-        let &[op, _] = jump.raw.as_slice() else { return None };
-        if long && target(jump)? != next {
-            return None;
-        }
-        // A short branch repeats on false; a long one skips E9 on true.
-        let relation = match op ^ u8::from(long) {
-            0x74 => "<>",
-            0x75 => "=",
-            0x7c => ">=",
-            0x7d => "<",
-            0x7e => ">",
-            0x7f => "<=",
-            _ => return None,
-        };
-        let last = branch.checked_sub(1)?;
-        let test = match code[last].raw.first()? {
-            0x80 if matches!(op, 0x74 | 0x75) => last,
-            0x81 | 0x83 => last,
-            0x3b => last.checked_sub(1)?,
-            _ => return None,
-        };
-        let (width, lhs, rhs) = crate::tp55_if_test::operands(&code[test..branch])
-            .or_else(|| crate::tp55_byte_test::operands(&code[test..branch]))?;
-        if test == 0 || test + width != branch
-            || code[test..=back].iter().any(|i| i.reloc || i.far_call.is_some())
-            || code[test..branch].iter().any(|i| i.branch_target.is_some())
-            || !closed(code, test, back + 1)
+        if !matches!(jump.raw.as_slice(), [0x70..=0x7f, _])
+            || long && target(jump)? != next
+            || code[branch..=back].iter().any(|i| i.reloc || i.far_call.is_some())
         {
             return None;
         }
-        return Some((test, format!("{lhs} {relation} {rhs}"), back + 1));
+        return Some((branch, back + 1));
     }
     None
+}
+
+/// Recognize a short-circuit exit: the comparison skips the entire poll
+/// when true. The caller checks incoming edges preceding the slice.
+pub fn keyboard_loop(code: &[MInsn], ctx: &Facts) -> Option<(usize, String, usize)> {
+    let (branch, end) = backedge(code)?;
+    let poll = branch.checked_sub(2)?;
+    let skip = poll.checked_sub(1)?;
+    let (positive, _) = crate::tp55_keyboard::pressed(&code[poll..=branch], ctx)?;
+    // JE repeats on a false result, or JNE skips a near backedge on true.
+    if positive != (branch + 1 == end) || target(&code[skip])? != code[end - 1].end() {
+        return None;
+    }
+    let last = skip.checked_sub(1)?;
+    let test = match code[last].raw.first()? {
+        0x81 | 0x83 => last,
+        0x3b => last.checked_sub(1)?,
+        _ => return None,
+    };
+    let (width, lhs, rhs) = crate::tp55_if_test::operands(&code[test..skip])?;
+    let relation = relation(code[skip].raw[0] ^ 1)?;
+    if test == 0 || test + width != skip
+        || code[test..poll].iter().any(|i| i.reloc || i.far_call.is_some())
+        || code[test..skip].iter().any(|i| i.branch_target.is_some())
+        || !closed(code, test, end)
+    {
+        return None;
+    }
+    Some((test, format!("({lhs} {relation} {rhs}) or Crt.KeyPressed"), end))
+}
+
+fn relation(repeat_on: u8) -> Option<&'static str> {
+    Some(match repeat_on {
+        0x74 => "<>",
+        0x75 => "=",
+        0x7c => ">=",
+        0x7d => "<",
+        0x7e => ">",
+        0x7f => "<=",
+        _ => return None,
+    })
+}
+
+/// Return the exclusive body end, exit condition and exclusive loop end.
+/// The caller checks incoming edges preceding the slice and operand types.
+pub fn repeat_loop(code: &[MInsn]) -> Option<(usize, String, usize)> {
+    let (branch, end) = backedge(code)?;
+    let op = code[branch].raw[0];
+    let relation = relation(op ^ u8::from(branch + 1 != end))?;
+    let last = branch.checked_sub(1)?;
+    let test = match code[last].raw.first()? {
+        0x80 if matches!(op, 0x74 | 0x75) => last,
+        0x81 | 0x83 => last,
+        0x3b => last.checked_sub(1)?,
+        _ => return None,
+    };
+    let (width, lhs, rhs) = crate::tp55_if_test::operands(&code[test..branch])
+        .or_else(|| crate::tp55_byte_test::operands(&code[test..branch]))?;
+    if test == 0 || test + width != branch
+        || code[test..branch].iter().any(|i| i.reloc || i.far_call.is_some() || i.branch_target.is_some())
+        || !closed(code, test, end)
+    {
+        return None;
+    }
+    Some((test, format!("{lhs} {relation} {rhs}"), end))
 }
 
 #[cfg(test)]
@@ -115,6 +156,28 @@ mod tests {
 
     fn decode(raw: &[u8]) -> Vec<MInsn> {
         crate::s6::disassemble_rs(raw, 0x100, &Default::default())
+    }
+
+    #[test]
+    fn short_circuit_poll_requires_known_call_and_shared_exit() {
+        let mut ctx = Facts::default();
+        ctx.names.insert((2, 1), "KeyPressed");
+        for (skip, tail) in [(9, &[0x74, 0xf0][..]), (12, &[0x75, 3, 0xe9, 0xed, 0xff])] {
+            let mut raw = vec![0x90, 0x83, 0x7e, 0xfe, 3, 0x74, skip, 0x9a, 1, 0, 2, 0, 8, 0xc0];
+            raw.extend(tail);
+            let mut code = decode(&raw);
+            assert!(keyboard_loop(&code, &ctx).is_none());
+            code[3].reloc = true;
+            assert_eq!(keyboard_loop(&code, &ctx),
+                Some((1, "(L0002 = 3) or Crt.KeyPressed".into(), code.len())));
+            assert!(keyboard_loop(&code, &Facts::default()).is_none());
+            code[5].raw[0] ^= 1;
+            assert!(keyboard_loop(&code, &ctx).is_none());
+            code[5].raw[0] ^= 1;
+            code[2].raw[1] -= 1;
+            code[2].branch_target = Some(code.last().unwrap().end() - 1);
+            assert!(keyboard_loop(&code, &ctx).is_none());
+        }
     }
 
     #[test]

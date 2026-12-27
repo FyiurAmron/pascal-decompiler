@@ -28,7 +28,7 @@ fn jump(insn: &MInsn, opcode: u8) -> Option<i64> {
         && insn.branch_target == Some(dest) && (0..=0xffff).contains(&dest)).then_some(dest)
 }
 
-fn pressed(code: &[MInsn], ctx: &Facts) -> Option<(bool, i64)> {
+pub(crate) fn pressed(code: &[MInsn], ctx: &Facts) -> Option<(bool, i64)> {
     let [call, test, branch] = code.get(..3)? else { return None };
     if !contiguous(&code[..3]) || *ctx.names.get(&target(call)?)? != "KeyPressed"
         || !plain(test) || test.raw != [0x08, 0xc0]
@@ -51,6 +51,29 @@ pub fn condition(code: &[MInsn], ctx: &Facts) -> Option<(usize, String, i64)> {
     }
     let expr = if positive { "Crt.KeyPressed" } else { "not Crt.KeyPressed" };
     Some((3, expr.into(), dest))
+}
+
+/// Return the exit predicate and backedge for a nonempty repeat body.
+/// The caller checks the loop head and any other short-circuit conditions.
+pub fn until(code: &[MInsn], ctx: &Facts) -> Option<(usize, String, i64)> {
+    let (positive, dest) = pressed(code, ctx)?;
+    let (count, positive, back) = if dest < code[0].addr {
+        (3, positive, dest)
+    } else {
+        // A long backedge inverts the short test to skip a near JMP.
+        let long = code.get(3)?;
+        let &[0xe9, lo, hi] = long.raw.as_slice() else { return None };
+        if !contiguous(&code[..4]) || long.reloc || long.far_call.is_some() || dest != long.end() {
+            return None;
+        }
+        let back = long.end() + i64::from(i16::from_le_bytes([lo, hi]));
+        if long.branch_target != Some(back) || !(0..code[0].addr).contains(&back) {
+            return None;
+        }
+        (4, !positive, back)
+    };
+    let expr = if positive { "Crt.KeyPressed" } else { "not Crt.KeyPressed" };
+    Some((count, expr.into(), back))
 }
 
 fn destination(store: &MInsn) -> Option<String> {
@@ -169,6 +192,26 @@ mod tests {
         }
         assert_eq!(condition(&decode(1, &[8, 0xc0, 0x74, 5]), &ctx), None);
         assert_eq!(statement(&decode(2, &[8, 0xc0, 0x74, 0xf6]), &ctx), None);
+    }
+
+    #[test]
+    fn until_checks_short_and_inverted_near_backedges() {
+        let ctx = facts();
+        let post = |tail: &[u8]| {
+            let mut bytes = vec![0x9a, 2, 0, 7, 0, 8, 0xc0];
+            bytes.extend_from_slice(tail);
+            disassemble_rs(&bytes, 0x100, &[0x103].into())
+        };
+        for (op, expr) in [(0x74, "Crt.KeyPressed"), (0x75, "not Crt.KeyPressed")] {
+            assert_eq!(until(&post(&[op, 0xf0]), &ctx), Some((3, expr.into(), 0xf9)));
+            let mut code = post(&[op ^ 1, 3, 0xe9, 0, 0xff]);
+            assert_eq!(until(&code, &ctx), Some((4, expr.into(), 12)));
+            code[3].reloc = true;
+            assert_eq!(until(&code, &ctx), None);
+        }
+        assert_eq!(until(&post(&[0x74, 0xf7]), &ctx), None);
+        assert_eq!(until(&post(&[0x75, 2, 0xe9, 0, 0xff]), &ctx), None);
+        assert_eq!(until(&post(&[0x75, 3, 0xe9, 1, 0]), &ctx), None);
     }
 
     #[test]
