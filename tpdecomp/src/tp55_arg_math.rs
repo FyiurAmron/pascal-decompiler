@@ -2,6 +2,23 @@
 
 use crate::s6::MInsn;
 
+// PUSH r/m16 uses /6, unlike the /0 MOV AX load in tp55_indexed.
+// Retain the same lower-bound bias in the encoded DS displacement.
+fn indexed_push(arg: &[MInsn]) -> Option<String> {
+    let [load, shift, push] = arg else { return None };
+    let [0xff, 0xb5, lo, hi] = *push.raw.as_slice() else { return None };
+    if shift.raw != [0xd1, 0xe7] {
+        return None;
+    }
+    let index = match crate::s1a::index_di_load(load)? {
+        ("global", addr @ 0..=65534) => format!("G{addr:04X}"),
+        ("local", offset @ 2..) => format!("L{offset:04X}"),
+        ("param", offset @ 4..) => format!("A{offset:04X}"),
+        _ => return None,
+    };
+    Some(format!("W{:04X}[{index}]", u16::from_le_bytes([lo, hi])))
+}
+
 /// Decode the complete argument sequence in push order, excluding the call.
 /// Each push ends one argument; expressions using stack temporaries are
 /// outside this recognizer.
@@ -14,6 +31,10 @@ pub fn arguments(code: &[MInsn]) -> Option<Vec<String>> {
 
     let mut args = Vec::new();
     for arg in code.split_inclusive(|i| i.mnemonic == "push") {
+        if let Some(value) = indexed_push(arg) {
+            args.push(value);
+            continue;
+        }
         if let Some(scalar) = crate::tp55_calls::arguments(arg) {
             args.extend(scalar);
             continue;
@@ -51,6 +72,23 @@ mod tests {
         assert_eq!(arguments(&code).unwrap(),
             ["A0004", "L0002 + 6", "L0002 * 40 + 140", "L0002 * 2", "23"]);
         assert_eq!(arguments(&[]), Some(Vec::new()));
+    }
+
+    #[test]
+    fn indexed_pushes_keep_argument_order_and_require_word_scaling() {
+        let mut code = decode(b"\xb8\x03\x00\x50\x8b\x7e\xfe\xd1\xe7\xff\xb5\x34\x12\
+                                \x8b\x3e\x20\x01\xd1\xe7\xff\xb5\x44\x12");
+        assert_eq!(arguments(&code).unwrap(), ["3", "W1234[L0002]", "W1244[G0120]"]);
+        code[4].reloc = true;
+        assert!(arguments(&code).is_none());
+        for bytes in [
+            &b"\x8b\x7e\x02\xd1\xe7\xff\xb5\x34\x12"[..],
+            b"\x8b\x7e\xfe\xff\xb5\x34\x12",
+            b"\x8b\x7e\xfe\xd1\xe7\xff\xb4\x34\x12",
+            b"\x8b\x7e\xfe\xd1\xe7\xeb\x00\xff\xb5\x34\x12",
+        ] {
+            assert!(arguments(&decode(bytes)).is_none());
+        }
     }
 
     #[test]

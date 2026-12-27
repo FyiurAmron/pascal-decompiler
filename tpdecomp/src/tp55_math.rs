@@ -25,8 +25,12 @@ fn operation(code: &[MInsn]) -> Option<(usize, &'static str, String)> {
     match *op {
         [0x40] => Some((1, "+", "1".into())),
         [0x48] => Some((1, "-", "1".into())),
-        [0x05 | 0x2d, lo, hi] => {
-            let n = i16::from_le_bytes([lo, hi]);
+        [0x05 | 0x2d, _, _] | [0x83, 0xe8, _] => {
+            let n = if op[0] == 0x83 {
+                i16::from(op[2] as i8)
+            } else {
+                i16::from_le_bytes([op[1], op[2]])
+            };
             let rhs = if n < 0 { format!("({n})") } else { n.to_string() };
             Some((1, if op[0] == 5 { "+" } else { "-" }, rhs))
         }
@@ -74,6 +78,18 @@ pub fn expression(code: &[MInsn]) -> Option<(usize, String)> {
     let mut sum = false;
     for _ in 0..8 {
         let rest = &code[n..];
+        if rest.first().is_some_and(|i| i.raw == [0xf7, 0xd8]) {
+            // NEG applies to the whole accumulated value. Pascal's leading
+            // sign binds less tightly than a subsequent shift or product.
+            text = if n == initial && !text.starts_with('-') {
+                format!("-{text}")
+            } else {
+                format!("-({text})")
+            };
+            sum = true;
+            n += 1;
+            continue;
+        }
         if rest.first().is_some_and(|i| i.raw == [0x8b, 0xd0]) {
             // TP saves a calculated right operand in DX before loading AX.
             let (len, lhs) = word(&rest[1..])?;
@@ -122,6 +138,23 @@ mod tests {
 
     fn decode(bytes: &[u8]) -> Vec<MInsn> {
         disassemble_rs(bytes, 0, &Default::default())
+    }
+
+    #[test]
+    fn signed_negation_and_subtraction() {
+        let code = decode(&[0x8b, 0x46, 0xfc, 0xf7, 0xd8, 0x89, 0x46, 0xfc]);
+        assert_eq!(assignment(&code), Some((3, "L0004 := -L0004;".into())));
+        let code = decode(&[0x8b, 0x46, 4, 0x83, 0xe8, 0xfe, 0xf7, 0xd8, 0xd1, 0xe8]);
+        assert_eq!(expression(&code), Some((4, "(-(A0004 - (-2))) shr 1".into())));
+        let mut code = decode(&[0xa1, 4, 0, 0xf7, 0xd8]);
+        code[1].reloc = true;
+        assert_eq!(expression(&code), None);
+        code[1].reloc = false;
+        code[1].branch_target = Some(0);
+        assert_eq!(expression(&code), None);
+        for op in [[0xf7, 0xda], [0xf6, 0xd8], [0xf7, 0xd0]] {
+            assert_eq!(expression(&decode(&[0xa1, 4, 0, op[0], op[1]])), None);
+        }
     }
 
     #[test]

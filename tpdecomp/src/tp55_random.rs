@@ -62,8 +62,12 @@ fn destination(store: &MInsn) -> Option<String> {
     }
 }
 
-/// Match a complete Randomize or a scalar assignment, leaving expression
-/// uses of Random (including selectors and computed indexes) to the caller.
+/// A bounded Random call with its word result still in AX.
+pub fn expression(code: &[MInsn], ctx: &Facts) -> Option<(usize, String)> {
+    let (n, value) = random_call(code, ctx.system?, &ctx.helpers)?;
+    Some((n, value?))
+}
+
 pub fn statement(code: &[MInsn], ctx: &Facts) -> Option<(usize, String)> {
     match_statement(code, ctx.system?, &ctx.helpers)
 }
@@ -71,6 +75,36 @@ pub fn statement(code: &[MInsn], ctx: &Facts) -> Option<(usize, String)> {
 fn match_statement(
     code: &[MInsn], system: i64, helpers: &BTreeMap<i64, &'static str>,
 ) -> Option<(usize, String)> {
+    let (mut n, value) = random_call(code, system, helpers)?;
+    let Some(mut value) = value else { return Some((n, "Randomize;".into())) };
+    // INC AX; MOV DI,AX; SHL DI,1; MOV AX,[BP+DI+disp].
+    // Model a one-based local word array: index 1 starts at disp+2.
+    if let [inc, mov, shift, load, ..] = &code[n..] {
+        if inc.raw == [0x40] && mov.raw == [0x8b, 0xf8] && shift.raw == [0xd1, 0xe7] {
+            let disp = match *load.raw.as_slice() {
+                [0x8b, 0x43, d] => i16::from(d as i8),
+                [0x8b, 0x83, lo, hi] => i16::from_le_bytes([lo, hi]),
+                _ => return None,
+            };
+            if disp > -4 || disp % 2 != 0 || code[n..n + 4].iter().any(|i| {
+                i.reloc || i.branch_target.is_some() || i.far_call.is_some()
+            }) {
+                return None;
+            }
+            value = format!("L{:04X}[{value} + 1]", (disp + 2).unsigned_abs());
+            n += 4;
+        }
+    }
+    let store = code.get(n)?;
+    if code[..=n].windows(2).any(|w| w[0].end() != w[1].addr) {
+        return None;
+    }
+    Some((n + 1, format!("{} := {value};", destination(store)?)))
+}
+
+fn random_call(
+    code: &[MInsn], system: i64, helpers: &BTreeMap<i64, &'static str>,
+) -> Option<(usize, Option<String>)> {
     let n = code.iter().take(3).position(|i| i.far_call.is_some())?;
     let call = &code[n];
     let &[0x9a, lo, hi, sl, sh] = call.raw.as_slice() else { return None };
@@ -83,15 +117,11 @@ fn match_statement(
         return None;
     }
     match *helpers.get(&off)? {
-        "randomize" if n == 0 => Some((1, "Randomize;".into())),
+        "randomize" if n == 0 => Some((1, None)),
         "random_limit" => {
             let args = crate::tp55_calls::arguments(&code[..n])?;
             let [limit] = args.as_slice() else { return None };
-            let store = code.get(n + 1)?;
-            if store.addr != call.end() {
-                return None;
-            }
-            Some((n + 2, format!("{} := Random({limit});", destination(store)?)))
+            Some((n + 1, Some(format!("Random({limit})"))))
         }
         _ => None,
     }
@@ -100,6 +130,25 @@ fn match_statement(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn random_expression_and_one_based_selection() {
+        let mut ctx = Facts::default();
+        ctx.system = Some(3);
+        ctx.helpers.insert(8, "random_limit");
+        let mut code = crate::s6::disassemble_rs(&[
+            0xff, 0x76, 0xfe, 0x9a, 8, 0, 3, 0, 0x40, 0x8b, 0xf8, 0xd1, 0xe7,
+            0x8b, 0x43, 0xee, 0x89, 0x46, 0xfc,
+        ], 0, &[6].into());
+        assert_eq!(expression(&code, &ctx), Some((2, "Random(L0002)".into())));
+        assert_eq!(statement(&code, &ctx), Some((7, "L0004 := L0010[Random(L0002) + 1];".into())));
+        assert_eq!(statement(&code[..6], &ctx), None);
+        code[5].reloc = true;
+        assert_eq!(statement(&code, &ctx), None);
+        code[5].reloc = false;
+        code[5].raw[1] = 0x45;
+        assert_eq!(statement(&code, &ctx), None);
+    }
 
     #[test]
     fn clock_seed_requires_adjacent_words_and_unique_entry() {
