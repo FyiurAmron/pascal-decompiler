@@ -7,6 +7,22 @@ impl Engine {
     fn immediate_port(&mut self, pos: i64) -> Option<i64> {
         let [first, second, ..] = self.insns.get(pos as usize..)? else { return None };
         let line = match (first.raw.as_slice(), second.raw.as_slice()) {
+            ([0xb0, value], [0xe6, port]) => format!("  Port[{port}] := {value};"),
+            ([0xb8, lo, hi], [0xe6, port]) => {
+                // TPC folds Lo(literal) to an AL load. An offset expression
+                // materializes AX, keeping AH live for a later exchange.
+                let value = u16::from_le_bytes([*lo, *hi]);
+                if value == 0 { return None } // XOR AX,AX
+                format!("  Port[{port}] := Lo(Ofs(Ptr(0, ${value:04X})^));")
+            }
+            ([0xa1, lo, hi], [0xe6, port]) => {
+                let addr = u16::from_le_bytes([*lo, *hi]);
+                let (src, kind) = word_ref_entry(&self.ctx, "mem", addr.into())?;
+                if !matches!(kind.as_str(), "integer" | "word") { return None }
+                // TPC narrows Lo(src) to an AL load. Dividing by one keeps
+                // the AX load without emitting a divide, preserving AH.
+                format!("  Port[{port}] := Lo({src} div 1);")
+            }
             ([0x8a, 0x46, d], [0xe6, port]) => {
                 let src = self.scalar_slot(i64::from(*d as i8), "byte")?;
                 format!("  Port[{port}] := {src};")
@@ -27,6 +43,10 @@ impl Engine {
         let code = self.insns.get(pos as usize..)?;
         let (value, at) = match code.first()?.raw.as_slice() {
             [0xb0, value] => (value.to_string(), 1),
+            [0x8a, ..] if code.get(1)?.raw.first() == Some(&0xba) => {
+                let d = super::frame_scale::frame_operand(&code[0], 0x8a)?;
+                (self.scalar_slot(d, "byte")?, 1)
+            }
             [0x8b, 0xbe, lo, hi] => {
                 let depth = -i64::from(i16::from_le_bytes([*lo, *hi]));
                 let &[0x8a, 0x83, a, b] = code.get(1)?.raw.as_slice() else { return None };
@@ -239,6 +259,91 @@ mod tests {
         assert_eq!(e.found.flats[&0].1, ["  repeat until Port[Base + 14] and 128 = 128;"]);
         assert_eq!(e.port_io(7), Some(12));
         assert_eq!(e.found.flats[&15].1, ["  ReadByte := Boolean(Port[Base + 10]);"]);
+    }
+
+    #[test]
+    fn constant_output_leaves_the_following_dx_poll_intact() {
+        use crate::s1b::RowVerdict::Commit;
+        let mut e = scan(b"\x8a\x46\x06\xba\x20\x03\xee\x8b\x0e\0\x02\xec\xe2\xfd");
+        e.ctx.slots.push(crate::model::ParamSlotMirror {
+            offset: 6, size: 2, typename: "Byte".into(), is_var: false, is_link: false,
+            is_result: false, capacity: None,
+        });
+        assert_eq!(e.attempt_ptr_store(0), Commit(3));
+        assert_eq!(e.found.flats[&0].1, ["  Port[800] := A0;"]);
+        assert_eq!(e.port_io(3), None);
+    }
+
+    #[test]
+    fn constant_output_requires_a_typed_byte_and_unbroken_dx_load() {
+        let mut e = scan(b"\x8a\x46\xfe\xba\x20\x03\xee");
+        e.ctx.frame_locals.insert(2, ("Data".into(), "word".into()));
+        assert_eq!(e.port_io(0), None);
+        e.ctx.frame_locals.insert(2, ("Data".into(), "byte".into()));
+        e.insns[1].raw[2] = 0;
+        assert_eq!(e.port_io(0), None);
+        e.insns[1].raw[2] = 3;
+        e.insns[1].reloc = true;
+        assert_eq!(e.port_io(0), None);
+        e.insns[1].reloc = false;
+        e.label_addrs.insert(6);
+        assert_eq!(e.port_io(0), None);
+        e.label_addrs.remove(&6);
+        assert_eq!(e.port_io(0), Some(3));
+        assert_eq!(e.found.flats[&0].1, ["  Port[800] := Data;"]);
+    }
+
+    #[test]
+    fn immediate_output_preserves_the_word_load_for_a_following_exchange() {
+        use crate::s1b::RowVerdict::Commit;
+        for kind in ["integer", "word"] {
+            let mut e = scan(b"\xa1\0\x02\xe6\x28\x86\xc4\xe6\x28");
+            e.ctx.variables.insert(512, ("Data".into(), kind.into()));
+            assert_eq!(e.attempt_ptr_store(0), Commit(2));
+            assert_eq!(e.found.flats[&0].1, ["  Port[40] := Lo(Data div 1);"]);
+            assert_eq!(e.port_io(2), None);
+        }
+    }
+
+    #[test]
+    fn immediate_word_load_requires_a_typed_global_and_unbroken_byte_output() {
+        for case in 0..7 {
+            let mut e = scan(b"\xa1\0\x02\xe6\x28");
+            match case {
+                0 => e.ctx.variables.clear(),
+                1 => { e.ctx.variables.insert(512, ("Data".into(), "byte".into())); }
+                2 => e.insns[0].reloc = true,
+                3 => { e.label_addrs.insert(3); }
+                4 => { e.jumpers.insert(3, vec![8]); }
+                5 => e.insns[1].raw[0] = 0xe7,
+                _ => e.ctx.g_plus = false,
+            }
+            assert_eq!(e.port_io(0), None);
+        }
+    }
+
+    #[test]
+    fn constant_offset_output_preserves_the_high_byte() {
+        let mut e = scan(b"\xb8\x34\x5d\xe6\x40\x86\xc4\xe6\x40");
+        assert_eq!(e.port_io(0), Some(2));
+        assert_eq!(e.found.flats[&0].1, ["  Port[64] := Lo(Ofs(Ptr(0, $5D34)^));"]);
+        assert_eq!(e.port_io(2), None);
+        assert_eq!(scan(b"\xb8\0\0\xe6\x40").port_io(0), None);
+        let mut e = scan(b"\xb8\xff\xff\xe6\x40");
+        e.insns[0].reloc = true;
+        assert_eq!(e.port_io(0), None);
+    }
+
+    #[test]
+    fn immediate_output_leaves_repeated_out_in_assembly() {
+        // A second Pascal assignment would reload AL.
+        let mut e = scan(b"\xb0\x00\xe6\x60\xe6\x60");
+        e.jumpers.insert(2, vec![8]);
+        assert_eq!(e.port_io(0), None);
+        e.jumpers.clear();
+        assert_eq!(e.port_io(0), Some(2));
+        assert_eq!(e.found.flats[&0].1, ["  Port[96] := 0;"]);
+        assert_eq!(e.port_io(2), None);
     }
 
     #[test]
