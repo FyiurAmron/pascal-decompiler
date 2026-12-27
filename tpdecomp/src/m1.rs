@@ -2531,6 +2531,7 @@ pub fn str_mixed_arg_call(
 /// The value of a `str_num_call` hit.
 #[derive(Clone, Copy)]
 pub enum NumValue {
+    AdjustedByte(i64, i64), // signed BP displacement, +/- 1
     // Outer Byte displacement, optionally plus a saved Byte. Positive
     // means local depth (one-based index correction); negative means
     // another SS:[DI+disp] in the same outer frame (plain sum).
@@ -2549,6 +2550,21 @@ pub fn str_num_call(
 ) -> Option<(NumValue, (&'static str, i64), i64, i64)> {
     str_num_call_for_dialect(v, ctx, index, false)
         .map(|(value, dest, cap, length, _)| (value, dest, cap, length))
+}
+
+fn adjusted_byte_str(v: &[MInsn]) -> Option<(NumValue, i64)> {
+    use crate::index_expr::{parse, Expr, LiveDi, Source, Widen};
+    // TPC promotes Byte +/- 1 to Integer before widening it for Str.
+    let [_, _, adjust, cwd, dx, ax] = v.get(..6)? else { return None };
+    if !matches!(adjust.raw.as_slice(), [0x40 | 0x48])
+        || cwd.raw != [0x99] || dx.raw != [0x52] || ax.raw != [0x50]
+        || cwd.reloc || dx.reloc || ax.reloc
+    {
+        return None;
+    }
+    let Expr::Offset(base, delta) = parse(&v[..3], LiveDi::None)?.expr else { return None };
+    let Expr::Leaf(Source::Frame(disp), Widen::Unsigned) = *base else { return None };
+    (disp != 0).then_some((NumValue::AdjustedByte(disp, delta), 6))
 }
 
 fn outer_byte_str(v: &[MInsn]) -> Option<(NumValue, i64)> {
@@ -2827,8 +2843,9 @@ pub(crate) fn str_num_call_for_dialect(
         }
     }
     if g_plus && value.is_none() {
-        let (outer, count) = outer_byte_str(v.get(pos as usize..)?)?;
-        value = Some(outer);
+        let rows = v.get(pos as usize..)?;
+        let (byte, count) = adjusted_byte_str(rows).or_else(|| outer_byte_str(rows))?;
+        value = Some(byte);
         pos += count;
     }
     let value = value?;
@@ -3909,7 +3926,7 @@ pub mod probe {
         twin::str_num_call(&view.insns, ctx, index).map(
             |(value, (kind, val), maxlen, length)| {
                 let value_val = match value {
-                    twin::NumValue::OuterByte(..) => unreachable!("G+ only"),
+                    twin::NumValue::AdjustedByte(..) | twin::NumValue::OuterByte(..) => unreachable!("G+ only"),
                     twin::NumValue::Long(hi, lo) => Val::Tuple(vec![
                         Val::Str("long".to_string()),
                         Val::Int(hi),

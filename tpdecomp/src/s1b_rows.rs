@@ -20693,14 +20693,32 @@ impl Engine {
         {
             return RowVerdict::Next;
         }
+        if matches!(value, crate::m1::NumValue::AdjustedByte(..) | crate::m1::NumValue::OuterByte(..)) {
+            let code = &self.insns[pos as usize..stop as usize];
+            if !self.helper_named(stop - 1, "str_of_long")
+                || self.straight_group(pos, code.len()) != Some(stop)
+                || code.windows(2).any(|p| p[0].end() != p[1].addr)
+            {
+                return RowVerdict::Next;
+            }
+        }
         let mut value_text = None;
         match &value {
+            crate::m1::NumValue::AdjustedByte(disp, delta) => {
+                let name = if *disp > 0 {
+                    s1b_help::value_param(&self.ctx, *disp)
+                        .filter(|(_, s)| s.size == 2 && s.typename.eq_ignore_ascii_case("byte"))
+                        .map(|(name, _)| name)
+                } else {
+                    self.ctx.frame_locals.get(&-*disp)
+                        .filter(|(_, kind)| kind == "byte")
+                        .map(|(name, _)| name.clone())
+                };
+                let op = if *delta == 1 { '+' } else { '-' };
+                value_text = name.map(|name| format!("{name} {op} 1"));
+            }
             crate::m1::NumValue::OuterByte(disp, saved) => {
-                let code = &self.insns[pos as usize..stop as usize];
-                if !self.has_link() || !self.helper_named(stop - 1, "str_of_long")
-                    || self.straight_group(pos, code.len()) != Some(stop)
-                    || code.windows(2).any(|p| p[0].end() != p[1].addr)
-                {
+                if !self.has_link() {
                     return RowVerdict::Next;
                 }
                 let Some((outer, _)) = self.outer_local(*disp).filter(|(_, kind)| kind == "byte") else {

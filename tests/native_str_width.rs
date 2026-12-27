@@ -71,6 +71,37 @@ fn boolean_as_unsigned_byte() {
     assert_eq!(e.found.elses[&0], (9, 10, 7));
 }
 
+#[test]
+fn adjusted_byte_widens_as_integer() {
+    let code = b"\x8a\x46\x06\x30\xe4\x40\x99\x52\x50\x6a\x00\x8d\x7e\xfa\x16\x57\x6a\x03";
+    let mut e = example(code);
+    e.ctx.slots.push(ParamSlotMirror {
+        offset: 6, size: 2, is_var: false, typename: "Byte".into(),
+        capacity: None, is_link: false, is_result: false,
+    });
+    assert_eq!(e.attempt_str_num(0), RowVerdict::Commit(12));
+    assert_eq!(e.found.flats[&0].1, ["  Str(A1 + 1, S);"]);
+
+    let mut local = code.to_vec();
+    local[2] = 0xff;
+    local[5] = 0x48;
+    local[10] = 3;
+    let mut e = example(&local);
+    assert_eq!(e.attempt_str_num(0), RowVerdict::Commit(12));
+    assert_eq!(e.found.flats[&0].1, ["  Str(I - 1:3, S);"]);
+    for case in 0..5 {
+        let mut e = example(&local);
+        match case {
+            0 => e.ctx.frame_locals.get_mut(&1).unwrap().1 = "word".into(),
+            1 => e.insns[3].raw = vec![0x31, 0xd2],
+            2 => e.insns[2].reloc = true,
+            3 => { e.label_addrs.insert(e.insns[2].addr); }
+            _ => e.ctx.system_seg = Some(6),
+        }
+        assert_eq!(e.attempt_str_num(0), RowVerdict::Next);
+    }
+}
+
 // TPD0176:2062-2071. A Word parameter needs an explicit cast for CWD.
 #[test]
 fn var_string_requires_full_capacity() {
