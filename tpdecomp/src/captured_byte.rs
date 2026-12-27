@@ -44,6 +44,26 @@ impl Engine {
         (y == x + 2).then_some((base.end + 4, vec![first, second]))
     }
 
+    // TPC saves the right operand in DX before loading the left through
+    // the same ES:DI. Both bytes are sign-extended before subtraction.
+    fn captured_difference(&self, base: &Base) -> Option<(i64, Vec<String>)> {
+        let [rhs, extend, save, lhs, widen, sub, _, ..] = self.insns.get(base.end as usize..)? else {
+            return None;
+        };
+        if extend.raw != [0x98] || save.raw != [0x8b, 0xd0] || widen.raw != [0x98]
+            || sub.raw != [0x2b, 0xc2]
+        {
+            return None;
+        }
+        let [0x26, 0x8a, right @ ..] = rhs.raw.as_slice() else { return None };
+        let [0x26, 0x8a, left @ ..] = lhs.raw.as_slice() else { return None };
+        let ptr = format!("PChar(@{})", base.name);
+        let left = field(&ptr, left, false)?;
+        let right = field(&ptr, right, false)?;
+        let dst = self.move_local(base.end + 6, 0x88, false)?;
+        Some((base.end + 7, vec![format!("  {dst} := ShortInt({left}) - ShortInt({right});")]))
+    }
+
     fn captured_abs(&self, base: &Base) -> Option<(i64, Vec<String>)> {
         let leaf = self.far_leaf_at(base, base.end)?;
         if leaf.index.is_some() || leaf.reg != 0 || leaf.width != 1 || !(0..32767).contains(&leaf.disp) {
@@ -133,7 +153,7 @@ impl Engine {
                 let access = self.insns.get(base.end as usize)?;
                 if !captured(&base) { return None }
                 if access.raw.starts_with(&[0x26, 0x8a]) {
-                    self.captured_abs(&base)?
+                    self.captured_difference(&base).or_else(|| self.captured_abs(&base))?
                 } else {
                     if access.raw != [0x26, 0xfe, 5] { return None }
                     // Only accept a procedure exit or an immediate flag overwrite.

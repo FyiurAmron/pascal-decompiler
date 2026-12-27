@@ -5,6 +5,8 @@ use crate::s1b::{Engine, STATEMENT_CAP};
 
 #[path = "captured_byte.rs"]
 mod captured_byte;
+#[path = "captured_field.rs"]
+mod captured_field;
 
 // Only the canonical DI-only ModR/M forms, with register field zero.
 fn field(base: &str, operand: &[u8], word: bool) -> Option<String> {
@@ -275,6 +277,9 @@ impl Engine {
     }
 
     pub(crate) fn far_record_moves(&mut self, pos: i64) -> Option<i64> {
+        if let Some(stop) = self.captured_field(pos) {
+            return Some(stop);
+        }
         if let Some(stop) = self.captured_byte_update(pos) {
             return Some(stop);
         }

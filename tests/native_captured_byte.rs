@@ -168,6 +168,40 @@ mod signed_fields {
         }
     }
 
+    fn difference() -> Engine {
+        scan(&[PARENT, &[0x26, 0x8a, 0x85, 0xf8, 2, 0x98, 0x8b, 0xd0,
+            0x26, 0x8a, 0x85, 0xf9, 2, 0x98, 0x2b, 0xc2, 0x88, 0x46, 0xff,
+            0x80, 0x7e, 0xff, 0xfd]].concat())
+    }
+
+    #[test]
+    fn signed_difference_saves_the_subtrahend_first() {
+        let mut e = difference();
+        assert!(matches!(e.attempt_far_store(0), RowVerdict::Commit(9)));
+        assert_eq!(e.found.flats[&0].1, [
+            "  L1 := ShortInt(PChar(@A0_P0080)[761]) - ShortInt(PChar(@A0_P0080)[760]);"
+        ]);
+        assert!(!e.consumed.contains(&9));
+    }
+
+    #[test]
+    fn difference_requires_two_signed_loads_and_a_local_byte() {
+        for fault in 0..8 {
+            let mut e = difference();
+            match fault {
+                0 => e.insns[3].raw[0] = 0x99,
+                1 => e.insns[4].raw[1] = 0xd8,
+                2 => e.insns[5].raw[2] = 0x95,
+                3 => e.insns[6].raw[0] = 0x99,
+                4 => e.insns[7].raw[0] = 0x29,
+                5 => e.ctx.frame_locals[&1].1 = "word".into(),
+                6 => e.insns[5].reloc = true,
+                _ => { e.label_addrs.insert(e.insns[4].addr); }
+            }
+            declined(e);
+        }
+    }
+
     fn abs_arm() -> Engine {
         let mut e = scan(&[PARENT, &[0x26, 0x8a, 0x85, 0x90, 4,
             0x98, 0x99, 0x31, 0xd0, 0x29, 0xd0, 0x88, 0x46, 8, 0xeb, 0]].concat());
