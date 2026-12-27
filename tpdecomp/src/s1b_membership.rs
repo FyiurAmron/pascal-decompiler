@@ -466,12 +466,37 @@ impl Engine {
         }
         if miss <= hit { return None }
         let header = ("set".into(), 0, 0, false, 1, "jne".into(), miss, length);
-        if try_else {
-            if let Some(stop) = self.commit_cond_else(pos, &header, &text) {
-                return Some(stop);
-            }
+        let with_else = if try_else { self.commit_cond_else(pos, &header, &text) } else { None };
+        let body = with_else.or_else(|| {
+            self.commit_cond_scoped(Some(header), pos, Some(&text), exit_ok, false)
+        })?;
+        Some(self.captured_range_update(pos, body).unwrap_or(body))
+    }
+
+    // TPC retains the static link in DI on the fallthrough of a single
+    // range test. The assignment reloads the selector and narrows AX to AL.
+    fn captured_range_update(&mut self, pos: i64, body: i64) -> Option<i64> {
+        if body != pos + 6 { return None }
+        let name = self.captured_selector(pos as usize)?;
+        let stop = body + 4;
+        self.far_span(pos, stop)?;
+        let [link, selector, _, below, _, above, load, clear, op, store] =
+            self.insns.get(pos as usize..stop as usize)? else { return None };
+        let end = self.found.elses.get(&link.addr).map(|arm| arm.2)
+            .unwrap_or(self.found.conds.get(&link.addr)?.0);
+        let &[opcode @ (0x05 | 0x2d), amount @ 2..=255, 0] = op.raw.as_slice() else { return None };
+        if below.raw.first() != Some(&0x72) || above.raw.first() != Some(&0x77)
+            || load.raw != selector.raw || clear.raw != [0x30, 0xe4]
+            || !store.raw.starts_with(&[0x36, 0x88]) || store.raw[2..] != load.raw[2..]
+            || store.end() != end || self.take(body, end - load.addr)? != stop
+        {
+            return None;
         }
-        self.commit_cond_scoped(Some(header), pos, Some(&text), exit_ok, false)
+        let sign = if opcode == 0x05 { '+' } else { '-' };
+        let line = format!("  {name} := {name} {sign} {amount};");
+        if line.len() > STATEMENT_CAP { return None }
+        self.commit_flat(body, stop, line);
+        Some(stop)
     }
 }
 
@@ -556,12 +581,38 @@ mod tests {
     }
 
     #[test]
-    fn captured_byte_range_requires_a_shared_miss() {
+    fn captured_byte_range_updates_reuse_only_the_selector() {
         let bytes = [
             0x8b, 0x7e, 4, 0x36, 0x8a, 0x45, 0xf8,
-            0x3c, 2, 0x72, 7, 0x3c, 9, 0x77, 3,
-            0x90, 0xeb, 1, 0x90, 0x90,
+            0x3c, 20, 0x72, 19, 0x3c, 29, 0x77, 15,
+            0x36, 0x8a, 0x45, 0xf8, 0x30, 0xe4, 0x2d, 10, 0, 0x36, 0x88, 0x45, 0xf8,
+            0xeb, 28,
+            0x8b, 0x7e, 4, 0x36, 0x8a, 0x45, 0xf8,
+            0x3c, 10, 0x72, 17, 0x3c, 19, 0x77, 13,
+            0x36, 0x8a, 0x45, 0xf8, 0x30, 0xe4, 0x05, 10, 0, 0x36, 0x88, 0x45, 0xf8,
+            0x90,
         ];
+        let mut e = captured_range_engine(&bytes);
+        assert_eq!(e.commit_membership(0), Some(10));
+        assert_eq!(e.found.elses[&0], (30, 58, 28));
+        assert_eq!(e.found.flats[&15].1, ["  Choice := Choice - 10;"]);
+        assert_eq!(e.commit_membership(11), Some(21));
+        assert_eq!(e.found.flats[&45].1, ["  Choice := Choice + 10;"]);
+
+        for index in [18, 20, 27] {
+            let mut changed = bytes;
+            changed[index] ^= 1;
+            let mut e = captured_range_engine(&changed);
+            assert_eq!(e.commit_membership(0), Some(6));
+            assert!(e.found.flats.is_empty());
+        }
+        let mut e = captured_range_engine(&bytes);
+        e.label_addrs.insert(15);
+        assert_eq!(e.commit_membership(0), Some(6));
+        assert!(e.found.flats.is_empty());
+    }
+
+    fn captured_range_engine(bytes: &[u8]) -> Engine {
         let mut ctx = SpanCtx {
             g_plus: true, spans: vec![0], body_end: bytes.len() as i64, ..Default::default()
         };
@@ -570,7 +621,17 @@ mod tests {
             is_link: true, is_result: false, is_var: false,
         });
         ctx.outer_frames.insert(0, [(8, ("Choice".into(), "byte".into()))].into());
-        let mut e = Engine::new(disassemble_rs(&bytes, 0, &Default::default()), ctx, false);
+        Engine::new(disassemble_rs(bytes, 0, &Default::default()), ctx, false)
+    }
+
+    #[test]
+    fn captured_byte_range_requires_a_shared_miss() {
+        let bytes = [
+            0x8b, 0x7e, 4, 0x36, 0x8a, 0x45, 0xf8,
+            0x3c, 2, 0x72, 7, 0x3c, 9, 0x77, 3,
+            0x90, 0xeb, 1, 0x90, 0x90,
+        ];
+        let mut e = captured_range_engine(&bytes);
         e.insns[3].branch_target = Some(19);
         assert_eq!(e.commit_membership(0), None);
         e.insns[3].branch_target = Some(18);
