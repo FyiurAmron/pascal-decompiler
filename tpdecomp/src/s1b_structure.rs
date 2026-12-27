@@ -23,11 +23,25 @@ struct Loop {
 /// Rewrite until no goto has a structured spelling left.
 pub(crate) fn structure(engine: &mut Engine) {
     engine.guarded_jumps();
-    if engine.ctx.g_plus && engine.has_link() && !engine.ctx.compose {
+    if engine.ctx.g_plus {
+        let linked = engine.has_link() && !engine.ctx.compose;
         for at in (0..engine.insns.len()).rev() {
-            if !engine.consumed.contains(&(at as i64))
-                && matches!(engine.insns[at].raw.first(), Some(0x80 | 0x8b))
-            {
+            let raw = engine.insns[at].raw.as_slice();
+            if !matches!(raw.first(), Some(0x80 | 0x83 | 0x8b)) || engine.consumed.contains(&(at as i64)) {
+                continue;
+            }
+            let byte_compare = raw[0] == 0x80;
+            let boolean = matches!(raw, [0x80, 0x7e, 1..=127, 0]);
+            if matches!(raw, [0x80 | 0x83, 0x7e, _, _]) && engine.long_unsigned_guard(at).is_some() {
+                continue;
+            }
+            if boolean && engine.boolean_assignments(at).is_some() {
+                continue;
+            }
+            if byte_compare && engine.zero_guard(at).is_some() {
+                continue;
+            }
+            if linked {
                 engine.linked_branch(at);
             }
         }
@@ -119,12 +133,78 @@ fn negate(condition: &str) -> Option<String> {
 }
 
 impl Engine {
+    // A transfer out of the then arm can defeat the initial body check.
+    // Once the statement and its trailing jump have both been recovered,
+    // keep Exit inside the arm or let else_arms absorb the forward goto.
+    fn zero_guard(&mut self, pos: usize) -> Option<()> {
+        let [cmp, skip] = self.insns.get(pos..pos + 2)? else { return None };
+        let target = skip.branch_target?;
+        let tail = self.found.flats.get(&skip.end())?.0;
+        let (join, text, end) = self.found.gotos.get(&tail)?;
+        if *end != target || *join <= target || self.entered(skip.end(), target)
+            || !self.private(cmp.addr, target, &[])
+        {
+            return None;
+        }
+        let condition = match (cmp.raw.as_slice(), skip.raw.as_slice()) {
+            ([0x80, 0x3e, lo, hi, 0], [0x75, 1..=127]) if text.trim() == "Exit;" => {
+                let offset = i64::from(u16::from_le_bytes([*lo, *hi]));
+                let entry = self.ctx.variables.get(&offset)?;
+                if entry.1 != "string" { return None }
+                format!("Length({}) = 0", crate::s1b_help::var_text(&self.ctx, offset, entry))
+            }
+            ([0x80, 0x7e, off @ 1..=127, 0], [0x74, 1..=127]) if is_plain(text)
+                && self.found.flats.get(&target)?.0 == *join => {
+                let (name, slot) = crate::s1b_help::value_param(&self.ctx, i64::from(*off))?;
+                if slot.size != 2 || slot.typename != "Boolean" { return None }
+                name
+            }
+            _ => return None,
+        };
+        self.branch_header(pos, 2, condition, target)
+    }
+
     // An OR of two captured byte comparisons needs just one link load.
     // A long outer test instead inverts its short branch over a near JMP.
+    // Both arms have already been lifted. The jump at the end of the
+    // first arm supplies the join for the normal else rewrite.
+    fn boolean_assignments(&mut self, pos: usize) -> Option<()> {
+        let [cmp, skip, ..] = self.insns.get(pos..)? else { return None };
+        let (name, slot) = crate::s1b_help::value_param(&self.ctx, i64::from(cmp.raw[2]))?;
+        // TPC 7.0 ($G+) expands JE at +125 and the jump over else at +127.
+        if slot.typename != "Boolean" || slot.size != 2 || !matches!(skip.raw.as_slice(), [0x74, 1..=124]) {
+            return None;
+        }
+        let other = skip.branch_target?;
+        let tail = self.goto_ending(other)?;
+        let join = self.found.gotos[&tail].0;
+        let jump = &self.insns[*self.by_addr.get(&tail)? as usize];
+        if jump.end() != other || jump.branch_target != Some(join) || jump.reloc
+            || !matches!((jump.raw.as_slice(), join - other), ([0xeb, _], 1..=126) | ([0xe9, _, _], 127..))
+        {
+            return None;
+        }
+        let assignments = |mut at, end| {
+            if at >= end { return None }
+            while at < end {
+                let (next, lines) = self.found.flats.get(&at)?;
+                if *next <= at || !lines.iter().all(|line| line.contains(" := ")) { return None }
+                at = *next;
+            }
+            (at == end).then_some(())
+        };
+        assignments(skip.end(), tail)?;
+        assignments(other, join)?;
+        if !self.private(cmp.addr, join, &[]) || self.cond_crossed(cmp.addr, join) { return None }
+        self.straight_group(pos as i64, 2)?;
+        self.found.conds.insert(cmp.addr, (other, format!("  if {name} then"), skip.end()));
+        self.consumed.extend([pos as i64, pos as i64 + 1]);
+        Some(())
+    }
+
     fn linked_branch(&mut self, pos: usize) -> Option<()> {
         let code = self.insns.get(pos..)?;
-        let head = code.first()?.addr;
-        let (count, condition, target) = match code[0].raw.as_slice() {
+        let (count, condition, target) = match code.first()?.raw.as_slice() {
             [0x8b, 0x7e, 4] => {
                 let [_, first, yes, second, no, ..] = code else { return None };
                 let comparison = |raw: &[u8]| {
@@ -164,9 +244,15 @@ impl Engine {
             }
             _ => return None,
         };
+        self.branch_header(pos, count, condition, target)
+    }
+
+    fn branch_header(&mut self, pos: usize, count: usize, condition: String, target: i64) -> Option<()> {
+        let code = self.insns.get(pos..pos + count)?;
+        let head = code.first()?.addr;
         let body = code[count - 1].end();
         if target <= body || condition.len() + 10 > STATEMENT_CAP || !self.private(head, body, &[])
-            || code[..count].iter().enumerate().any(|(i, ins)| ins.reloc
+            || code.iter().enumerate().any(|(i, ins)| ins.reloc
                 || self.consumed.contains(&((pos + i) as i64)) || self.ctx.unlifted_sites.contains(&ins.addr))
         { return None }
         let header = pos as i64..(pos + count) as i64;
@@ -295,10 +381,53 @@ impl Engine {
         (distance > 127 || distance < -SHORT_BACK).then(|| (*target, condition, *end))
     }
 
-    /// `if C then goto L; S; L:` becomes `if not C then S`, or `while`
-    /// when S ends with the jump back to the test.
+    // A long unsigned test can land on a for latch or an until test,
+    // neither of which needs a Pascal label. Work inside out so the
+    // guard and a nested while can share that destination.
+    fn long_unsigned_guard(&mut self, pos: usize) -> Option<()> {
+        let [cmp, skip, jump] = self.insns.get(pos..pos + 3)? else { return None };
+        let head = cmp.addr;
+        let end = jump.end();
+        let target = jump.branch_target?;
+        if !matches!(skip.raw.as_slice(), [0x72 | 0x73 | 0x76 | 0x77, 3])
+            || skip.branch_target != Some(end) || !matches!(jump.raw.as_slice(), [0xe9, _, _])
+            || jump.reloc || target - end <= 127 || !self.private(head, end, &[])
+            || [cmp, skip, jump].iter().any(|i| self.ctx.unlifted_sites.contains(&i.addr))
+        {
+            return None;
+        }
+        let pos = pos as i64;
+        let stop = self.take(pos, end - head)?;
+        let got = crate::s1a::local_cmp_cond(&self.insns, pos)?;
+        let entry = self.ctx.frame_locals.get(&got.1)?;
+        if stop != pos + 3 || got.1 > 128 || !matches!((got.4, entry.1.as_str()), (0, "byte") | (1, "word")) {
+            return None;
+        }
+        if self.jumpers.get(&head).is_some_and(|from| from.iter().any(|at| (end..target).contains(at))) {
+            let back = self.checked_loop_back(head, end, target, Some(skip.addr))?;
+            if self.ctx.unlifted_sites.contains(&self.insns[back as usize].addr) {
+                return None;
+            }
+        }
+        let single = [(got.1, entry.clone())].into_iter().collect();
+        let test = (got.0.into(), got.1, got.2, got.3, got.4, got.5, got.6, got.7);
+        let condition = negate(&crate::s1a::if_cond_text(test, &single, "")?)?;
+        self.consumed.extend(pos..stop);
+        let result = self.guard_block(head, target, condition, end);
+        if result.is_none() {
+            for index in pos..stop { self.consumed.remove(&index); }
+        }
+        result
+    }
+
     fn goto_guard(&mut self, head: i64) -> Option<()> {
         let (target, condition, end) = self.near_guard(head)?;
+        self.guard_block(head, target, condition, end)
+    }
+
+    /// `if C then goto L; S; L:` becomes `if not C then S`, or `while`
+    /// when S ends with the jump back to the test.
+    fn guard_block(&mut self, head: i64, target: i64, condition: String, end: i64) -> Option<()> {
         if target <= end || self.entered(end, target) || !self.nests(head, target, &[head], false) {
             return None;
         }
@@ -479,7 +608,145 @@ impl Engine {
 
 #[cfg(test)]
 mod tests {
-    use super::negate;
+    use super::{negate, structure, Engine};
+    use crate::s1b::SpanCtx;
+
+    fn guards(bytes: &[u8]) -> Engine {
+        let mut ctx = SpanCtx { g_plus: true, body_end: bytes.len() as i64, ..Default::default() };
+        ctx.frame_locals.insert(2, ("Count".into(), "word".into()));
+        ctx.frame_locals.insert(4, ("Index".into(), "word".into()));
+        ctx.frame_locals.insert(5, ("Tag".into(), "byte".into()));
+        Engine::new(crate::s6::disassemble_rs(bytes, 0, &Default::default()), ctx, false)
+    }
+
+    #[test]
+    fn empty_string_guards_call_and_exit() {
+        let bytes = [0x80, 0x3e, 0x20, 1, 0, 0x75, 6, 0x55, 0xe8, 0xe0, 0xff, 0xeb, 1, 0x90];
+        let mut e = guards(&bytes);
+        e.ctx.variables.insert(0x120, ("Path".into(), "string".into()));
+        e.found.flats.insert(7, (11, vec!["  Init;".into()]));
+        e.found.gotos.insert(11, (14, "  Exit;".into(), 13));
+        e.consumed.extend(2..5);
+        e.ctx.unlifted_sites.insert(5);
+        structure(&mut e);
+        assert!(e.found.conds.is_empty());
+        e.ctx.unlifted_sites.clear();
+        structure(&mut e);
+        assert_eq!(e.found.conds[&0], (13, "  if Length(Path) = 0 then".into(), 7));
+        assert_eq!(e.found.gotos[&11].1, "  Exit;");
+    }
+
+    #[test]
+    fn boolean_parameter_selects_recovered_statements() {
+        let bytes = [0x80, 0x7e, 6, 0, 0x74, 5, 0xe8, 0xe0, 0xff, 0xeb, 3, 0xe8, 0xd0, 0xff, 0x90];
+        let mut e = guards(&bytes);
+        e.ctx.slots.push(crate::model::ParamSlotMirror {
+            offset: 6, size: 2, typename: "Byte".into(), is_var: false,
+            is_link: false, is_result: false, capacity: None,
+        });
+        e.found.flats.insert(6, (9, vec!["  First;".into()]));
+        e.found.gotos.insert(9, (14, "  goto L000E;".into(), 11));
+        e.found.flats.insert(11, (14, vec!["  Second;".into()]));
+        e.consumed.extend(2..5);
+        structure(&mut e);
+        assert!(e.found.conds.is_empty());
+        e.ctx.slots[0].typename = "Boolean".into();
+        structure(&mut e);
+        assert_eq!(e.found.conds[&0], (14, "  if A0 then".into(), 6));
+        assert_eq!(e.found.elses[&0], (11, 14, 9));
+        assert!(e.found.gotos.is_empty());
+    }
+
+    #[test]
+    fn boolean_assignments_require_tpc_branch_widths() {
+        // Four-byte local and five-byte global stores vary each arm by one byte.
+        fn stores(bytes: &mut Vec<u8>, size: usize) {
+            let globals = size % 4;
+            for _ in 0..globals { bytes.extend([0xc6, 6, 0x52, 0, 1]); }
+            for _ in 0..(size - 5 * globals) / 4 { bytes.extend([0xc6, 0x46, 0xfb, 1]); }
+        }
+        for (skip, distance, near, accept) in [
+            (124u8, 126u8, false, true),
+            (125, 126, false, false),
+            (126, 126, false, false),
+            (127, 126, false, false),
+            (124, 127, false, false),
+            (124, 126, true, false),
+            (124, 127, true, true),
+            (124, 128, true, true),
+            (125, 128, true, false),
+        ] {
+            let mut bytes = vec![0x80, 0x7e, 4, 0, 0x74, skip];
+            stores(&mut bytes, usize::from(skip) - if near { 3 } else { 2 });
+            let tail = bytes.len() as i64;
+            if near { bytes.extend([0xe9, distance, 0]); } else { bytes.extend([0xeb, distance]); }
+            let other = bytes.len() as i64;
+            stores(&mut bytes, usize::from(distance));
+            let join = bytes.len() as i64;
+            bytes.push(0x90);
+            let mut e = guards(&bytes);
+            e.ctx.slots.push(crate::model::ParamSlotMirror {
+                offset: 4, size: 2, typename: "Boolean".into(), capacity: None,
+                is_var: false, is_result: false, is_link: false,
+            });
+            for (index, ins) in e.insns.iter().enumerate().skip(2) {
+                if ins.addr == join { break }
+                e.consumed.insert(index as i64);
+                if ins.addr != tail {
+                    let name = if ins.raw.len() == 4 { "Tag" } else { "X" };
+                    e.found.flats.insert(ins.addr, (ins.end(), vec![format!("  {name} := 1;")]));
+                }
+            }
+            e.found.gotos.insert(tail, (join, format!("  goto L{join:04X};"), other));
+            structure(&mut e);
+            assert_eq!(e.consumed.contains(&0), accept, "JE +{skip}, JMP +{distance}");
+            assert_eq!(e.found.elses.get(&0).copied(), accept.then_some((other, join, tail)));
+            assert_eq!(e.found.gotos.contains_key(&tail), !accept);
+        }
+    }
+
+    #[test]
+    fn long_local_guards_share_a_loop_exit_and_reach_an_until_test() {
+        let mut bytes = vec![
+            0x83, 0x7e, 0xfe, 0, 0x77, 3, 0xe9, 163, 0,
+            0x90,
+            0x83, 0x7e, 0xfc, 7, 0x76, 3, 0xe9, 153, 0,
+            0x90,
+            0x80, 0x7e, 0xfb, 0, 0x77, 3, 0xe9, 128, 0,
+        ];
+        bytes.extend([0x90; 128]);
+        bytes.extend([0x80, 0x7e, 0xfb, 0, 0x74, 3, 0xe9, 0x6d, 0xff,
+            0xff, 0x46, 0xfc, 0xe9, 0x5e, 0xff]);
+        let mut e = guards(&bytes);
+        let test = e.by_addr[&157];
+        e.consumed.extend(test..test + 3);
+        e.found.gotos.insert(157, (19, "  if Tag <> 0 then goto L0013;".into(), 166));
+        structure(&mut e);
+        assert_eq!(e.found.conds[&0], (172, "  if Count > 0 then".into(), 9));
+        assert_eq!(e.found.conds[&10], (172, "  while Index <= 7 do".into(), 19));
+        assert_eq!(e.found.conds[&20], (157, "  if Tag > 0 then".into(), 29));
+        assert_eq!(e.found.repeats[&157], (19, 166, "  until Tag = 0;".into()));
+        assert!(e.found.dropped.contains(&e.by_addr[&169]));
+        assert!(e.found.gotos.is_empty());
+    }
+
+    #[test]
+    fn unsigned_guard_requires_matching_width_distance_and_private_body() {
+        let mut bytes = vec![0x83, 0x7e, 0xfe, 0, 0x77, 3, 0xe9, 128, 0];
+        bytes.extend([0x90; 128]);
+        for (index, value) in [(0, 0x80), (3, 128), (5, 2), (7, 127)] {
+            let mut changed = bytes.clone();
+            changed[index] = value;
+            let mut e = guards(&changed);
+            structure(&mut e);
+            assert!(e.consumed.is_empty());
+        }
+        bytes.extend([0xeb, 0xf0]);
+        let mut e = guards(&bytes);
+        structure(&mut e);
+        assert!(e.consumed.is_empty());
+        assert!(e.found.conds.is_empty());
+    }
 
     #[test]
     fn negates_one_test_and_declines_compounds() {

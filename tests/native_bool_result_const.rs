@@ -37,6 +37,10 @@ fn boolean_result_with_exit_and_fallback() {
 fn boolean_result_requires_a_free_slot_and_canonical_value() {
     let mut engine = example();
     engine.ctx.funct = Some("Byte".into());
+    assert!(matches!(engine.attempt_byte_const(2), RowVerdict::Commit(3)));
+    assert_eq!(engine.found.flats[&7].1, vec!["  Check := 1;"]);
+    let mut engine = example();
+    engine.ctx.funct = Some("Word".into());
     assert!(matches!(engine.attempt_byte_const(2), RowVerdict::Skip));
     let mut engine = example();
     engine.insns[2].raw[3] = 2;
