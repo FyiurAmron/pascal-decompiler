@@ -96,10 +96,51 @@ pub(crate) fn prefix_implementation(current: &str, original: &str, alternate: &s
         .take_while(|(a, b)| a == b).map(|(line, _)| line.len()).sum();
     let before = original.get(..original.len().checked_sub(tail)?)?;
     let after = alternate.get(..alternate.len().checked_sub(tail)?)?;
-    if before.is_empty() || current.matches(before).count() != 1 || !uses_prefix_view(after) {
+    if before.is_empty() || !uses_prefix_view(after) {
         return None;
     }
-    Some(current.replacen(before, after, 1))
+    if current.matches(before).count() == 1 {
+        return Some(current.replacen(before, after, 1));
+    }
+    // Late parameter recovery may have rewritten a procedure between
+    // two table readers. Split only on unchanged, unique routine headers
+    // in the same order. Never replace a changed reader body.
+    let mut result = String::new();
+    let (mut old, mut new, mut live) = (before, after, current);
+    for header in before.split_inclusive('\n').filter(|s| s.starts_with("procedure ") || s.starts_with("function ")) {
+        if [before, after, current].iter().any(|text| text.matches(header).count() != 1) { continue }
+        let (a, rest_a) = old.split_once(header)?;
+        let (b, rest_b) = new.split_once(header)?;
+        let (c, rest_c) = live.split_once(header)?;
+        if a == b {
+            result.push_str(c);
+        } else {
+            if a.is_empty() || (!result.is_empty() && c != a) { return None }
+            result.push_str(c.strip_suffix(a)?);
+            result.push_str(b);
+        }
+        result.push_str(header);
+        (old, new, live) = (rest_a, rest_b, rest_c);
+    }
+    if result.is_empty() || old.is_empty() { return None }
+    result.push_str(new);
+    result.push_str(live.strip_prefix(old)?);
+    Some(result)
+}
+
+#[cfg(test)]
+#[test]
+fn prefix_readers_preserve_intervening_parameter_recovery() {
+    let old = "unit U;\nimplementation\nprocedure First;\n  A: Word absolute F0052;\nprocedure Middle;\n  Old;\nprocedure Last;\n  B: Word absolute F0052;\nend.\n";
+    let new = old.replace("F0052", "LinkedDataPrefix");
+    let live = old.replace("Middle;", "Middle(R: TRecord);").replace("Old;", "Use(R.X);");
+    // A changed header cannot delimit the unchanged span.
+    assert!(prefix_implementation(&live, old, &new).is_none());
+    let live = old.replace("Old;", "Use(R.X);");
+    let merged = prefix_implementation(&live, old, &new).unwrap();
+    assert_eq!(merged.matches("absolute LinkedDataPrefix;").count(), 2);
+    assert!(merged.contains("Use(R.X);"));
+    assert!(prefix_implementation(&live.replace("B: Word", "B: Byte"), old, &new).is_none());
 }
 
 pub(crate) struct LowDataPlan {
