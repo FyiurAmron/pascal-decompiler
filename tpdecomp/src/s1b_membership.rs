@@ -11,6 +11,8 @@ mod index;
 mod coordinate_guard;
 #[path = "matrix_membership.rs"]
 mod matrix_membership;
+#[path = "record_retry.rs"]
+mod record_retry;
 
 struct Test {
     text: String,

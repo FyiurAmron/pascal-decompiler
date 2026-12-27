@@ -23,6 +23,15 @@ struct Loop {
 /// Rewrite until no goto has a structured spelling left.
 pub(crate) fn structure(engine: &mut Engine) {
     engine.guarded_jumps();
+    if engine.ctx.g_plus && engine.has_link() && !engine.ctx.compose {
+        for at in (0..engine.insns.len()).rev() {
+            if !engine.consumed.contains(&(at as i64))
+                && matches!(engine.insns[at].raw.first(), Some(0x80 | 0x8b))
+            {
+                engine.linked_branch(at);
+            }
+        }
+    }
     loop {
         let mut changed = false;
         // Loops first: a guard inside a body depends on its boundaries.
@@ -110,6 +119,62 @@ fn negate(condition: &str) -> Option<String> {
 }
 
 impl Engine {
+    // An OR of two captured byte comparisons needs just one link load.
+    // A long outer test instead inverts its short branch over a near JMP.
+    fn linked_branch(&mut self, pos: usize) -> Option<()> {
+        let code = self.insns.get(pos..)?;
+        let head = code.first()?.addr;
+        let (count, condition, target) = match code[0].raw.as_slice() {
+            [0x8b, 0x7e, 4] => {
+                let [_, first, yes, second, no, ..] = code else { return None };
+                let comparison = |raw: &[u8]| {
+                    let [0x36, 0x80, operand @ .., value] = raw else { return None };
+                    let (name, slot) = self.ancestor_param(1, crate::far_record::disp(operand)?)?;
+                    if operand[0] & 56 != 56 || slot.is_var || slot.size != 2 || slot.typename != "Byte" {
+                        return None;
+                    }
+                    Some(format!("({name} = {value})"))
+                };
+                if yes.raw.first()? != &0x74 || yes.branch_target? != no.end() || no.raw.first()? != &0x75
+                    || self.goto_ending(no.branch_target?).is_none() { return None }
+                (5, format!("{} or {}", comparison(&first.raw)?, comparison(&second.raw)?), no.branch_target?)
+            }
+            [0x80, 0x7e, disp, value] => {
+                let [_, skip, jump, ..] = code else { return None };
+                let target = jump.branch_target?;
+                if jump.raw.first()? != &0xe9 || target - jump.end() <= 127 { return None }
+                let offset = i64::from(*disp as i8);
+                let condition = match (*value, skip.raw.as_slice()) {
+                    (0, [0x75, 3]) if offset < 0 => {
+                        let name = self.ctx.param_temps.get(&-offset)?;
+                        format!("{name} <> ''")
+                    }
+                    (1, [0x74, 3]) if offset > 0 && self.goto_ending(target).is_some() => {
+                        let (name, slot) = crate::s1b_help::value_param(&self.ctx, offset)?;
+                        if slot.typename != "Boolean" || slot.size != 2 { return None }
+                        format!("{name} = True")
+                    }
+                    _ => return None,
+                };
+                (3, condition, target)
+            }
+            _ => return None,
+        };
+        let body = code[count - 1].end();
+        if target <= body || condition.len() + 10 > STATEMENT_CAP || !self.private(head, body, &[])
+            || code[..count].iter().enumerate().any(|(i, ins)| ins.reloc
+                || self.consumed.contains(&((pos + i) as i64)) || self.ctx.unlifted_sites.contains(&ins.addr))
+        { return None }
+        let header = pos as i64..(pos + count) as i64;
+        self.consumed.extend(header.clone());
+        if !self.nests(body, target, &[], true) {
+            for i in header { self.consumed.remove(&i); }
+            return None;
+        }
+        self.found.conds.insert(head, (target, format!("  if {condition} then"), body));
+        Some(())
+    }
+
     /// Name the jump that a condition guards. The renderer would spell the
     /// pair as a goto as well, but only after the blocks are laid out.
     fn guarded_jumps(&mut self) {

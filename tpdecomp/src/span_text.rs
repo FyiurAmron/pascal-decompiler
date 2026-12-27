@@ -413,13 +413,14 @@ pub(crate) fn convert_span(
                     // A Char converted to a local short string reserves a
                     // workspace until the statement scan can trim it. Keep
                     // the outer anchor visible for subsequent row edits.
-                    256 => context.allow_temps && insns.windows(12).any(|w| {
+                    256 => context.allow_temps && (insns.iter().any(|i| context.system_call(i, "set_mask"))
+                        || insns.windows(12).any(|w| {
                         w[3].raw == [0x8b, 0x7e, 4] && w[5].raw == [0x50]
                             && context.system_call(&w[6], "str_of_char")
                             && context.system_call(&w[11], "str_insert")
                             && crate::m1::lea_str_arm(w, 0).is_some_and(|(d, _)| d == context.sub_sp)
                             && crate::m1::lea_str_arm(w, 7).is_some()
-                    }),
+                    })),
                     _ => false,
                 };
                 if keep_prefix {
@@ -463,6 +464,7 @@ pub(crate) fn convert_span(
     if let Some((depth, _)) = result_slot {
         engine.ctx.frame_locals.shift_remove(&depth);
     }
+    let saved_record = (origin != SpanOrigin::ForgedTpu).then(|| engine.record_retry()).flatten();
     // Statements of a forged TPU must keep its recorded line budget.
     if origin != SpanOrigin::ForgedTpu {
         engine.intr_fields();
@@ -516,6 +518,14 @@ pub(crate) fn convert_span(
         &engine.insns, ctx, &engine.found, &lines, temps,
         &mut declarations, partitioned, &evidence,
     )?;
+    if let Some(depth) = saved_record {
+        for offset in [depth, depth - 2] {
+            let (id, _, size) = declarations.pop().ok_or("WITH frame")?;
+            if size != 2 || ctx.frame_locals.get(&offset).map(|p| &p.0) != Some(&id) {
+                return Err("WITH frame");
+            }
+        }
+    }
     unshadow_string_padding(&mut declarations, ctx, &mut renamed_pads);
     for old in renamed_pads {
         if declarations.iter().any(|(id, _, _)| id == &old)
