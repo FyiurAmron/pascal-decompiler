@@ -275,7 +275,9 @@ fn ordinal_expressions_and_nested_loops_are_pascal() {
         for statement in [
             "G005E := G005E shl 4;",
             "G005E := Sqr(LongInt(G0050));",
-            "Boolean(B0062) := (G0050 = 1) or (G0052 <> 2) and Boolean(B0063);",
+            // A range check depends on the declared type, so {$R+} keeps it.
+            if build.ends_with('r') { "Boolean(B0062) := (G0050 = 1) or (G0052 <> 2) and Boolean(B0063);" }
+                else { "B0062 := (G0050 = 1) or (G0052 <> 2) and B0063;" },
             "for G0052 := G0050 downto 0 do begin",
             "then Continue;", "then Break;",
             "while (G0050 > 0) and (G0052 > 0) do begin",
@@ -294,7 +296,7 @@ fn main_calls_unit_procedures_by_their_headers() {
     // `IOp('x'); A := Cnt('y'); Swp(A, B)` in the main block of A8.
     let bundle = large("7.0d", "A8");
     let main = &bundle.sources["A8.PAS"];
-    for statement in ["TPD002A.P0000('x');", "G0052 := TPD002A.P0053('y');", "TPD002A.P00B3(G0052, G0054);"] {
+    for statement in ["P0000('x');", "G0052 := P0053('y');", "P00B3(G0052, G0054);"] {
         assert!(main.lines().any(|line| line.trim() == statement), "{statement}\n{main}");
     }
 }
@@ -354,7 +356,7 @@ fn main_sums_two_unit_function_results() {
     // `A := Cnt('y'); X1 := Mx(A, B) + Mx(B, 3)`: TPC calls the right operand first.
     let bundle = large("7.0d", "A8");
     let main = &bundle.sources["A8.PAS"];
-    for line in ["G0052 := TPD002A.P0053('y');", "G00A0 := TPD002A.P00DD(G0052, G0054) + TPD002A.P00DD(G0054, 3);"] {
+    for line in ["G0052 := P0053('y');", "G00A0 := P00DD(G0052, G0054) + P00DD(G0054, 3);"] {
         assert!(main.lines().any(|text| text.trim() == line), "{line}\n{main}");
     }
 }
@@ -535,7 +537,7 @@ fn synthetic_node_and_set_operations() {
         ("A3", &["L4: PNode;", "New(L4);", "L4^.V := A0;", "L4^.Nx := V0052_PNode;",
                  "V0052_PNode := L4;", "V0052_PNode := nil;", "Dispose(V0052_PNode);"][..]),
         ("A1", &["case G0052 of", "2..5:", "7, 9:", "V021C_TSET := [48,97..122];",
-                 "Boolean(B023C) := 113 in V021C_TSET;"]),
+                 "B023C := 113 in V021C_TSET;"]),
     ] {
         let path = root.join("corpus/synthetic/large/7.0d").join(name).with_extension("EXE");
         let bundle = reconstruct_exe_bundle_without_ledger(&fs::read(&path).unwrap(), &path, root, symbols.as_ref()).unwrap();

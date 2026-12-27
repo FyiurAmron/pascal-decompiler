@@ -183,8 +183,10 @@ fn reconstruct_bundle_plan(
 
 fn present_bundle(mut files: BundleFiles) -> BundleFiles {
     crate::bundle_data::name_random_seed(&mut files.sources);
+    crate::source_layout::refine(&mut files.sources);
     if let Some(trial) = &mut files.low_prefix_trial {
         crate::bundle_data::name_random_seed(&mut trial.sources);
+        crate::source_layout::refine(&mut trial.sources);
     }
     if crate::config::active().comments {
         files

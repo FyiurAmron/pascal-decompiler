@@ -374,7 +374,7 @@ fn uncarved_main_store_qualifies_the_single_host() {
     let load = b"\x55\x89\xe5\x8b\x46\x06\x5d\xca\x02\0";
     let files = linked_data_files(main, load, None);
     let program = &files.sources["CELLS.PAS"];
-    assert!(program.contains("TPD0006.G0054 := 7;"), "{program}");
+    assert!(program.contains("G0054 := 7;"), "{program}");
 }
 
 #[test]

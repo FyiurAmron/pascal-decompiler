@@ -2600,3 +2600,12 @@ one workspace level below the accumulator.
   with every other recovered shape, and no goto may enter it. Pins in
   `tests/native_structured_jumps.rs`; per-source ratchets in
   `tests/native_otchlan.rs` and `tests/native_digiwarr.rs`.
+- Finished sources of one program are refined together
+  (`tpdecomp/src/source_layout.rs`, `tpdecomp/src/source_types.rs`): overlays
+  on gaps become arrays with their own low bound, arrays take a following gap
+  of whole elements, and a declaration takes the type that all its uses cast
+  to. Bytes used as flags become Boolean, unread pointers become typed `var`
+  parameters, and bytes from `Ord` become Char. Fillers that TPC's alignment
+  recreates and unit qualifiers of unique names are dropped. `System.RandSeed`
+  is used directly, and blocks around one statement lose `begin` and `end`.
+  Pins in `tests/native_source_types.rs`.

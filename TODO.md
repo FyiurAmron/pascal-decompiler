@@ -35,13 +35,11 @@ No explanations, finished items or narration shall be placed here.
   nested blocks (23 to one label in TPD13ED.PAS), backward jumps from inside
   a block, and jumps to a shared tail.
 - Lower the 136 gotos pinned by `digiwarr_goto_ratchet`.
-- Declare globals that hold only 0 and 1 as Boolean.
-- Extend arrays over the following gap when it is a whole number of elements.
-- Choose the low bound of an indexed array from its index range (G457B, G3732).
-- Declare parameters with the type that every use casts to, and `@x` pointer
-  parameters as typed `var` parameters.
-- Spell bytes that come from string elements or ReadKey as Char.
-- Drop filler locals that the compiler's own alignment recreates.
+- Declare `var` parameters and record fields that hold only 0 and 1 as Boolean.
+- Prefer Byte to ShortInt where no use extends the sign.
+- Merge the remaining filler locals into the variables that they belong to.
+- Name main routines by code offset like unit routines, and give labels a
+  prefix that locals do not use.
 
 ### 3. General
 

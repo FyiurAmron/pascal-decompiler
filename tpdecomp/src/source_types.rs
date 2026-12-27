@@ -1,0 +1,557 @@
+//! Declare variables and parameters with the type that all their uses take.
+//!
+//! Works on the finished sources of one program, where every use is visible.
+//! Only a type of the same size replaces another, and only where TPC emits the
+//! same code for both spellings (`probes/py/boolean_flag_probe.py`).
+
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
+use std::sync::LazyLock;
+
+use indexmap::IndexMap;
+use regex::Regex;
+
+/// Longest source line that TPC reads.
+pub(crate) const LINE_CAP: usize = 126;
+
+pub(crate) fn regex(pattern: &str) -> Regex {
+    Regex::new(pattern).unwrap()
+}
+
+/// A routine header at the outermost level.
+pub(crate) static HEADER: LazyLock<Regex> =
+    LazyLock::new(|| regex(r"(?m)^(?:procedure|function) (\w+)(?:\(([^()]*)\))?(?:: \w+)?;"));
+
+/// The end of the index that opens at `open`.
+pub(crate) fn bracket_end(code: &str, open: usize) -> Option<usize> {
+    let mut depth = 0;
+    for (offset, letter) in code.get(open..)?.char_indices() {
+        match letter {
+            '[' => depth += 1,
+            ']' if depth == 1 => return Some(open + offset + 1),
+            ']' => depth -= 1,
+            ';' | '\n' => return None,
+            _ if depth == 0 => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Blank strings and comments, keeping every byte offset.
+fn blank(text: &str) -> String {
+    let mut out = text.as_bytes().to_vec();
+    let mut at = 0;
+    while at < out.len() {
+        let close = match out[at] {
+            b'\'' => b'\'',
+            b'{' => b'}',
+            _ => { at += 1; continue }
+        };
+        let end = out[at + 1..].iter().position(|&byte| byte == close || close == b'\'' && byte == b'\n')
+            .map_or(out.len(), |index| at + index + 2);
+        for byte in &mut out[at..end] {
+            if *byte != b'\n' { *byte = b' ' }
+        }
+        at = end;
+    }
+    String::from_utf8(out).unwrap()
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Declared {
+    pub file: usize,
+    /// The span of the type name.
+    span: Range<usize>,
+    kind: String,
+    /// For a parameter, the routine, its position and the span of its group.
+    slot: Option<Slot>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Slot {
+    routine: usize,
+    index: usize,
+    by_reference: bool,
+}
+
+pub(crate) struct Routine {
+    pub name: String,
+    /// Every header of the routine: the file and the span of its parameters.
+    pub headers: Vec<(usize, Range<usize>)>,
+}
+
+pub(crate) struct Scope {
+    pub file: usize,
+    pub range: Range<usize>,
+    pub names: HashMap<String, Declared>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Edit {
+    file: usize,
+    span: Range<usize>,
+    text: String,
+    /// The line is wrapped or rebuilt afterwards.
+    free: bool,
+}
+
+impl Edit {
+    pub fn new(file: usize, span: Range<usize>, text: String) -> Self {
+        Self { file, span, text, free: false }
+    }
+}
+
+pub(crate) struct Model<'a> {
+    pub texts: Vec<&'a str>,
+    pub blanks: Vec<String>,
+    pub globals: HashMap<String, Declared>,
+    pub scopes: Vec<Scope>,
+    pub routines: Vec<Routine>,
+    pub words: HashMap<String, Vec<(usize, usize)>>,
+}
+
+/// The parameters of a header: name, type span and whether it takes a reference.
+fn parameters(code: &str, span: &Range<usize>) -> Option<Vec<(String, Range<usize>, bool)>> {
+    static ONE: LazyLock<Regex> = LazyLock::new(|| regex(r"^\s*(var\s+)?(\w+): (\w+)\s*$"));
+    let mut at = span.start;
+    let mut out = Vec::new();
+    if span.is_empty() { return Some(out) }
+    for group in code[span.clone()].split(';') {
+        let found = ONE.captures(group)?;
+        let kind = found.get(3).unwrap();
+        out.push((found[2].to_owned(), at + kind.start()..at + kind.end(), found.get(1).is_some()));
+        at += group.len() + 1;
+    }
+    Some(out)
+}
+
+impl<'a> Model<'a> {
+    pub fn new(sources: &'a IndexMap<String, String>) -> Self {
+        static BEGIN: LazyLock<Regex> = LazyLock::new(|| regex(r"(?m)^begin$"));
+        static END: LazyLock<Regex> = LazyLock::new(|| regex(r"(?m)^end;$"));
+        static FIELD: LazyLock<Regex> = LazyLock::new(|| regex(r"(?m)^  (\w+): ([^;\n]+);"));
+        static WORD: LazyLock<Regex> = LazyLock::new(|| regex(r"\b[A-Z][A-Za-z]*[0-9][0-9A-F]*\w*\b"));
+        let texts: Vec<_> = sources.values().map(String::as_str).collect();
+        let blanks: Vec<_> = texts.iter().map(|text| blank(text)).collect();
+        let mut model = Self {
+            texts, globals: HashMap::new(), scopes: Vec::new(), routines: Vec::new(), words: HashMap::new(),
+            blanks,
+        };
+        let mut index: HashMap<String, usize> = HashMap::new();
+        let mut twice = HashSet::new();
+        for (file, code) in model.blanks.iter().enumerate() {
+            let headers: Vec<_> = HEADER.captures_iter(code).collect();
+            let mut outside = 0;
+            for (at, header) in headers.iter().enumerate() {
+                let whole = header.get(0).unwrap();
+                let list = header.get(2).map_or(whole.end()..whole.end(), |found| found.range());
+                let routine = *index.entry(header[1].to_owned()).or_insert_with(|| {
+                    model.routines.push(Routine { name: header[1].to_owned(), headers: Vec::new() });
+                    model.routines.len() - 1
+                });
+                model.routines[routine].headers.push((file, list.clone()));
+                collect(&FIELD, code, outside..whole.start(), file, &mut model.globals, &mut twice);
+                outside = whole.end();
+                // A nested routine separates its parent from the parent's body.
+                let limit = headers.get(at + 1).map_or(code.len(), |next| next.get(0).unwrap().start());
+                let body = &code[whole.end()..limit];
+                let (Some(begin), Some(end)) = (BEGIN.find(body), END.find(body)) else { continue };
+                if end.start() < begin.start() { continue }
+                let range = whole.end()..whole.end() + end.end();
+                outside = range.end;
+                let mut names = HashMap::new();
+                let mut repeated = HashSet::new();
+                collect(&FIELD, code, whole.end()..whole.end() + begin.start(), file, &mut names, &mut repeated);
+                for (index, (name, span, by_reference)) in parameters(code, &list).into_iter().flatten().enumerate() {
+                    let kind = code[span.clone()].to_owned();
+                    names.insert(name, Declared { file, span, kind, slot: Some(Slot { routine, index, by_reference }) });
+                }
+                model.scopes.push(Scope { file, range, names });
+            }
+            collect(&FIELD, code, outside..code.len(), file, &mut model.globals, &mut twice);
+            for word in WORD.find_iter(code) {
+                model.words.entry(word.as_str().to_owned()).or_default().push((file, word.start()));
+            }
+        }
+        for name in twice { model.globals.remove(&name); }
+        model
+    }
+
+    /// Every place that names the variable, except its declarations.
+    pub fn uses(&self, name: &str, scope: Option<&Scope>) -> Vec<(usize, usize)> {
+        self.words.get(name).into_iter().flatten().copied().filter(|&(file, at)| match scope {
+            Some(scope) => file == scope.file && scope.range.contains(&at)
+                && scope.names[name].span.start != at + name.len() + 2,
+            None => {
+                let declared = &self.globals[name];
+                (declared.file, declared.span.start) != (file, at + name.len() + 2)
+            }
+        }).collect()
+    }
+
+    /// Where a designator starts, including the unit that qualifies it.
+    pub fn start(&self, file: usize, at: usize) -> usize {
+        let before = &self.blanks[file][..at];
+        let Some(unit) = before.strip_suffix('.') else { return at };
+        unit.rfind(|letter: char| !letter.is_ascii_alphanumeric() && letter != '_').map_or(0, |index| index + 1)
+    }
+
+    fn lookup(&self, file: usize, at: usize, name: &str) -> Option<&Declared> {
+        let local = self.scopes.iter().find(|scope| scope.file == file && scope.range.contains(&at));
+        let bare = name.rsplit('.').next()?;
+        local.filter(|_| bare == name).and_then(|scope| scope.names.get(bare)).or_else(|| self.globals.get(bare))
+    }
+
+    /// The span of one argument in every call. None if a use is not a call.
+    fn arguments(&self, slot: &Slot) -> Option<Vec<(usize, Range<usize>)>> {
+        let routine = &self.routines[slot.routine];
+        let mut out = Vec::new();
+        for &(file, at) in self.words.get(&routine.name)? {
+            let code = &self.blanks[file];
+            let open = at + routine.name.len();
+            if routine.headers.iter().any(|(of, list)| *of == file && list.start == open + 1) { continue }
+            let rest = code[open..].strip_prefix('(')?;
+            let (mut depth, mut index, mut start) = (0, 0, 0);
+            let mut found = None;
+            for (offset, letter) in rest.char_indices() {
+                match letter {
+                    '(' | '[' => depth += 1,
+                    ')' | ']' if depth > 0 => depth -= 1,
+                    ',' | ')' if depth == 0 => {
+                        if index == slot.index {
+                            found = Some(open + 1 + start..open + 1 + offset);
+                            break;
+                        }
+                        if letter == ')' { break }
+                        index += 1;
+                        start = offset + 1;
+                    }
+                    ';' => break,
+                    _ => {}
+                }
+            }
+            let span = found?;
+            let text = &self.texts[file][span.clone()];
+            let start = span.start + text.len() - text.trim_start().len();
+            out.push((file, start..start + text.trim().len()));
+        }
+        (!out.is_empty()).then_some(out)
+    }
+
+    /// Change the type of a variable in its declaration, or of a parameter in
+    /// each of its headers.
+    fn retype(&self, declared: &Declared, kind: &str, by_reference: bool) -> Option<Vec<Edit>> {
+        let Some(slot) = &declared.slot else {
+            return Some(vec![Edit::new(declared.file, declared.span.clone(), kind.into())]);
+        };
+        self.routines[slot.routine].headers.iter().map(|(file, list)| {
+            let code = &self.blanks[*file];
+            let (name, span, reference) = parameters(code, list)?.into_iter().nth(slot.index)?;
+            if code[span.clone()] != declared.kind || reference != slot.by_reference { return None }
+            let start = span.start - name.len() - 2;
+            let prefix = if by_reference && !reference { "var " } else { "" };
+            Some(Edit { free: true, ..Edit::new(*file, start..span.end, format!("{prefix}{name}: {kind}")) })
+        }).collect()
+    }
+
+    fn variables(&self) -> impl Iterator<Item = (&str, &Declared, Option<&Scope>)> {
+        self.globals.iter().map(|(name, declared)| (name.as_str(), declared, None))
+            .chain(self.scopes.iter().flat_map(|scope| {
+                scope.names.iter().map(move |(name, declared)| (name.as_str(), declared, Some(scope)))
+            }))
+            .filter(|(name, _, _)| recovered(name))
+    }
+}
+
+/// Names that the reconstruction made up. Symbol names bring their own types.
+pub(crate) fn recovered(name: &str) -> bool {
+    static NAME: LazyLock<Regex> = LazyLock::new(|| regex(r"^(?:[ALBGW][0-9A-F]+)$"));
+    NAME.is_match(name)
+}
+
+fn collect(
+    field: &Regex, code: &str, range: Range<usize>, file: usize,
+    out: &mut HashMap<String, Declared>, twice: &mut HashSet<String>,
+) {
+    for found in field.captures_iter(&code[range.clone()]) {
+        let kind = found.get(2).unwrap();
+        let span = range.start + kind.start()..range.start + kind.end();
+        let declared = Declared { file, span, kind: kind.as_str().into(), slot: None };
+        if out.insert(found[1].to_owned(), declared).is_some() { twice.insert(found[1].to_owned()); }
+    }
+}
+
+fn same_size(kind: &str) -> &'static [&'static str] {
+    match kind {
+        "Byte" | "ShortInt" | "Char" => &["Byte", "ShortInt", "Char", "Boolean"],
+        "Word" | "Integer" => &["Word", "Integer"],
+        _ => &[],
+    }
+}
+
+/// `Boolean(x) := not Boolean(x)`: every use casts to one type of that size.
+fn cast_everywhere(model: &Model) -> Vec<Vec<Edit>> {
+    model.variables().filter_map(|(name, declared, scope)| {
+        let sizes = same_size(&declared.kind);
+        let mut kind = None;
+        let mut edits = Vec::new();
+        for (file, at) in model.uses(name, scope) {
+            let code = &model.blanks[file];
+            let start = model.start(file, at);
+            let end = at + name.len();
+            let cast = sizes.iter().find(|cast| code[..start].ends_with(&format!("{cast}(")))
+                .filter(|cast| code[end..].starts_with(')')
+                    && !code[..start - cast.len() - 1].ends_with(|letter: char| letter.is_ascii_alphanumeric()))?;
+            if *kind.get_or_insert(*cast) != *cast { return None }
+            edits.push(Edit::new(file, start - cast.len() - 1..end + 1, model.texts[file][start..end].into()));
+        }
+        let kind = kind.filter(|kind| *kind != declared.kind)?;
+        if let Some(slot) = &declared.slot {
+            for (file, span) in model.arguments(slot)? {
+                let argument = &model.texts[file][span.clone()];
+                if slot.by_reference {
+                    let inner = argument.strip_prefix(&format!("{}(", declared.kind))?.strip_suffix(')')?;
+                    edits.push(Edit::new(file, span, format!("{kind}({inner})")));
+                } else if !fits(argument, kind) {
+                    return None;
+                }
+            }
+        }
+        edits.extend(model.retype(declared, kind, false)?);
+        Some(edits)
+    }).collect()
+}
+
+/// Whether a value argument also assigns to the other type.
+fn fits(argument: &str, kind: &str) -> bool {
+    match argument.parse::<i64>() {
+        Ok(value) => match kind {
+            "Integer" => (-0x8000..0x8000).contains(&value),
+            "Word" => (0..0x10000).contains(&value),
+            "ShortInt" => (-0x80..0x80).contains(&value),
+            "Byte" => (0..0x100).contains(&value),
+            _ => false,
+        },
+        Err(_) => matches!(kind, "Integer" | "Word" | "ShortInt" | "Byte") && !argument.starts_with(['-', '$'])
+            && !argument.starts_with("Char(") && !argument.starts_with("Boolean("),
+    }
+}
+
+/// A cast to the type that the variable has anyway.
+fn idle_casts(model: &Model) -> Vec<Vec<Edit>> {
+    static CAST: LazyLock<Regex> =
+        LazyLock::new(|| regex(r"\b(Word|Integer|Byte|ShortInt|Boolean|Char)\(((?:\w+\.)?(\w+))\)"));
+    let mut out = Vec::new();
+    for (file, code) in model.blanks.iter().enumerate() {
+        for found in CAST.captures_iter(code) {
+            let whole = found.get(0).unwrap();
+            if recovered(&found[3]) && model.lookup(file, whole.start(), &found[2]).is_some_and(|row| row.kind == found[1]) {
+                out.push(vec![Edit::new(file, whole.range(), found[2].into())]);
+            }
+        }
+    }
+    out
+}
+
+/// A pointer that the routine never reads is a `var` parameter. The callers
+/// tell its type.
+fn unused_references(model: &Model) -> Vec<Vec<Edit>> {
+    model.variables().filter_map(|(name, declared, scope)| {
+        let slot = declared.slot.as_ref().filter(|slot| !slot.by_reference && declared.kind == "Pointer")?;
+        if !model.uses(name, scope).is_empty() { return None }
+        let mut kind = None;
+        let mut edits = Vec::new();
+        for (file, span) in model.arguments(slot)? {
+            let target = model.texts[file][span.clone()].strip_prefix('@')?;
+            let found = model.lookup(file, span.start, target)?.kind.as_str();
+            // Without `$V`, a string parameter takes strings of any length.
+            let open = found.starts_with("string[") && model.texts[file].contains("{$V-}");
+            let found = if open { "string" } else { found };
+            if !found.chars().all(|letter| letter.is_ascii_alphanumeric()) || *kind.get_or_insert(found) != found {
+                return None;
+            }
+            edits.push(Edit::new(file, span, target.into()));
+        }
+        edits.extend(model.retype(declared, kind?, true)?);
+        Some(edits)
+    }).collect()
+}
+
+/// `n` as a character constant.
+fn character(value: u8) -> String {
+    match value {
+        b'\'' => "''''".into(),
+        b' '..=b'~' => format!("'{}'", value as char),
+        _ => format!("#{value}"),
+    }
+}
+
+/// A byte parameter that always receives `Ord` of a character.
+fn characters(model: &Model) -> Vec<Vec<Edit>> {
+    static LABELS: LazyLock<Regex> = LazyLock::new(|| regex(r"^(\d+(?:(?:, |\.\.)\d+)*):"));
+    static NUMBER: LazyLock<Regex> = LazyLock::new(|| regex(r"\d+"));
+    static TEST: LazyLock<Regex> = LazyLock::new(|| regex(r"^ (?:=|<>|<=|>=|<|>) (\d+)\b"));
+    model.variables().filter_map(|(name, declared, scope)| {
+        let slot = declared.slot.as_ref().filter(|slot| !slot.by_reference && declared.kind == "Byte")?;
+        let mut edits = Vec::new();
+        for (file, span) in model.arguments(slot)? {
+            let inner = model.texts[file][span.clone()].strip_prefix("Ord(")?.strip_suffix(')')?;
+            if model.lookup(file, span.start, inner)?.kind != "Char" { return None }
+            edits.push(Edit::new(file, span, inner.into()));
+        }
+        let uses = model.uses(name, scope);
+        if uses.is_empty() { return None }
+        for (file, at) in uses {
+            let code = &model.blanks[file];
+            let end = at + name.len();
+            if let Some(found) = TEST.captures(&code[end..]) {
+                let number = found.get(1).unwrap();
+                edits.push(Edit::new(file, end + number.start()..end + number.end(),
+                            character(number.as_str().parse().ok()?)));
+                continue;
+            }
+            let line = code[..at].rfind('\n').map_or(0, |index| index + 1);
+            let indent = code[line..].len() - code[line..].trim_start_matches(' ').len();
+            if &code[line + indent..at] != "case " || !code[end..].starts_with(" of\n") { return None }
+            let mut offset = end + 4;
+            for text in code[offset..].split_inclusive('\n') {
+                let depth = text.len() - text.trim_start_matches(' ').len();
+                if depth <= indent && !text.trim().is_empty() { break }
+                if let Some(labels) = LABELS.captures(&text[depth..]).filter(|_| depth == indent + 2) {
+                    for number in NUMBER.find_iter(labels.get(1).unwrap().as_str()) {
+                        edits.push(Edit::new(file, offset + depth + number.start()..offset + depth + number.end(),
+                            character(number.as_str().parse().ok()?)));
+                    }
+                }
+                offset += text.len();
+            }
+        }
+        edits.extend(model.retype(declared, "Char", false)?);
+        Some(edits)
+    }).collect()
+}
+
+/// `ShortInt(S[1]) = 107` is `S[1] = 'k'`.
+fn string_elements(model: &Model) -> Vec<Vec<Edit>> {
+    static TEST: LazyLock<Regex> =
+        LazyLock::new(|| regex(r"\b(?:ShortInt|Byte)\(((?:\w+\.)?(\w+))(\[\w+\])\) (=|<>) (\d+)\b"));
+    let mut out = Vec::new();
+    for (file, code) in model.blanks.iter().enumerate() {
+        for found in TEST.captures_iter(code) {
+            let whole = found.get(0).unwrap();
+            let value = found[5].parse().ok().filter(|value| (32..127).contains(value));
+            let string = model.lookup(file, whole.start(), &found[1])
+                .is_some_and(|row| row.kind == "string" || row.kind.starts_with("string["));
+            if let Some(value) = value.filter(|_| string && &found[3] != "[0]") {
+                out.push(vec![Edit::new(file, whole.range(),
+                    format!("{}{} {} {}", &found[1], &found[3], &found[4], character(value)))]);
+            }
+        }
+    }
+    out
+}
+
+/// A byte that only holds 0 and 1 and is only tested against 0.
+fn flags(model: &Model) -> Vec<Vec<Edit>> {
+    static STORE: LazyLock<Regex> = LazyLock::new(|| regex(r"^ := ([01])(?:;|\s+(?:else|end|until)\b)"));
+    static TEST: LazyLock<Regex> = LazyLock::new(|| regex(r"^ (=|<>) 0(?:\)|;|\s+(?:then|do|else|end)\b)"));
+    static BEFORE: LazyLock<Regex> = LazyLock::new(|| regex(r"(?:\(|\b(?:if|while|until)\s+|:= )$"));
+    model.variables().filter_map(|(name, declared, scope)| {
+        let array = declared.kind.strip_suffix(" of Byte").filter(|kind| kind.starts_with("array["));
+        if array.is_none() && !matches!(declared.kind.as_str(), "Byte" | "ShortInt") { return None }
+        let mut edits = Vec::new();
+        let (mut set, mut tested) = (false, false);
+        if let Some(slot) = &declared.slot {
+            if slot.by_reference { return None }
+            for (file, span) in model.arguments(slot)? {
+                let argument = &model.texts[file][span.clone()];
+                let text = match argument {
+                    "0" => "False",
+                    "1" => "True",
+                    _ => {
+                        let inner = argument.strip_prefix("Byte(")?.strip_suffix(')')?;
+                        if model.lookup(file, span.start, inner)?.kind != "Boolean" { return None }
+                        inner
+                    }
+                };
+                set |= argument != "0";
+                edits.push(Edit::new(file, span, text.into()));
+            }
+        }
+        for (file, at) in model.uses(name, scope) {
+            let code = &model.blanks[file];
+            let start = model.start(file, at);
+            let mut end = at + name.len();
+            if array.is_some() { end = bracket_end(code, end)? }
+            let designator = &model.texts[file][start..end];
+            let (before, after) = (&code[..start], &code[end..]);
+            if before.ends_with("Boolean(") && after.starts_with(')') {
+                (set, tested) = (true, true);
+                edits.push(Edit::new(file, start - 8..end + 1, designator.into()));
+            } else if let Some(store) = STORE.captures(after) {
+                let value = if &store[1] == "1" { "True" } else { "False" };
+                set |= value == "True";
+                edits.push(Edit::new(file, end + 4..end + 5, value.into()));
+            } else {
+                let test = TEST.captures(after)?;
+                if !BEFORE.is_match(before) { return None }
+                tested = true;
+                let end = end + test.get(1).unwrap().end() + 2;
+                let text = if &test[1] == "=" { format!("not {designator}") } else { designator.into() };
+                // The comparison needed the parentheses, the flag does not.
+                let grouped = before.strip_suffix('(').is_some_and(|before| before.ends_with([' ', '(']))
+                    && code[end..].starts_with(')');
+                let span = if grouped { start - 1..end + 1 } else { start..end };
+                edits.push(Edit::new(file, span, text));
+            }
+        }
+        if !set || !tested { return None }
+        let kind = array.map_or("Boolean".into(), |array| format!("{array} of Boolean"));
+        edits.extend(model.retype(declared, &kind, false)?);
+        Some(edits)
+    }).collect()
+}
+
+/// Apply every group whose edits fit beside the ones before it.
+pub(crate) fn apply(sources: &mut IndexMap<String, String>, groups: Vec<Vec<Edit>>) -> bool {
+    let mut taken: Vec<Edit> = Vec::new();
+    let mut spans: HashSet<(usize, usize)> = HashSet::new();
+    let mut growth: HashMap<(usize, usize), i64> = HashMap::new();
+    'groups: for group in groups {
+        let mut grown = growth.clone();
+        for edit in &group {
+            if edit.span.clone().any(|at| spans.contains(&(edit.file, at))) { continue 'groups }
+            let text = &sources[edit.file];
+            let line = text[..edit.span.start].rfind('\n').map_or(0, |index| index + 1);
+            let length = text[line..].find('\n').unwrap_or(text.len() - line) as i64;
+            let more = grown.entry((edit.file, line)).or_default();
+            let change = edit.text.len() as i64 - edit.span.len() as i64;
+            *more += change;
+            if !edit.free && change > 0 && edit.span.len() < LINE_CAP && !edit.text.contains('\n') && length + *more > LINE_CAP as i64 { continue 'groups }
+        }
+        growth = grown;
+        spans.extend(group.iter().flat_map(|edit| edit.span.clone().map(|at| (edit.file, at))));
+        taken.extend(group);
+    }
+    taken.sort_by_key(|edit| std::cmp::Reverse((edit.file, edit.span.start)));
+    for edit in &taken {
+        sources[edit.file].replace_range(edit.span.clone(), &edit.text);
+    }
+    !taken.is_empty()
+}
+
+/// Refine the declared types of a program until nothing changes.
+pub(crate) fn refine_types(sources: &mut IndexMap<String, String>) {
+    // Range checks depend on the declared type.
+    if sources.values().any(|source| source.contains("{$R+}") || source.contains(",R+")) { return }
+    for _ in 0..8 {
+        let mut changed = false;
+        for pass in [cast_everywhere, unused_references, characters, string_elements, flags, idle_casts] {
+            let mut groups = pass(&Model::new(sources));
+            groups.sort_by_key(|group| group.iter().map(|edit| (edit.file, edit.span.start)).min());
+            changed |= apply(sources, groups);
+        }
+        if !changed { break }
+    }
+}

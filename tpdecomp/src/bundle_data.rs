@@ -521,7 +521,11 @@ pub fn name_random_seed(sources: &mut IndexMap<String, String>) {
         }
         for source in sources.values_mut() {
             if source.contains(&name) {
-                *source = source.replace(&view, "").replace(&whole, "RandSeed");
+                if let Some(at) = source.find(&view) {
+                    let line = crate::source_layout::without_declaration(source, at..at + view.len());
+                    source.replace_range(line, "");
+                }
+                *source = source.replace(&whole, "RandSeed");
             }
         }
     }

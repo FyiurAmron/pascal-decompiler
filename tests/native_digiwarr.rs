@@ -34,7 +34,7 @@ fn digiwarr_main_shell_procedures_keep_headers() {
     ]);
     let main = &bundle.sources["DIGIWARR.PAS"];
     for line in ["while Length(L258) < 30 do L258 := 'd' + L258;",
-        "if not (Byte(B0494) in [7..8]) then P0214(3);", "if TPD0C6B.P17BF then P0C3E;"] {
+        "if not (B0494 in [7..8]) then P0214(3);", "if P17BF then P0C3E;"] {
         assert!(main.lines().any(|actual| actual.trim() == line), "{line}");
     }
 }
@@ -173,13 +173,13 @@ fn digiwarr_byte_copies_render() {
             "for {counter} := 0 to 767 do Pad1[{counter}] := 0;"
         )));
     }
-    assert!(files["TPD0BB0.PAS"].contains("TPD0C6B.P044B(@Pad1);"));
+    assert!(files["TPD0BB0.PAS"].contains("P044B(@Pad1);"));
     let main = &files["DIGIWARR.PAS"];
     assert!(main.lines().any(|line| line == "  B85FA := B04A6;"));
     assert!(!main.contains("mov byte ptr [85FAh], al"));
     let unit = &files["TPD174C.PAS"];
-    assert!(unit.lines().any(|line| line == "  TPD19FF.BA7A6 := TPD19FF.B8657;"));
-    assert!(unit.lines().any(|line| line == "  TPD19FF.BC816 := TPD19FF.B8656;"));
+    assert!(unit.lines().any(|line| line == "  BA7A6 := B8657;"));
+    assert!(unit.lines().any(|line| line == "  BC816 := B8656;"));
 }
 
 #[test]
@@ -279,16 +279,16 @@ fn kept_system_refs_ratchet() {
 fn nested_character_call_and_command_line_indices() {
     let main = &digiwarr_source_plan().sources["DIGIWARR.PAS"];
     assert_eq!(main.matches("  TPD_CODE_PREFIX_0A(").count(), 13);
-    assert!(main.contains("G04B2 := TPD0C6B.P4C9F(False, False);"));
-    assert!(main.contains("G04BB := TPD0C6B.P4C9F(False, False);"));
+    assert!(main.contains("G04B2 := P4C9F(False, False);"));
+    assert!(main.contains("G04BB := P4C9F(False, False);"));
     assert!(main.contains("L1666: array[0..767] of Byte;"));
     assert!(main.contains("for L1668 := 0 to 767 do L1666[L1668] := 0;"));
     assert!(main.contains("for L2 := 1 to 10 do begin"));
     for local in ["L1672", "L1676"] {
         assert!(main.contains(&format!("{local}: Pointer;")));
     }
-    assert!(main.contains("TPD0176.P9FE5(L6419, L6420, L6421, L6422, L6423, L6424, L6425);"));
-    assert!(main.contains("TPD0176.P9FE5(255, 255, 255, 255, 255, 255, 255);"));
+    assert!(main.contains("P9FE5(L6419, L6420, L6421, L6422, L6423, L6424, L6425);"));
+    assert!(main.contains("P9FE5(255, 255, 255, 255, 255, 255, 255);"));
     assert!(main.contains("TPD_CODE_PREFIX_02(A0, A1, Ord(A2[L257]));"));
     assert_eq!(main.matches("Val(ParamStr(1), L2, L4);").count(), 2);
     assert_eq!(main.matches("if ParamCount > ").count(), 4);
@@ -332,7 +332,7 @@ fn weighted_buffer_bytes_use_one_based_indices() {
     assert!(unit.contains("while (Limits03BE[ShortInt(A0)].N >= Integer(L2)) and (Integer(L6) < 4092) do"));
     assert_eq!(unit.matches("L6 := L2 + A1;").count(), 2);
     assert!(unit.contains("PByteBlock(Buffers03B6[ShortInt(A0)].Buf)^[L2] - 256)"));
-    assert!(unit.contains("PByteBlock(TPD0C6B.G03BC)^[L6] := L4 + 128;"));
+    assert!(unit.contains("PByteBlock(G03BC)^[L6] := L4 + 128;"));
 }
 
 #[test]
@@ -629,7 +629,7 @@ fn untyped_file_rows_convert() {
     assert!(other.contains("{$I-}"));
     let global = &bundle.sources["TPD174C.PAS"];
     assert!(global.contains("{$I-}"));
-    assert!(global.contains("  Seek(TPD19FF.GC612, 1165824);"));
+    assert!(global.contains("  Seek(GC612, 1165824);"));
 }
 
 #[test]
@@ -637,24 +637,24 @@ fn block_file_rows_convert() {
     let bundle = digiwarr_source_plan();
     let text = &bundle.sources["TPD0176.PAS"];
     assert!(text.contains("  BlockRead(L128, L132^, 64000);"));
-    assert!(text.contains("  BlockRead(L128, TPD0C6B.B04DA, 9600);"));
+    assert!(text.contains("  BlockRead(L128, B04DA, 9600);"));
     assert!(text.contains("  BlockRead(L128, L904, 768);"));
     let other = &bundle.sources["TPD0BB0.PAS"];
     assert!(other.contains("  BlockRead(L1666, Ptr($A000, 0)^, 64000);"));
     assert!(other.contains("  BlockRead(L1666, L768, 768);"));
     assert!(other.contains("  BlockRead(L896, L900^, 64000);"));
     assert!(other.contains("  BlockRead(L896, L1668, 768);"));
-    assert!(other.contains("  BlockRead(L896, TPD0C6B.B04DA, 25600);"));
+    assert!(other.contains("  BlockRead(L896, B04DA, 25600);"));
     assert!(other.contains("  BlockRead(L1664, Ptr($A000, 0)^, 64000);"));
     assert!(other.contains("  BlockRead(L1664, L768, 768);"));
-    assert!(bundle.sources["TPD174C.PAS"].contains("  BlockRead(L140, TPD19FF.GC60A^, 40000, L2);"));
+    assert!(bundle.sources["TPD174C.PAS"].contains("  BlockRead(L140, GC60A^, 40000, L2);"));
 }
 
 #[test]
 fn move_fillchar_rows_convert() {
     let unit = &digiwarr_source_plan().sources["TPD0BB0.PAS"];
     assert!(unit.contains("  Move(L900^, Ptr($A000, 0)^, 64000);"));
-    assert!(unit.contains("  FillChar(TPD0C6B.G03BC^, 4092, 128);"));
+    assert!(unit.contains("  FillChar(G03BC^, 4092, 128);"));
     assert!(unit.contains("  FillChar(Ptr($A000, 0)^, 64000, 0);"));
 }
 

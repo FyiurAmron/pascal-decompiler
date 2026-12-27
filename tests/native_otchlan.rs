@@ -344,8 +344,8 @@ mod splice_source {
         #[test]
         fn gap_tail_and_table_head_keep_distinct_owners() {
             let unit = super::host();
-            assert!(unit.contains("W3BC6: array[0..477] of Word absolute F3BC6;"));
-            assert!(unit.contains("  W3BC6[476] := 0;\n  W3BC6[477] := 0;\n  G3F82[0] := 0;"));
+            assert!(unit.contains("  G3F7E: Word; { ds:3F7Eh }\n  G3F80: Word; { ds:3F80h }\n  G3F82: array"));
+            assert!(unit.contains("  G3F7E := 0;\n  G3F80 := 0;\n  G3F82[0] := 0;"));
         }
     }
 
@@ -353,8 +353,8 @@ mod splice_source {
         #[test]
         fn reloads_signed_operand_after_call() {
             let main = super::main_source();
-            assert!(main.contains("A0 := G589E + TPD0D57.P66A7(G589E);"));
-            assert!(main.contains("G1046 := L1554 + TPD0D57.P66A7(L1554);"));
+            assert!(main.contains("A0 := G589E + P66A7(G589E);"));
+            assert!(main.contains("G1046 := L1554 + P66A7(L1554);"));
         }
     }
 
@@ -376,9 +376,9 @@ mod splice_source {
         }
         let multi = Regex::new(r"(?m)^\s*for G[0-9A-F]{4} := \d+ (?:to|downto) \d+ do begin$").unwrap();
         // The pre-entry fill now fits on one line.
-        assert!(main.contains("for G01AE := 1 to 2000 do G37AD[G01AE] := 0;"));
-        assert!(main.contains("for G01AE := 1 to 10 do G457B[G01AE] := '';"));
-        assert!(main.contains("for G01AE := 1 to 2000 do G37AD[B00DA] := 0;"));
+        assert!(main.contains("for G01AE := 1 to 2000 do G37AE[G01AE] := False;"));
+        assert!(main.contains("for G01AE := 1 to 10 do G459A[G01AE] := '';"));
+        assert!(main.contains("for G01AE := 1 to 2000 do G37AE[B00DA] := False;"));
         assert_eq!(multi.find_iter(main).count(), 1);
     }
 
@@ -421,7 +421,7 @@ mod splice_source {
         assert!(main.contains("\nvar\n"));
         assert!(main.contains("  F0052: array[0..53] of Byte;"));
         assert!(main.contains("  F0088: array[0..79] of Byte;"));
-        assert!(main.contains("  G5888 := TPD0D57.P66A7(2) + 16;"));
+        assert!(main.contains("  G5888 := P66A7(2) + 16;"));
     }
 
     #[test]
@@ -430,7 +430,7 @@ mod splice_source {
         assert!(source.contains("if (G0D38 = 'WAR') and (G01B0 = 'kr342;')"));
         assert!(source.contains(concat!(
             "if ((G01B0 = 'kr332;') and (G0D38 = 'WAR')) or ",
-            "((G01B0 = 'ku334;') and (G0D38 = 'MAG')) then TPD0D57.P1A17('lekcja20');",
+            "((G01B0 = 'ku334;') and (G0D38 = 'MAG')) then P1A17('lekcja20');",
         )));
     }
 
@@ -500,11 +500,11 @@ fn one_sided_boolean_result_on_both_native_routes() {
             assert_eq!(bundle.span_counts[filename], SpanCount { converted: total, total, blocked: false });
         }
         let source = &bundle.sources["TPD13ED.PAS"];
-        assert!(source.contains("procedure P16CF(A0: Byte;"));
+        assert!(source.contains("procedure P16CF(A0: Char;"));
         let header = source.split_once("procedure P16CF(").unwrap().1.split_once(");").unwrap().0;
-        assert!(header.contains("var A20: LongInt; A21: Pointer;"));
-        assert!(header.contains("A28: Pointer; var A29: string"));
-        assert!(source.contains("TPD0D57.P0573(L1044, A13, A29);"));
+        assert!(header.contains("var A20: LongInt; var A21: Byte;"));
+        assert!(header.contains("var A28: Byte; var A29: string"));
+        assert!(source.contains("P0573(L1044, A13, A29);"));
         let uses_host = |line: &str| {
             line.trim().to_ascii_lowercase().starts_with("uses") && line.contains("TPD0D57")
         };
@@ -523,12 +523,12 @@ fn one_sided_boolean_result_on_both_native_routes() {
         assert!(host().contains("B00DA: Byte;"));
         for statement in [
             "for B00DA := 1 to 5 do G1270[B00DA].F0000 := '****';",
-            "for B00DA := 1 to 40 do G031D[B00DA] := 1;",
-            "for B00DA := 1 to 40 do G37AD[B00DA] := 0;",
+            "for B00DA := 1 to 40 do G031E[B00DA] := 1;",
+            "for B00DA := 1 to 40 do G37AE[B00DA] := False;",
             "for B00DA := 1 to 8 do G58CA[B00DA].F0000 := 0;",
             "for B00DA := 1 to 8 do G58CA[B00DA].F0002 := 0;",
-            "for B00DA := 1 to 16 do G031D[B00DA] := 0;",
-            "for B00DA := 1 to 16 do G031D[B00DA] := 1;",
+            "for B00DA := 1 to 16 do G031E[B00DA] := 0;",
+            "for B00DA := 1 to 16 do G031E[B00DA] := 1;",
         ] {
             assert!(main.lines().any(|line| line.trim() == statement), "{statement}");
         }
@@ -584,7 +584,7 @@ fn one_sided_boolean_result_on_both_native_routes() {
         ] {
             assert!(follower.contains(statement), "{statement}");
         }
-        assert!(host().contains("G46D0: array[1..210] of T46D0;"));
+        assert!(host().contains("G46D0: array[1..300] of T46D0;"));
         assert!(host().contains("F0006: string[8];"));
         assert!(!host().contains("G4966: Integer;"));
         assert!(main_source().contains("G46D0[45].F0002 := G58AC + 1;"));
@@ -609,7 +609,7 @@ fn one_sided_boolean_result_on_both_native_routes() {
     #[test]
     fn char_arg_call_with_kind_votes() {
         let main = main_source();
-        let call = "TPD0D57.P55CA(G00DC[1], B0C08, G0C12);";
+        let call = "P55CA(G00DC[1], B0C08, G0C12);";
         assert!(main.contains(call));
         assert!(main.contains(&format!("if G0302 = 0 then {call}")));
         assert!(host().contains("procedure P55CA(A0: string; var A1: Byte; var A2: Integer);"));
@@ -639,11 +639,11 @@ fn one_sided_boolean_result_on_both_native_routes() {
         let text = main_source();
         // The leading string must enter the pool before the nested call's argument.
         assert!(text.contains("begin\n{ code at 0005h..00ACh }") && text.contains("begin\n{ code at 00B1h..0132h }"));
-        assert!(text.contains("WriteLn('Przysobie masz ', TPD0D57.P6877(';', G15DA),"));
+        assert!(text.contains("WriteLn('Przysobie masz ', P6877(';', G15DA),"));
         assert!(!text.contains("Pascal short string at "));
         assert!(!text.contains("if False then"));
         assert!(text.contains("for B00DA := 1 to 5 do G1270[B00DA].F0000 := '****';"));
-        assert!(text.contains("for G01AE := 1 to 2000 do G37AD[B00DA] := 0;"));
+        assert!(text.contains("for G01AE := 1 to 2000 do G37AE[B00DA] := False;"));
         assert!(!text.contains("db 8Bh, 0F8h"));
         for line in text.lines() {
             assert!(line.chars().count() <= 127, "{line}");
@@ -656,8 +656,8 @@ fn one_sided_boolean_result_on_both_native_routes() {
         let text = main_source();
         let (_, main) = text.rsplit_once("\nbegin\n").unwrap();
         assert!(!main.contains("pool the main block's string records"));
-        assert!(main.find("TPD0D57.P1A17('lekcja1');").unwrap()
-            < main.find("TPD0D57.P1A17('lekcja22');").unwrap());
+        assert!(main.find("P1A17('lekcja1');").unwrap()
+            < main.find("P1A17('lekcja22');").unwrap());
         assert!(text.contains("  WriteLn('');"));
         assert!(!text.contains("if False then G01B0 := '';"));
     }
@@ -687,11 +687,11 @@ fn one_sided_boolean_result_on_both_native_routes() {
             assert!(!text.contains(&format!("call TPD_CODE_PREFIX_{suffix}")));
         }
         for call in [
-            "TPD0D57.P22FD(L2817, G0142, G01B0, G0216);",
-            "TPD0D57.P4FA1(A0, False);",
-            "TPD13ED.P3082(A0, False);",
-            "TPD0D57.P5EBF('wsp:', 'wsp::', A0, A0, L257);",
-            "TPD13ED.P3466(A0, B030D, B030C);",
+            "P22FD(L2817, G0142, G01B0, G0216);",
+            "P4FA1(A0, False);",
+            "P3082(A0, False);",
+            "P5EBF('wsp:', 'wsp::', A0, A0, L257);",
+            "P3466(A0, B030D, B030C);",
         ] {
             assert!(text.contains(call), "{call}");
         }
@@ -816,18 +816,18 @@ fn one_sided_boolean_result_on_both_native_routes() {
         for line in [
             "function P6912(A1: Word): string;",
             "G15DA := Concat(G15DA, P6912(L1026), ';');",
-            "G457B[L1038 - 200]",
+            "G459A[L1038 - 200]",
             "L824 := P6912(",
             "G14DA := Concat(G14DA, P6912(L776), ';');",
-            "TPD13ED.P3466('targowanie', L1572, L1573);",
+            "P3466('targowanie', L1572, L1573);",
             "function P6779(A0: Word; A1: Byte): Word;",
             "WriteLn('[', P6779(L260, 1)",
             "  L266 := Concat(L266, A0[L278]);",
-            "G31EA: array[1..39] of T31EA;",
+            "G31EA: array[1..40] of T31EA;",
         ] {
             assert!(unit.contains(line), "{line}");
         }
-        assert!(plan().sources["TPD17C6.PAS"].contains("  G457B[L257] := L770;"));
+        assert!(plan().sources["TPD17C6.PAS"].contains("  G459A[L257] := L770;"));
         let unit = &plan().sources["TPD13ED.PAS"];
         for line in [
             "procedure P3466(A0: string; var A1: Byte; var A2: Byte);",
@@ -940,7 +940,7 @@ fn one_sided_boolean_result_on_both_native_routes() {
         let unit = &plan().sources["TPD17C6.PAS"];
         assert!(unit.contains("case Trunc(10 * G46D0[L513].F0000 / (20 * G46D0[L513].F0002)) of"));
         assert!(unit.contains("10: WriteLn("));
-        for line in ["case G0302 of", "else WriteLn('kicha');", "'t': B37B0 := 1;"] {
+        for line in ["case G0302 of", "else WriteLn('kicha');", "'t': G37AE[3] := True;"] {
             assert!(main_source().contains(line), "{line}");
         }
     }
@@ -962,7 +962,7 @@ fn one_sided_boolean_result_on_both_native_routes() {
     fn string_element_accesses_keep_their_string() {
         assert!(host().contains("G00DC: string[100]; { ds:00DCh }"));
         assert!(host().contains("G0D38: string; { ds:0D38h }"));
-        assert!(main_source().contains("if Length(G0142) > 0 then B030F := 1;"));
+        assert!(main_source().contains("if Length(G0142) > 0 then B030F := True;"));
     }
 
     #[test]
@@ -979,13 +979,13 @@ fn one_sided_boolean_result_on_both_native_routes() {
         assert!(main_source().contains(
             "  if G46D0[A0].F0004 <> 0 then begin\n    L520 := '';\n    Str(G46D0[A0].F0004, L2094);\n  end;\n",
         ));
-        assert!(main_source().contains("  if G46D0[A0].F0004 <> 0 then TPD0D57.P595B(L264, G01B0);\n"));
+        assert!(main_source().contains("  if G46D0[A0].F0004 <> 0 then P595B(L264, G01B0);\n"));
         assert!(plan().sources["TPD17C6.PAS"].contains("if G58CA[L1].F0002 "));
     }
 
     #[test]
     fn lone_inc_spells_inc_call() {
-        assert!(plan().sources["TPD13ED.PAS"].contains("  for L257 := 1 to 30 do G3732[L257] := 0;\n"));
+        assert!(plan().sources["TPD13ED.PAS"].contains("  for L257 := 1 to 30 do G3746[L257] := 0;\n"));
         assert!(host().contains("for G31E4 := 1 to 100 do"));
     }
 
@@ -993,7 +993,7 @@ fn one_sided_boolean_result_on_both_native_routes() {
     fn unit_0d57_breakout_callconds_convert() {
         for (index, arg, buffer) in [(264, 0, 288), (1576, 3, 1554)] {
             assert!(host().contains(&format!(
-                "if (G46D0[L{index}].F0006 = A{arg}) and (G37AD[L{index} + 1000] <> 0) and (TPD13ED.P3645('s', L{buffer})) then begin"
+                "if (G46D0[L{index}].F0006 = A{arg}) and G37AE[L{index} + 1000] and (P3645('s', L{buffer})) then begin"
             )));
         }
         assert_eq!(host().matches("or al, al").count(), 0);
@@ -1003,28 +1003,28 @@ fn one_sided_boolean_result_on_both_native_routes() {
     fn boolean_call_condition_game_sites() {
         let text = &plan().sources["TPD17C6.PAS"];
         assert!(!text.contains("Partial reconstruction"));
-        assert!(text.contains("if TPD13ED.P3645('a', G457B[L514 - 200]) then G587C := L514;"));
-        assert!(text.contains(concat!("if (G37AD[L770 + 1000] <> 0) and ",
-            "(not TPD13ED.P3645('w', L768)) then ")));
+        assert!(text.contains("if P3645('a', G459A[L514 - 200]) then G587C := L514;"));
+        assert!(text.contains(concat!("if G37AE[L770 + 1000] and ",
+            "(not P3645('w', L768)) then ")));
     }
 
     #[test]
     fn byte_table_adjust_spells_adjust() {
         let unit = &plan().sources["TPD17C6.PAS"];
-        assert!(unit.contains("    G37AD[L1 + 1000] := 0;\n"));
-        assert!(unit.contains("    G37AD[L1 + 1000] := 1;\n"));
-        assert_eq!(unit.matches(concat!("    if (G37AD[L770 + 1000] <> 0) and ",
-            "(not TPD13ED.P3645('w', L768)) then ")).count(), 3);
-        assert!(unit.contains("  if (G46D0[L513].F0006 = A1) and (G37AD[L513 + 1000] <> 0) then begin\n"));
+        assert!(unit.contains("    G37AE[L1 + 1000] := False;\n"));
+        assert!(unit.contains("    G37AE[L1 + 1000] := True;\n"));
+        assert_eq!(unit.matches(concat!("    if G37AE[L770 + 1000] and ",
+            "(not P3645('w', L768)) then ")).count(), 3);
+        assert!(unit.contains("  if (G46D0[L513].F0006 = A1) and G37AE[L513 + 1000] then begin\n"));
         assert!(host().contains(concat!("  if (G46D0[L1546].F0006 = A3) and ",
-            "(G37AD[L1546 + 1000] <> 0) and (TPD13ED.P3645('s', L1536)) then begin\n")));
+            "G37AE[L1546 + 1000] and (P3645('s', L1536)) then begin\n")));
     }
 
     #[test]
     fn fit_string_writeln() {
         let unit = &plan().sources["TPD17C6.PAS"];
         assert!(unit.contains("  L1638: string[90];"));
-        assert!(unit.contains("TPD0D57.P1F34(G457B[L514 - 200], 8, 2, L1638);"));
+        assert!(unit.contains("P1F34(G459A[L514 - 200], 8, 2, L1638);"));
         assert!(unit.contains("    WriteLn(L1638);"));
     }
 
@@ -1113,7 +1113,7 @@ fn one_sided_boolean_result_on_both_native_routes() {
     #[test]
     fn main_framepair_streq_converts_loop() {
         let main = main_source();
-        for line in ["  L146: string[71];", "  TPD0D57.P47F5(True, G01B0 + 'zarcie', L146);",
+        for line in ["  L146: string[71];", "  P47F5(True, G01B0 + 'zarcie', L146);",
             "  until L74 = L146;"] {
             assert!(main.contains(line), "{line}");
         }
@@ -1157,7 +1157,7 @@ fn one_sided_boolean_result_on_both_native_routes() {
         let dispatch = main.split_once("\n        case L65E[L2][1] of\n").unwrap().1
             .split_once("\n        end;").unwrap().0;
         assert!(dispatch.starts_with("          '~': TPD_CODE_PREFIX_02(L65E[L2]);\n"));
-        assert!(dispatch.ends_with("\n        else TPD0D57.P65FA(L65E[L2]);"));
+        assert!(dispatch.ends_with("\n        else P65FA(L65E[L2]);"));
         assert!(!main.contains("bp + di - 665h"));
     }
 
@@ -1184,15 +1184,15 @@ fn one_sided_boolean_result_on_both_native_routes() {
         let at = code.iter().position(|insn| insn.addr == 0x3181).unwrap();
         assert_eq!(s1a::long_sub_call_assign(&code, at as i64, &HELPERS).unwrap().0, 0x58a8);
         let main = main_source();
-        for line in ["G5888 := TPD0D57.P66A7(2) + 16;", "G1048 := TPD0D57.P66A7(100);",
-            "G0302 := TPD0D57.P66A7(2);", "G0C12 := TPD0D57.P66A7(35) + 70;",
+        for line in ["G5888 := P66A7(2) + 16;", "G1048 := P66A7(100);",
+            "G0302 := P66A7(2);", "G0C12 := P66A7(35) + 70;",
             "G58A8 := G58A8 - P66A7(100);",
             concat!("L1568 := Trunc(G46D0[G58CA[L1566].F0000].F0002 / 2.0) + ",
-                "TPD0D57.P66A7(Trunc(G46D0[G58CA[L1566].F0000].F0002 / 2.0));")] {
+                "P66A7(Trunc(G46D0[G58CA[L1566].F0000].F0002 / 2.0));")] {
             assert!(main.contains(line), "{line}");
         }
-        assert!(main.contains("if TPD13ED.P3645('p', L1838) then L1552 := TPD0D57.P66A7(10) + 12;"));
-        assert!(main.contains("A0 := G589E + TPD0D57.P66A7(G589E);"));
+        assert!(main.contains("if P3645('p', L1838) then L1552 := P66A7(10) + 12;"));
+        assert!(main.contains("A0 := G589E + P66A7(G589E);"));
         assert_eq!(main.lines().filter(|line| line.contains("P66A7(") && line.contains(":=")).count(), 22);
     }
 
@@ -1230,7 +1230,7 @@ fn one_sided_boolean_result_on_both_native_routes() {
     #[test]
     fn stride104_record_declares_and_converts() {
         for line in ["  T16E2 = record\n    F0000: string[100];\n",
-            "  G16E2: array[1..30] of T16E2; { ds:16E2h }",
+            "  G16E2: array[1..50] of T16E2; { ds:16E2h }",
             "  L548 := G16E2[L262].F0000;", "  L1042 := G16E2[L1578].F0000;"] {
             assert!(host().contains(line), "{line}");
         }
@@ -1295,10 +1295,10 @@ fn one_sided_boolean_result_on_both_native_routes() {
     #[test]
     fn unit_13ed_indexed_file_io_demotes_via_overlay() {
         let user = &plan().sources["TPD13ED.PAS"];
-        assert!(host().contains("G31EA: array[1..39] of T31EA; { ds:31EAh }"));
-        assert!(host().contains("G3732: array[0..60] of Integer absolute F3732;"));
-        assert!(user.contains(" do WriteLn(L514, G3732[L257]);"));
-        assert!(user.contains(" do ReadLn(L514, G3732[L257]);"));
+        assert!(host().contains("G31EA: array[1..40] of T31EA; { ds:31EAh }"));
+        assert!(host().contains("G3746: array[10..60] of Integer; { ds:3746h }"));
+        assert!(user.contains(" do WriteLn(L514, G3746[L257]);"));
+        assert!(user.contains(" do ReadLn(L514, G3746[L257]);"));
         for helper in ["09EC", "0840", "0800", "0990", "04F4"] {
             assert_eq!(user.matches(&format!("call TPDR1BAE + {helper}h")).count(), 0, "{helper}");
         }
@@ -1315,8 +1315,8 @@ fn one_sided_boolean_result_on_both_native_routes() {
     #[test]
     fn word_table_shapes_convert() {
         let unit = &plan().sources["TPD13ED.PAS"];
-        for line in ["G3732[L257] := 0;", "G3732[L1538] := L1540;", "L4 := G3732[L2];",
-            "G3732[L2] := G3732[L2] - A0;", "G3732[L2] := 0;", "if G3732[L2] = 0 then Continue;"] {
+        for line in ["G3746[L257] := 0;", "G3746[L1538] := L1540;", "L4 := G3746[L2];",
+            "G3746[L2] := G3746[L2] - A0;", "G3746[L2] := 0;", "if G3746[L2] = 0 then Continue;"] {
             assert_eq!(unit.matches(line).count(), 1, "{line}");
         }
         assert_eq!(main_source().matches("G3F82[L2] := L2;").count(), 1);
@@ -1325,24 +1325,22 @@ fn one_sided_boolean_result_on_both_native_routes() {
     #[test]
     fn byte_table_shapes_convert() {
         let unit = &plan().sources["TPD13ED.PAS"];
-        for line in ["G37AD[L1538] := 1;", "G37AD[L1544] := 0;", "G37AD[L1538] := 0;",
-            "if (L768[1] <> '-') and (A0) and (G37AD[L1538] = 0) then begin", "if G37AD[L1544] <> 0 then begin",
-            "if (not A0) and (G37AD[L1538] <> 0) then begin",
-            "if (G3732[L2] < 0) and (G37AD[L2] <> 0) then begin",
-            "  for L1 := 10 to 60 do begin\n    if G37AD[L1] <> 0 then begin"] {
+        for line in ["G37AE[L1538] := True;", "G37AE[L1544] := False;", "G37AE[L1538] := False;",
+            "if (L768[1] <> '-') and (A0) and not G37AE[L1538] then begin", "if G37AE[L1544] then begin",
+            "if (not A0) and G37AE[L1538] then begin",
+            "if (G3746[L2] < 0) and G37AE[L2] then begin",
+            "  for L1 := 10 to 60 do begin\n    if G37AE[L1] then begin"] {
             assert_eq!(unit.matches(line).count(), 1, "{line}");
         }
         assert!(!unit.contains("cmp byte ptr [di + 37ADh], 0"));
         // The fill reaches 3F7Dh, four bytes before G3F82.
-        assert_eq!(main_source().matches("for G01AE := 1 to 2000 do G37AD[G01AE] := 0;").count(), 1);
-        assert_eq!(host().matches("G37AD: array[0..2000] of Byte absolute F37AD;").count(), 1);
+        assert_eq!(main_source().matches("for G01AE := 1 to 2000 do G37AE[G01AE] := False;").count(), 1);
         assert!(host().contains(concat!(
+            "  G3746: array[10..60] of Integer; { ds:3746h }\n",
+            "  F37AC: ShortInt; { unreferenced gap at ds:37ACh }\n",
             "  F37AD: ShortInt; { unreferenced gap at ds:37ADh }\n",
-            "  B37AE: ShortInt; { ds:37AEh }")));
-        assert!(host().contains(concat!(
-            "  F3BC6: array[0..955] of Byte; { unreferenced gap at ds:3BC6h }\n",
-            "  G3F82: array[0..700] of Word; { ds:3F82h }")));
-        assert_eq!(host().matches("B37AE: ShortInt;").count(), 1);
+            "  G37AE: array[1..2000] of Boolean; { ds:37AEh }\n",
+            "  G3F7E: Word; { ds:3F7Eh }\n")));
     }
 
     #[test]
@@ -1617,15 +1615,15 @@ fn one_sided_boolean_result_on_both_native_routes() {
         let main = main_source();
         let dispatch = main.split_once("\n    case A0[6] of\n").unwrap().1
             .split_once("\n    end;").unwrap().0;
-        assert!(dispatch.lines().any(|line| line == "      '{': TPD0D57.P4E87(Copy(L282, 1, 4), Copy(L282, 5, 9));"));
-        assert!(main.contains("procedure TPD_CODE_PREFIX_02(A0: string);\nvar\n  Pad1: Byte;\n  L282: string[24];"));
+        assert!(dispatch.lines().any(|line| line == "      '{': P4E87(Copy(L282, 1, 4), Copy(L282, 5, 9));"));
+        assert!(main.contains("procedure TPD_CODE_PREFIX_02(A0: string);\nvar\n  L282: string[24];"));
     }
 
     #[test]
     fn str_mixed_arg_call_rows() {
         let main = main_source();
         assert!(main.contains("{$V-}"));
-        assert!(main.contains("  TPD0D57.P5EBF('zarcie:' + G01B0, 'zarcie::' + G01B0, G0142, G0142, L3);"));
+        assert!(main.contains("  P5EBF('zarcie:' + G01B0, 'zarcie::' + G01B0, G0142, G0142, L3);"));
         assert!(main.contains("  L74 := 'txkarcz' + L74;"));
     }
 
@@ -1652,14 +1650,14 @@ fn one_sided_boolean_result_on_both_native_routes() {
             "  G031A: Integer; { ds:031Ah }\n",
             "  F031C: ShortInt; { unreferenced gap at ds:031Ch }\n",
             "  F031D: ShortInt; { unreferenced gap at ds:031Dh }\n",
-            "  F031E: array[0..39] of Byte; { unreferenced gap at ds:031Eh }\n",
+            "  G031E: array[1..40] of Byte; { ds:031Eh }\n",
             "  G0346: array[1..20] of T0346; { ds:0346h }\n",
             "  B0C06: ShortInt; { ds:0C06h }")));
-        assert_eq!(host.matches("G031D: array[0..40] of Byte absolute F031D;").count(), 1);
+        assert!(!host.contains("G031D"));
         let main = main_source();
-        assert_eq!(main.matches("for B00DA := 1 to 40 do G031D[B00DA] := 1;").count(), 1);
-        assert_eq!(main.matches("G031D[L4] := 0;").count(), 1);
-        assert_eq!(main.matches("G031D[L4] := 1;").count(), 1);
+        assert_eq!(main.matches("for B00DA := 1 to 40 do G031E[B00DA] := 1;").count(), 1);
+        assert_eq!(main.matches("G031E[L4] := 0;").count(), 1);
+        assert_eq!(main.matches("G031E[L4] := 1;").count(), 1);
     }
 
     #[test]
@@ -1676,7 +1674,7 @@ fn one_sided_boolean_result_on_both_native_routes() {
             assert!(!procedure.contains(raw), "{raw}");
         }
         let locals: Vec<_> = procedure.lines().skip(1).take(3).collect();
-        assert_eq!(locals, ["var", "  L1: Byte;", "  Pad1: Byte;"]);
+        assert_eq!(locals, ["var", "  L1: Byte;", "begin"]);
     }
 
     #[test]
@@ -1867,9 +1865,9 @@ fn voted_guest_byte_uses_the_final_declared_kind() {
     let guest = &files["TPD0CFB.PAS"];
     assert!(files["TPD0D57.PAS"].contains("B14D4: Byte;"));
     assert!(guest.contains("A2: LongInt; A3: Integer;"));
-    assert!(guest.contains("A11: string; A12: Pointer;"));
-    assert!(guest.contains("TPD13ED.P3466(A11, TPD0D57.B14D4, TPD0D57.B14D5);"));
-    assert!(guest.contains("if TPD0D57.B14D4 <> 0 then begin"));
+    assert!(guest.contains("A11: string; var A12: ShortInt;"));
+    assert!(guest.contains("P3466(A11, B14D4, B14D5);"));
+    assert!(guest.contains("if B14D4 <> 0 then begin"));
 }
 
 #[test]
@@ -1878,12 +1876,12 @@ fn main_loop_entries_use_byte_counters() {
     assert!(!main.contains("jmp 0xc972"));
     for body in [
         "5 do G1270[B00DA].F0000 := '****';",
-        "40 do G031D[B00DA] := 1;",
-        "40 do G37AD[B00DA] := 0;",
+        "40 do G031E[B00DA] := 1;",
+        "40 do G37AE[B00DA] := False;",
         "8 do G58CA[B00DA].F0000 := 0;",
         "8 do G58CA[B00DA].F0002 := 0;",
-        "16 do G031D[B00DA] := 0;",
-        "16 do G031D[B00DA] := 1;",
+        "16 do G031E[B00DA] := 0;",
+        "16 do G031E[B00DA] := 1;",
     ] {
         assert!(main.contains(&format!("for B00DA := 1 to {body}")), "{body}");
     }

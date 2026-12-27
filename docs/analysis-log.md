@@ -13289,6 +13289,17 @@ at (8, 0) and (25, 0) throughout and are omitted.
   default route retained its 84-difference ledger. The BOMBKI standalone
   splice trial still hit TPC error 124. The BOMBKI Python main smoke
   matched its baseline in 2.717 s wall.
+- 2026-12-27 Program-wide declarations: `source_layout::refine` reads the
+  finished sources of a program and changes a declaration when all its uses
+  agree. `probes/py/boolean_flag_probe.py` (TPC 7.0 and 7.01): 0/1 stores and
+  tests against 0 compile alike for Byte and Boolean, a test against 1 does
+  not. `probes/py/local_alignment_probe.py` (both): a local of more than one
+  byte starts at an even offset and the frame ends at one. In OTCHLAN.EXE the
+  overlays G031D, G3732, G37AD, G457B and W3BC6 are now plain variables,
+  G46D0, G16E2 and G31EA have 300, 50 and 40 elements, no parameter is an
+  untyped Pointer, and Pad locals drop from 177 to 110. OTCHLAN.EXE,
+  DIGIWARR.EXE, BOMBKI.EXE and the 143 programs of `corpus/synthetic` link
+  as before. A source with `{$R+}` keeps its types.
 - 2026-12-27 Structured jumps: `s1b_structure` rewrites recovered gotos as
   `for`, `while`, `repeat`, `if`/`else`, `Break` and `Continue` where
   `probes/py/structured_jump_probe.py` compiled both spellings to the same

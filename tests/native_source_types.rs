@@ -4,6 +4,7 @@
 
 use indexmap::IndexMap;
 use tpdecomp_rs::bundle_data::name_random_seed;
+use tpdecomp_rs::source_layout::refine;
 
 fn files(sources: &[(&str, &str)]) -> IndexMap<String, String> {
     sources.iter().map(|&(name, text)| (name.into(), text.into())).collect()
@@ -31,4 +32,138 @@ fn one_word_access_keeps_the_seed_view_everywhere() {
     let mut sources = original.clone();
     name_random_seed(&mut sources);
     assert_eq!(sources, original);
+}
+
+/// One procedure of a unit with the given globals, locals and statements.
+fn unit(globals: &str, parameters: &str, locals: &str, body: &str) -> String {
+    let header = format!("procedure P0000{parameters};\n");
+    let locals = if locals.is_empty() { String::new() } else { format!("var\n{locals}") };
+    format!("unit TPD0001;\ninterface\nvar\n{globals}{header}implementation\n{header}{locals}begin\n{body}end;\nend.\n")
+}
+
+fn refined(source: String, main: &str) -> (String, String) {
+    let mut sources = files(&[("TPD0001.PAS", &source), ("M.PAS", main)]);
+    refine(&mut sources);
+    let main = sources.swap_remove("M.PAS").unwrap();
+    (sources.swap_remove("TPD0001.PAS").unwrap(), main)
+}
+
+#[test]
+fn byte_with_only_zero_and_one_is_boolean() {
+    let source = unit("  B0100: Byte; { ds:0100h }\n", "", "",
+        "  B0100 := 1;\n  if (B0100 <> 0) and (G0102 = 3) then B0100 := 0;\n");
+    let (unit, main) = refined(source, "begin\n  while TPD0001.B0100 = 0 do Inc(G0102);\nend.\n");
+    assert!(unit.contains("  B0100: Boolean; { ds:0100h }\n"), "{unit}");
+    assert!(unit.contains("  B0100 := True;\n  if B0100 and (G0102 = 3) then B0100 := False;\n"), "{unit}");
+    assert_eq!(main, "begin\n  while not B0100 do Inc(G0102);\nend.\n");
+}
+
+#[test]
+fn other_uses_keep_the_byte() {
+    // `B = 1` compares with 1, `B` with 0.
+    for (body, main) in [
+        ("  B0100 := 1;\n  if B0100 = 1 then Exit;\n", ""),
+        ("  B0100 := 1;\n  if B0100 <> 0 then Exit;\n", "  B0100 := 2;\n"),
+        ("  B0100 := 1;\n  if B0100 <> 0 then Exit;\n", "  ReadLn(B0100);\n"),
+        // Nothing sets it, or nothing tests it.
+        ("  B0100 := 0;\n  if B0100 <> 0 then Exit;\n", ""),
+        ("  B0100 := 0;\n  B0100 := 1;\n", ""),
+    ] {
+        let source = unit("  B0100: Byte;\n", "", "", body);
+        let main = format!("begin\n{main}end.\n");
+        assert_eq!(refined(source.clone(), &main), (source, main));
+    }
+}
+
+#[test]
+fn range_checks_keep_every_declared_type() {
+    let source = unit("  B0100: Byte;\n", "", "", "  B0100 := 1;\n  {$R+} if B0100 <> 0 then Exit; {$R-}\n");
+    assert_eq!(refined(source.clone(), "").0, source);
+}
+
+#[test]
+fn parameter_takes_the_type_of_every_cast() {
+    let source = unit("", "(A0: Word)", "", "  if Integer(A0) < 3 then Exit;\n");
+    let (unit, _) = refined(source.clone(), "begin\n  P0000(7);\nend.\n");
+    assert_eq!(unit.matches("procedure P0000(A0: Integer);").count(), 2);
+    assert!(unit.contains("  if A0 < 3 then Exit;"));
+    // The constant would not compile, and a mixed use needs its cast.
+    assert_eq!(refined(source.clone(), "begin\n  P0000(40000);\nend.\n").0, source);
+    let mixed = source.replace("then Exit", "then G0102 := A0");
+    assert_eq!(refined(mixed.clone(), "begin\n  P0000(7);\nend.\n").0, mixed);
+}
+
+#[test]
+fn unread_pointer_is_a_var_parameter() {
+    let source = unit("  G0102: Word;\n  B0104: Byte;\n", "(A0: Pointer)", "", "  Exit;\n");
+    let (unit, main) = refined(source.clone(), "begin\n  P0000(@G0102);\nend.\n");
+    assert_eq!(unit.matches("procedure P0000(var A0: Word);").count(), 2);
+    assert_eq!(main, "begin\n  P0000(G0102);\nend.\n");
+    // Callers that disagree leave it untyped.
+    assert_eq!(refined(source.clone(), "begin\n  P0000(@G0102);\n  P0000(@B0104);\nend.\n").0, source);
+}
+
+#[test]
+fn character_argument_names_the_case_labels() {
+    let source = unit("  C0100: Char;\n", "(A0: Byte)", "",
+        "  case A0 of\n    39, 107: Exit;\n    13: case G0102 of\n        65: Exit;\n      end;\n  end;\n");
+    let (unit, main) = refined(source, "begin\n  P0000(Ord(C0100));\nend.\n");
+    assert!(unit.contains("  case A0 of\n    '''', 'k': Exit;\n    #13: case G0102 of\n        65: Exit;\n"), "{unit}");
+    assert_eq!(main, "begin\n  P0000(C0100);\nend.\n");
+}
+
+#[test]
+fn overlay_becomes_the_array_and_the_bytes_beside_it() {
+    // Element 0 is no string. Its bytes are variables before the array.
+    let source = unit(concat!("  G0100: Word; { ds:0100h }\n", "  F0102: ShortInt; { unreferenced gap at ds:0102h }\n",
+        "  F0103: array[0..32] of Byte; { unreferenced gap at ds:0103h }\n",
+        "  G0103: array[0..2] of string[10] absolute F0103;\n", "  G0124: Word; { ds:0124h }\n"), "", "",
+        "  G0103[G0100] := '';\n  if Byte(G0103[0][4]) <> 7 then Exit;\n");
+    let (unit, _) = refined(source, "");
+    assert!(unit.contains(concat!("  G0100: Word; { ds:0100h }\n", "  F0102: ShortInt; { unreferenced gap at ds:0102h }\n",
+        "  F0103: ShortInt; { unreferenced gap at ds:0103h }\n", "  F0104: array[0..2] of Byte; { unreferenced gap at ds:0104h }\n",
+        "  B0107: Byte; { ds:0107h }\n", "  F0108: array[0..5] of Byte; { unreferenced gap at ds:0108h }\n",
+        "  G010E: array[1..2] of string[10]; { ds:010Eh }\n", "  G0124: Word; { ds:0124h }\n")), "{unit}");
+    assert!(unit.contains("  G010E[G0100] := '';\n  if B0107 <> 7 then Exit;\n"), "{unit}");
+}
+
+#[test]
+fn overlay_skips_variables_of_another_type() {
+    let source = unit(concat!("  F0100: array[0..3] of Byte; { unreferenced gap at ds:0100h }\n",
+        "  B0104: Byte; { ds:0104h }\n", "  F0105: ShortInt; { unreferenced gap at ds:0105h }\n",
+        "  F0106: array[0..7] of Byte; { unreferenced gap at ds:0106h }\n", "  G010E: Word; { ds:010Eh }\n",
+        "  G0100: array[0..6] of Integer absolute F0100;\n"), "", "", "  G0100[G010E] := B0104;\n");
+    let (unit, _) = refined(source, "");
+    assert!(unit.contains("  G0106: array[3..6] of Integer; { ds:0106h }\n"), "{unit}");
+    assert!(unit.contains("  G0106[G010E] := B0104;\n"), "{unit}");
+}
+
+#[test]
+fn whole_elements_of_a_gap_belong_to_the_array() {
+    for (gap, high) in [(23, 4), (22, 2)] {
+        let source = unit(&format!(concat!("  G0100: array[1..2] of string[11]; {{ ds:0100h }}\n",
+            "  F0118: array[0..{}] of Byte; {{ unreferenced gap at ds:0118h }}\n", "  G{:04X}: Word; {{ ds:0 }}\n"),
+            gap, 0x119 + gap), "", "", "  Exit;\n");
+        let (unit, _) = refined(source, "");
+        assert!(unit.contains(&format!("  G0100: array[1..{high}] of string[11];")), "{unit}");
+        assert_eq!(unit.contains("F0118"), high == 2);
+    }
+}
+
+#[test]
+fn alignment_recreates_only_some_fillers() {
+    let locals = |lines: &str| {
+        let (unit, _) = refined(unit("", "", lines, "  Exit;\n"), "");
+        unit.split_once("implementation\n").unwrap().1.lines()
+            .filter(|line| line.starts_with("  ") && line.contains(": ")).map(|line| line.trim().to_owned())
+            .collect::<Vec<_>>().join(" ")
+    };
+    // A word starts at an even offset, a byte takes the next one.
+    assert_eq!(locals("  L1: Byte;\n  Pad1: Byte;\n  L4: Word;\n"), "L1: Byte; L4: Word;");
+    assert_eq!(locals("  L1: Byte;\n  Pad1: Byte;\n  L3: Byte;\n"), "L1: Byte; Pad1: Byte; L3: Byte;");
+    assert_eq!(locals("  L2: Word;\n  Pad1: array[0..1] of Byte;\n  L6: Word;\n"),
+        "L2: Word; Pad1: array[0..1] of Byte; L6: Word;");
+    // The frame ends at an even offset.
+    assert_eq!(locals("  L1: Byte;\n  Pad1: Byte;\n"), "L1: Byte;");
+    assert_eq!(locals("  L2: Word;\n  Pad1: Byte;\n"), "L2: Word; Pad1: Byte;");
 }
