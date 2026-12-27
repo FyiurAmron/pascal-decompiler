@@ -64,7 +64,7 @@ impl Engine {
     }
 
     /// `Eof(F)` of a Text file, with the check of InOutRes if `$I+`.
-    fn eof_condition(&self, pos: i64) -> Option<(String, i64, i64)> {
+    pub(crate) fn eof_condition(&self, pos: i64) -> Option<(String, i64, i64)> {
         let (file, _) = crate::m1::text_file_arm(&self.insns, pos)?;
         let mut at = pos + 3;
         if !self.helper_named(at, "eof") {

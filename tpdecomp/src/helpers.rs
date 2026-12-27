@@ -333,6 +333,9 @@ static SHAPES_RUNTIME: &[(&str, &str, &str, i64, bool)] = &[
     ("837e0a007415c45e06268b318b048bcb", "ffffffffffffffffffffffffffffffff", "obj_dtor", 0, false),
     // FileSize(f) of an untyped or typed file: LongInt in dx:ax, retf 4.
     ("e82d0072138bc18bd3268b4d0483f901", "ff0000ffffffffffffffffffffffffff", "file_size", 4, true),
+    // Binary Eof compares the current position with the end (SUB/SBB).
+    // The local call skips both Boolean return paths to the seek helper.
+    ("e81200720b2bc11bd37205b001ca0400", "ffffffffffffffffffffffffffffffff", "file_eof", 4, false),
     // Pos(Substr, S): two far string pointers, the Integer result in ax
     // (`cwd` widens it for Write in `corpus/synthetic/small/M43.EXE`).
     ("558bec1ec5760afcac0ac0742c8ad032", "ffffffffffffffffffffffffffffffff", "str_pos", 8, true),

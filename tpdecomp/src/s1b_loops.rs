@@ -33,6 +33,37 @@ fn local_string_length_loop_without_composition() {
 
 #[cfg(test)]
 #[test]
+fn signed_limit_before_text_eof_requires_common_exit() {
+    let bytes = [
+        0x83, 0xbe, 0xfe, 0xfe, 9, 0x7d, 18,
+        0x8d, 0xbe, 0, 0xff, 0x16, 0x57, 0x9a, 1, 0, 7, 0,
+        8, 0xc0, 0x75, 3, 0x90, 0xeb, 0xe7,
+    ];
+    let mut ctx = crate::s1b::SpanCtx {
+        g_plus: true, io_bare: true, rtl_safe: true, system_seg: Some(7),
+        body_end: 25, sub_sp: 258, compose: false, ..Default::default()
+    };
+    ctx.helpers.insert(1, crate::model::HelperMirror {
+        name: "eof".into(), pops: 4, framed: true, note: String::new(),
+    });
+    ctx.frame_locals.insert(256, ("F".into(), "file".into()));
+    ctx.frame_locals.insert(258, ("I".into(), "word".into()));
+    let mut e = Engine::new(crate::s6::disassemble_rs(&bytes, 0, &[16].into()), ctx, false);
+    assert_eq!(e.commit_while(0), None);
+    e.ctx.frame_locals.get_mut(&256).unwrap().1 = "text".into();
+    e.insns[1].branch_target = Some(23);
+    assert_eq!(e.commit_while(0), None);
+    e.insns[1].branch_target = Some(25);
+    e.ctx.io_bare = false;
+    assert_eq!(e.commit_while(0), None);
+    e.ctx.io_bare = true;
+    assert_eq!(e.commit_while(0), Some(8));
+    assert_eq!(e.found.conds[&0], (25, "  while (Integer(I) < 9) and not Eof(F) do".into(), 22));
+    assert!(e.found.dropped.contains(&9));
+}
+
+#[cfg(test)]
+#[test]
 fn unchecked_eof_and_byte_limit_need_the_same_near_exit() {
     let mut bytes = vec![
         0x8d, 0xbe, 0, 0xff, 0x16, 0x57, 0x9a, 1, 0, 7, 0,
@@ -58,6 +89,38 @@ fn unchecked_eof_and_byte_limit_need_the_same_near_exit() {
     e.ctx.io_bare = true;
     assert_eq!(e.commit_while(0), Some(10));
     assert_eq!(e.found.conds[&0], (159, "  while not Eof(F) and (I < 200) do".into(), 28));
+}
+
+#[cfg(all(test, not(feature = "python")))]
+#[test]
+fn binary_eof_loop_with_a_far_byte_counter() {
+    let image = &include_bytes!("../../corpus/DIGIWARR.EXE")[0x14f0..];
+    let body = &image[0x1760 + 0xd2b..0x1760 + 0xd7a];
+    let relocs = body.windows(5).enumerate().filter_map(|(i, w)| {
+        (w[0] == 0x9a && w[3..] == [0x34, 0x1a]).then_some((i + 3) as i64)
+    }).collect();
+    let helpers = crate::helpers::runtime_shape_offsets(&image[0x1a340..0x1c000]);
+    let ctx = crate::s1b::SpanCtx {
+        g_plus: true, io_bare: true, rtl_safe: true, system_seg: Some(0x1a34),
+        body_end: body.len() as i64, sub_sp: 402,
+        helpers: helpers.into_iter().map(|(off, h)| (off, crate::model::HelperMirror {
+            name: h.name, pops: h.pops, framed: h.framed, note: h.note,
+        })).collect(),
+        frame_locals: [(138, ("F".into(), "file".into())), (144, ("Hi".into(), "word".into())),
+                       (146, ("Lo".into(), "word".into()))].into(),
+        ..Default::default()
+    };
+    let mut e = Engine::new(crate::s6::disassemble_rs(body, 0, &relocs), ctx, false);
+    e.ctx.io_bare = false;
+    assert_eq!(e.commit_while(0), None);
+    e.ctx.io_bare = true;
+    e.ctx.frame_locals.get_mut(&138).unwrap().1 = "text".into();
+    assert_eq!(e.commit_while(0), None);
+    e.ctx.frame_locals.get_mut(&138).unwrap().1 = "file".into();
+    assert_eq!(e.commit_while(0), Some(6));
+    assert_eq!(e.found.conds[&0], (79, "  while not Eof(F) do".into(), 15));
+    assert_eq!(e.far_record_moves(6), Some(8));
+    assert_eq!(e.found.flats[&15].1, ["  Inc(Fields146[1]);"]);
 }
 
 fn is_call(insn: &MInsn) -> bool {
@@ -147,7 +210,9 @@ impl Engine {
                 return Some(stop);
             }
             if let Some((text, exit, length)) = self.length_test(pos)
+                .or_else(|| self.binary_eof_test(pos))
                 .or_else(|| self.bounded_eof_test(pos))
+                .or_else(|| self.limit_then_eof_test(pos))
                 .or_else(|| self.last_char_test(pos))
                 .or_else(|| self.captured_limit_test(pos))
                 .or_else(|| self.local_word_exit(pos))
@@ -175,6 +240,53 @@ impl Engine {
             }
         }
         self.word_pair_test(pos)
+    }
+
+    // Unlike Text Eof, binary Eof takes a 128-byte file record.
+    fn binary_eof_test(&self, pos: i64) -> Option<Test> {
+        let rows = self.insns.get(pos as usize..pos as usize + 6)?;
+        let (file, _) = crate::m1::text_file_arm(rows, 0)?;
+        if !self.ctx.io_bare || self.standard_files.contains(&file)
+            || !rows[3].reloc || rows[3].raw.len() != 5 || !self.ctx.system_call(&rows[3], "file_eof")
+            || rows[4].raw != [8, 0xc0] || !matches!(rows[5].raw.as_slice(), [0x75, _])
+            || file < 0 && (file > -128 || -file > self.ctx.sub_sp
+                || (file < -128) != (rows[0].raw.len() == 4))
+            || rows.windows(2).any(|p| p[0].end() != p[1].addr)
+            || rows.iter().any(|i| i.reloc && i.far_call.is_none() || self.ctx.unlifted_sites.contains(&i.addr))
+        {
+            return None;
+        }
+        let name = s1b_help::untyped_file_name(&self.ctx, file)?;
+        Some((format!("not Eof({name})"), rows[5].branch_target?, rows[5].end() - rows[0].addr))
+    }
+
+    // A signed limit can short-circuit the file access. Preserve the
+    // signed comparison even when other uses made the counter a Word.
+    fn limit_then_eof_test(&self, pos: i64) -> Option<Test> {
+        let rows = self.insns.get(pos as usize..pos as usize + 8)?;
+        let (disp, limit) = match rows[0].raw.as_slice() {
+            &[0x83, 0x7e, d, n] => (i64::from(d as i8), n as i8),
+            &[0x83, 0xbe, lo, hi, n] => (i64::from(i16::from_le_bytes([lo, hi])), n as i8),
+            _ => return None,
+        };
+        if disp >= 0 || (disp < -128) != (rows[0].raw.len() == 5)
+            || !matches!(rows[1].raw.as_slice(), [0x7d, _])
+            || !matches!(rows[7].raw.as_slice(), [0x75, _])
+            || !self.ctx.io_bare || !rows[5].reloc || rows[5].raw.len() != 5
+            || rows.windows(2).any(|p| p[0].end() != p[1].addr)
+            || rows.iter().any(|i| i.reloc && i.far_call.is_none() || self.ctx.unlifted_sites.contains(&i.addr))
+        {
+            return None;
+        }
+        let (rhs, exit, _) = self.eof_condition(pos + 2)?;
+        if rows[1].branch_target != Some(exit) { return None; }
+        let (name, kind) = self.ctx.frame_locals.get(&-disp)?;
+        let count = match kind.as_str() {
+            "integer" => name.clone(),
+            "word" => format!("Integer({name})"),
+            _ => return None,
+        };
+        Some((format!("({count} < {limit}) and {rhs}"), exit, rows[7].end() - rows[0].addr))
     }
 
     // Both arms of the short-circuit test jump over a near exit. The

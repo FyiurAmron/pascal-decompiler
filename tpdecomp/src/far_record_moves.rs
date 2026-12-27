@@ -173,6 +173,10 @@ impl Engine {
     fn record_move(&self, at: i64, base: &str, setup: &Base) -> Option<(i64, String)> {
         let ins = self.insns.get(at as usize)?;
         match ins.raw.as_slice() {
+            [0x26, 0xfe, disp @ ..] if setup.view.is_some() && at == setup.end => {
+                let dst = field(base, disp, false)?;
+                Some((1, format!("  Inc({dst});")))
+            }
             [0x26, 0xc6, disp @ .., value] => {
                 let dst = field(base, disp, false)?;
                 Some((1, format!("  {dst} := #{value};")))
