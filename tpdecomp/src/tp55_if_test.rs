@@ -38,18 +38,32 @@ pub(crate) fn operands(code: &[MInsn]) -> Option<(usize, String, String)> {
         [0x8b, modrm, disp @ ..] if modrm & 0x38 == 0 => memory(*modrm, disp)?,
         _ => return None,
     };
-    let [0x3b, modrm, disp @ ..] = code.get(1)?.raw.as_slice() else { return None };
+    let (n, left) = match code.get(1)?.raw.as_slice() {
+        [0x48] => (2, format!("{left} - 1")),
+        [0x40] => (2, format!("{left} + 1")),
+        _ => (1, left),
+    };
+    let [0x3b, modrm, disp @ ..] = code.get(n)?.raw.as_slice() else { return None };
     if modrm & 0x38 != 0 {
         return None;
     }
-    Some((2, left, memory(*modrm, disp)?))
+    Some((n + 1, left, memory(*modrm, disp)?))
 }
 
 /// Return (consumed instructions, fallthrough expression, forward skip address).
 /// The caller checks the destination against the enclosing block and supplies
 /// Integer declarations. Equality alone does not distinguish Integer from Word.
 pub fn condition(code: &[MInsn]) -> Option<(usize, String, i64)> {
-    let (n, left, right) = operands(code)?;
+    let absolute = code.get(1).is_some_and(|i| i.raw == [9, 0xc0]);
+    let (n, left, right) = if absolute {
+        let (_, value) = crate::tp55_context::word(code)?;
+        let [_, _, sign, neg, cmp, ..] = code else { return None };
+        let [0x3d, lo, hi] = *cmp.raw.as_slice() else { return None };
+        if sign.raw != [0x79, 2] || neg.raw != [0xf7, 0xd8] || sign.branch_target != Some(cmp.addr) {
+            return None;
+        }
+        (5, format!("Abs({value})"), i16::from_le_bytes([lo,hi]).to_string())
+    } else { operands(code)? };
     let jump = code.get(n)?;
     let mut next = code[0].addr;
     for insn in &code[..=n] {
@@ -60,7 +74,7 @@ pub fn condition(code: &[MInsn]) -> Option<(usize, String, i64)> {
         }
         next = insn.end();
     }
-    if code[..n].iter().any(|i| i.branch_target.is_some()) {
+    if code[..n].iter().enumerate().any(|(j,i)| i.branch_target.is_some() && !(absolute && j == 2)) {
         return None;
     }
     let &[opcode, disp] = jump.raw.as_slice() else { return None };

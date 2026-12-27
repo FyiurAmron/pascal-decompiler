@@ -69,7 +69,11 @@ fn straight_line(code: &[MInsn]) -> bool {
 /// Match a leading AX calculation, leaving the following store or push to
 /// the caller. A plain load alone belongs to the scalar matcher.
 pub fn expression(code: &[MInsn]) -> Option<(usize, String)> {
-    let (mut n, mut text) = word(code)?;
+    let (mut n, mut text) = if code.get(1).is_some_and(|i| i.raw == [0x30, 0xe4])
+        && matches!(code[0].raw.as_slice(), [0x8a, 0x86, _, _])
+    {
+        (2, format!("Ord({})", memory(0x86, &code[0].raw[2..])?))
+    } else { word(code)? };
     let initial = n;
     if let Some((used, value)) = crate::tp55_divmod::expression(code) {
         n = used;
@@ -90,12 +94,31 @@ pub fn expression(code: &[MInsn]) -> Option<(usize, String)> {
             n += 1;
             continue;
         }
-        if rest.first().is_some_and(|i| i.raw == [0x8b, 0xd0]) {
-            // TP saves a calculated right operand in DX before loading AX.
-            let (len, lhs) = word(&rest[1..])?;
+        if let Some([0x8b, reg @ (0xd0 | 0xd8)]) = rest.first().map(|i| i.raw.as_slice()) {
+            // TP saves a right operand in DX, or BX if DX is needed
+            // by another subexpression. Only shifts preserve both.
+            let (mut len, mut lhs) = word(&rest[1..])?;
+            let mut add = false;
+            while len < 10 {
+                let part = &rest[len + 1..];
+                let Some((width, op, rhs)) = operation(part) else { break };
+                if part[..width].iter().any(|i| i.raw.first() == Some(&0xf7)) { return None; }
+                if add && op == "*" { lhs = format!("({lhs})"); }
+                if op == "shr" { return None; }
+                lhs.push_str(&format!(" {op} {rhs}"));
+                add = op != "*";
+                len += width;
+            }
+            if *reg == 0xd8 && rest.get(len + 1)?.raw == [0x8b, 0xd0] {
+                let (_, base) = word(&rest[len + 2..])?;
+                if rest.get(len + 3)?.raw != [0x2b, 0xc2] { return None; }
+                lhs = format!("{base} - ({lhs})");
+                len += 3;
+            }
+            let rm = if *reg == 0xd0 { 0xc2 } else { 0xc3 };
             let op = match rest.get(len + 1)?.raw.as_slice() {
-                [0x2b, 0xc2] => "-",
-                [0x03, 0xc2] => "+",
+                [0x2b, r] if *r == rm => "-",
+                [0x03, r] if *r == rm => "+",
                 _ => return None,
             };
             text = format!("{lhs} {op} ({text})");

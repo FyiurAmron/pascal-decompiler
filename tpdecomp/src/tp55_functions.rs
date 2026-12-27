@@ -60,6 +60,23 @@ pub fn condition(code: &[MInsn], ctx: &Facts) -> Option<(usize, String, i64)> {
     let call = &code[f.count - 1];
     let callee = call.branch_target?;
     let [test, jump, rest @ ..] = code.get(f.count..)? else { return None };
+    if ctx.results.get(&callee) == Some(&"Integer") && test.addr == call.end()
+        && jump.addr == test.end() && !test.reloc && !jump.reloc && test.branch_target.is_none()
+    {
+        let [0x3b, 0x46, disp] = *test.raw.as_slice() else { return None };
+        let [op, d @ 1..=127] = *jump.raw.as_slice() else { return None };
+        let rhs = match i16::from(disp as i8) {
+            off @ ..=-2 => format!("L{:04X}", -off),
+            off @ 4.. => format!("A{off:04X}"),
+            _ => return None,
+        };
+        let relation = match op {
+            0x7d => "<", 0x7e => ">", 0x75 => "=", 0x74 => "<>", _ => return None,
+        };
+        let target = jump.end() + i64::from(d);
+        return (target <= 0xffff && jump.branch_target == Some(target))
+            .then(|| (f.count + 2, format!("{} {relation} {rhs}", f.text), target));
+    }
     if ctx.results.get(&callee) != Some(&"Boolean") || test.raw != [0x08, 0xc0]
         || test.addr != call.end() || test.reloc || test.branch_target.is_some()
         || test.far_call.is_some() || jump.addr != test.end()

@@ -5,6 +5,10 @@ use crate::s6::MInsn;
 // PUSH r/m16 uses /6, unlike the /0 MOV AX load in tp55_indexed.
 // Retain the same lower-bound bias in the encoded DS displacement.
 fn indexed_push(arg: &[MInsn]) -> Option<String> {
+    if let Some((n, pair, _)) = crate::tp55_grid::indices(arg) {
+        let [0xff, 0xb5, lo, hi] = *arg.get(n)?.raw.as_slice() else { return None };
+        return (n + 1 == arg.len()).then(|| format!("Grid{:04X}[{pair}]", u16::from_le_bytes([lo, hi])));
+    }
     let [load, shift, push] = arg else { return None };
     let [0xff, 0xb5, lo, hi] = *push.raw.as_slice() else { return None };
     if shift.raw != [0xd1, 0xe7] {

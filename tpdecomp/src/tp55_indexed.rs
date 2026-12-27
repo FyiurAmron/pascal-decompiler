@@ -55,6 +55,15 @@ fn destination(insn: &MInsn) -> Option<String> {
 
 /// A direct word index, SHL DI,1 and a load into AX.
 pub fn expression(code: &[MInsn]) -> Option<(usize, String)> {
+    if let [_, step, mov, shift, load, ..] = code {
+        if matches!(step.raw.as_slice(), [0x40 | 0x48]) && mov.raw == [0x8b, 0xf8]
+            && shift.raw == [0xd1, 0xe7] && straight(&code[..5])
+        {
+            let (_, base) = word(code)?;
+            let op = if step.raw == [0x40] { "+" } else { "-" };
+            return Some((5, cell(load.raw.strip_prefix(&[0x8b])?, &format!("{base} {op} 1"))?));
+        }
+    }
     let prefix = code.get(..3)?;
     let operand = prefix[2].raw.strip_prefix(&[0x8B])?;
     let name = index(prefix)?;
@@ -86,11 +95,11 @@ fn assignment(code: &[MInsn]) -> Option<(usize, String)> {
                 (4, cell(operand, &name)?, "0".into())
             }
             // The RHS stays in DX while AX computes the adjacent index.
-            [0x8B, 0x95, lo, hi] => {
+            [0x8B, mode @ (0x95 | 0x53 | 0x93), disp @ ..] => {
                 let (1, other) = word(&code[3..])? else { return None };
                 let [step, mov, shift, store, ..] = code.get(4..)? else { return None };
                 if other != name || mov.raw != [0x8B, 0xF8] || shift.raw != [0xD1, 0xE7]
-                    || store.raw != [0x89, 0x95, *lo, *hi]
+                    || store.raw.first() != Some(&0x89) || store.raw[1..] != next.raw[1..]
                 {
                     return None;
                 }
@@ -99,7 +108,11 @@ fn assignment(code: &[MInsn]) -> Option<(usize, String)> {
                     [0x48] => '-',
                     _ => return None,
                 };
-                let base = u16::from_le_bytes([*lo, *hi]);
+                let base = match (*mode, disp) {
+                    (0x53, &[d]) => i16::from(d as i8) as u16,
+                    (0x93 | 0x95, &[lo, hi]) => u16::from_le_bytes([lo, hi]),
+                    _ => return None,
+                };
                 (8, format!("W{base:04X}[{name} {op} 1]"), format!("W{base:04X}[{name}]"))
             }
             _ => return None,

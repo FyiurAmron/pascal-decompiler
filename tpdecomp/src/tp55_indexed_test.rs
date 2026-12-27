@@ -36,10 +36,22 @@ fn indexed(code: &[MInsn], immediate: bool) -> Option<(String, Option<i16>)> {
 
 /// Return the fallthrough predicate and the address skipped to on failure.
 pub fn condition(code: &[MInsn], _ctx: &Facts) -> Option<(usize, String, i64)> {
-    let (n, lhs, rhs) = if let Some((n, lhs)) = crate::tp55_math::expression(code)
-        .or_else(|| word(code)).or_else(|| crate::tp55_indexed::expression(code)) {
+    let (n, lhs, rhs) = if let Some((n, lhs)) = crate::tp55_indexed::expression(code) {
+        match *code.get(n)?.raw.as_slice() {
+            [0x3b, 0x46, d @ 128..=254] => (n + 1, lhs, format!("L{:04X}", -i16::from(d as i8))),
+            _ => (n + 3, lhs, indexed(&code[n..], false)?.0),
+        }
+    } else if let Some((n, lhs)) = crate::tp55_math::expression(code).or_else(|| word(code)) {
         let (rhs, _) = indexed(&code[n..], false)?;
         (n + 3, lhs, rhs)
+    } else if code.get(2).is_some_and(|i| i.raw == [0xd3, 0xe7]) {
+        let [load, bits, _, cmp, ..] = code else { return None };
+        let [0xb1, power @ 2..=14] = *bits.raw.as_slice() else { return None };
+        let [0x83, 0xbd, lo, hi, value] = *cmp.raw.as_slice() else { return None };
+        let index = crate::tp55_real_store::index(&load.raw)?;
+        let base = u16::from_le_bytes([lo, hi]);
+        let stride = 1 << (power - 1);
+        (4, format!("W{base:04X}[{index} * {stride}]"), (value as i8).to_string())
     } else {
         let (lhs, value) = indexed(code, true)?;
         (3, lhs, value?.to_string())
