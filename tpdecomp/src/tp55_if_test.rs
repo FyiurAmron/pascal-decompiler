@@ -22,7 +22,7 @@ fn memory(modrm: u8, displacement: &[u8]) -> Option<String> {
     }
 }
 
-fn operands(code: &[MInsn]) -> Option<(usize, String, String)> {
+pub(crate) fn operands(code: &[MInsn]) -> Option<(usize, String, String)> {
     let left = match code.first()?.raw.as_slice() {
         [op @ (0x81 | 0x83), modrm, rest @ ..] if modrm & 0x38 == 0x38 => {
             let size = if *op == 0x83 { 1 } else { 2 };

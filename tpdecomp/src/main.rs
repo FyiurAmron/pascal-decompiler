@@ -411,10 +411,15 @@ fn run_args(args: &[OsString]) -> Result<(), String> {
             }
             if info.version.as_deref() == Some("5.5") {
                 let mut progress = Progress::new(path, verbose);
-                let (source, map) = tpdecomp_rs::main_text::project_55(&data, path, comments)?;
+                let (source, map, units) = tpdecomp_rs::main_text::project_files_55(&data, path, comments)?;
                 std::fs::create_dir_all(directory).map_err(|error| format!("{}: {error}", directory.display()))?;
                 remove_exact_record(directory)?;
                 let output = directory.join(tpdecomp_rs::exe_bundle::main_program_file(path));
+                for (file, unit) in units {
+                    if directory.join(&file) != output {
+                        write_source(&unit, Some(&directory.join(file)))?;
+                    }
+                }
                 write_source(&source, Some(&output))?;
                 std::fs::write(directory.join("segments.txt"), map).map_err(|error| error.to_string())?;
                 eprintln!("tpdecomp: TP 5.5 partial listing; units and relocations unresolved, no link verification");

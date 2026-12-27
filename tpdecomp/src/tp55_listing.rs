@@ -7,14 +7,15 @@ use crate::mz::Mz;
 use crate::s6::MInsn;
 use crate::tp55_procs::Procedure;
 use crate::tp55_result::{result_load_width, result_type};
+use crate::tp55_context::Facts;
 
 #[derive(Default)]
 struct Context {
     procedures: BTreeMap<i64, usize>,
     functions: BTreeMap<i64, &'static str>,
-    far: BTreeMap<(i64, i64), usize>,
-    names: BTreeMap<(i64, i64), &'static str>,
-    strings: BTreeSet<(i64, i64)>,
+    facts: Facts,
+    graph: BTreeSet<i64>,
+    unit: Option<i64>,
 }
 
 // A four-byte slot alone could be any pointer. Require the callee to
@@ -37,8 +38,12 @@ fn copies_string(exe: &Mz, system: Option<i64>, bytes: &[u8], offset: usize) -> 
 impl Context {
     fn new(exe: &Mz, main: &MainCode, procs: &[Procedure]) -> Self {
         let mut ctx = Self::default();
+        ctx.facts.system = main.system_segment;
+        ctx.facts.data.clone_from(&main.pre_entry);
         for p in procs {
+            ctx.facts.near.insert(p.start, (p.pop / 2) as usize);
             if let Some(result) = result_type(&p.code) {
+                ctx.facts.results.insert(p.start, result);
                 if p.pop == 0 {
                     ctx.functions.insert(p.start, result);
                 }
@@ -49,24 +54,49 @@ impl Context {
         let targets: BTreeSet<_> = procs.iter().flat_map(|p| &p.code)
             .filter(|i| i.reloc).filter_map(|i| i.far_call).collect();
         for (start, end) in exe.relocation_segment_ranges() {
-            if start == exe.cs || Some(start) == main.system_segment {
+            if start == exe.cs {
                 continue;
             }
             let bytes = &exe.image[start as usize * 16..(end as usize * 16).min(exe.image.len())];
-            let names = crate::tp55_crt::crt_names(bytes);
+            if Some(start) == main.system_segment {
+                ctx.facts.helpers = crate::tp55_helpers::helper_names(bytes);
+                for (off, shape) in crate::helpers::runtime_shape_offsets(bytes) {
+                    if let Some(name) = ["real_add", "real_sub", "real_mul", "real_div", "real_trunc",
+                        "random_limit", "randomize", "halt", "str_of_long", "str_of_char", "str_copy", "str_append", "str_delete"]
+                        .into_iter().find(|&n| n == shape.name)
+                    {
+                        ctx.facts.helpers.entry(off).or_insert(name);
+                    }
+                }
+                ctx.facts.helpers.extend(crate::tp55_heap::heap_names(bytes));
+                ctx.facts.helpers.extend(crate::tp55_char_set::set_names(bytes));
+                ctx.facts.helpers.extend(crate::tp55_random::random_names(bytes));
+                ctx.facts.helpers.extend(crate::tp55_str_store::string_names(bytes));
+                ctx.facts.helpers.extend(crate::tp55_str_format::format_names(bytes));
+                continue;
+            }
+            let mut names = crate::tp55_crt::crt_names(bytes);
+            if names.is_empty() {
+                names = crate::tp55_graph::graph_names(bytes);
+                if !names.is_empty() {
+                    ctx.graph.insert(start);
+                }
+            }
+            ctx.facts.names.extend(names.iter().map(|(&off, &name)| ((start, off), name)));
             for &(seg, off) in targets.range((start, 0)..=(start, 0xffff)) {
                 if let Some(&name) = names.get(&off) {
-                    ctx.names.insert((seg, off), name);
+                    ctx.facts.names.insert((seg, off), name);
                     if !matches!(name, "Delay" | "Sound" | "NoSound" | "ClrScr" | "ClrEol"
-                        | "InsLine" | "DelLine" | "GotoXY" | "Window" | "NormVideo" | "HighVideo" | "LowVideo")
+                        | "InsLine" | "DelLine" | "GotoXY" | "Window" | "NormVideo" | "HighVideo" | "LowVideo"
+                        | "CloseGraph" | "ClearDevice" | "Rectangle" | "SetFillStyle" | "Line" | "Bar" | "SetColor")
                     {
                         continue;
                     }
                 }
                 if let Some(n) = crate::tp55_far_pop::far_pop(bytes, off).filter(|n| n % 2 == 0) {
-                    ctx.far.insert((seg, off), (n / 2) as usize);
+                    ctx.facts.far.insert((seg, off), (n / 2) as usize);
                     if n >= 4 && copies_string(exe, main.system_segment, bytes, off as usize) {
-                        ctx.strings.insert((seg, off));
+                        ctx.facts.strings.insert((seg, off));
                     }
                 }
             }
@@ -74,7 +104,8 @@ impl Context {
         ctx
     }
 
-    fn literal_call(&self, code: &[MInsn], pool: &BTreeMap<i64, String>) -> Option<(usize, String)> {
+    fn literal_call(&self, code: &[MInsn]) -> Option<(usize, String)> {
+        let pool = &self.facts.pool;
         if pool.is_empty() {
             return None;
         }
@@ -86,56 +117,163 @@ impl Context {
             return None;
         }
         let target = call.far_call?;
-        let mut args = crate::tp55_calls::arguments(prefix)?;
-        if !self.strings.contains(&target) || args.len() + 2 != *self.far.get(&target)? {
+        let mut args = crate::tp55_arg_math::arguments(prefix)?;
+        if !self.facts.strings.contains(&target) || args.len() + 2 != *self.facts.far.get(&target)? {
             return None;
         }
         args.push(pool.get(&i64::from(u16::from_le_bytes([lo, hi])))?.clone());
         Some((last + 1, format!("U{:04X}.P{:04X}({});", target.0, target.1, args.join(", "))))
     }
 
+    fn computed_call(&self, code: &[MInsn]) -> Option<(usize, String)> {
+        let last = code.iter().take(64).position(|i| i.reloc || i.branch_target.is_some())?;
+        if last == 0 { return None; }
+        let call = &code[last];
+        let (name, count) = match (call.raw.as_slice(), call.reloc, call.branch_target, call.far_call) {
+            ([0xe8, _, _], false, Some(target), None) =>
+                (format!("P{target:04X}"), *self.procedures.get(&target)?),
+            ([0x9a, ..], true, None, Some((seg, off))) =>
+                (format!("U{seg:04X}.P{off:04X}"), *self.facts.far.get(&(seg, off))?),
+            _ => return None,
+        };
+        let args = crate::tp55_arg_math::arguments(&code[..last])?;
+        (args.len() == count).then(|| (last + 1, format!("{name}({});", args.join(", "))))
+    }
+
+    fn condition(&self, code: &[MInsn]) -> Option<(usize, String, i64)> {
+        crate::tp55_if_test::condition(code)
+            .or_else(|| crate::tp55_byte_test::condition(code, &self.facts))
+            .or_else(|| crate::tp55_file_result::condition(code, &self.facts))
+            .or_else(|| crate::tp55_char_set::condition(code, &self.facts))
+            .or_else(|| crate::tp55_keyboard::condition(code, &self.facts))
+    }
+
     fn statement(&self, code: &[MInsn]) -> Option<(usize, String)> {
-        if let Some(found) = crate::tp55_scalar::assignment(code)
+        let (count, text) = self.match_statement(code)?;
+        let last = &code[count - 1];
+        if (last.raw.first() == Some(&0xe8) || last.far_call.is_some_and(|target|
+            Some(target.0) != self.facts.system && !self.facts.names.contains_key(&target)))
+            && !discarded_ax(&code[count..])
+        {
+            return None;
+        }
+        Some((count, text))
+    }
+
+    fn match_statement(&self, code: &[MInsn]) -> Option<(usize, String)> {
+        if code.is_empty() { return None; }
+        let code = &code[..code.len().min(128)];
+        let facts = &self.facts;
+        let matchers: &[fn(&[MInsn], &Facts) -> Option<(usize, String)>] = &[
+            crate::tp55_keyboard::statement,
+            crate::tp55_graph_init::statement,
+            crate::tp55_heap::statement,
+            crate::tp55_halt::statement,
+            crate::tp55_file_io::statement,
+            crate::tp55_typed_io::statement,
+            crate::tp55_str_store::statement,
+            crate::tp55_str_format::statement,
+            crate::tp55_str_calls::statement,
+            crate::tp55_random::statement,
+            crate::tp55_bool_result::statement,
+            crate::tp55_grid_copy::statement,
+            crate::tp55_grid::statement,
+            crate::tp55_indexed::statement,
+            crate::tp55_real_store::statement,
+            crate::tp55_real_ops::statement,
+            crate::tp55_scaled::statement,
+            crate::tp55_sums::statement,
+            crate::tp55_functions::statement,
+            crate::tp55_divmod::statement,
+            crate::tp55_math::statement,
+        ];
+        if let Some(found) = matchers.iter().find_map(|matcher| matcher(code, facts)) {
+            return Some(found);
+        }
+        if let Some(found) = self.literal_call(code)
+            .or_else(|| crate::tp55_scalar::assignment(code))
             .or_else(|| crate::tp55_compare_result::call_result(code, &self.functions))
             .or_else(|| crate::tp55_increment::increment(code))
         {
             return Some(found);
         }
         let (count, mut text) = crate::tp55_calls::direct_call(code, &self.procedures)
-            .or_else(|| crate::tp55_far_calls::direct_far_call(code, &self.far))?;
-        // A caller consuming the return register needs an expression.
-        if let Some(next) = code.get(count) {
-            if !matches!(next.raw.first()?, 0xb0..=0xbf | 0xc6 | 0xc7 | 0xe8 | 0x9a | 0x31 | 0xeb | 0xe9)
-                && !matches!(next.raw.as_slice(), [0xff, 0x36 | 0x76 | 0xb6, ..])
-            {
-                return None;
-            }
-        }
+            .or_else(|| crate::tp55_far_calls::direct_far_call(code, &self.facts.far))
+            .or_else(|| self.computed_call(code))?;
         if let Some((seg, off)) = code[count - 1].far_call {
-            if self.strings.contains(&(seg, off)) {
+            if self.facts.strings.contains(&(seg, off)) {
                 return None;
             }
-            if let Some(name) = self.names.get(&(seg, off)) {
-                text = text.replace(&format!("U{seg:04X}.P{off:04X}"), &format!("Crt.{name}"));
+            if let Some(name) = self.facts.names.get(&(seg, off)) {
+                let unit = if self.graph.contains(&seg) { "Graph" } else { "Crt" };
+                text = text.replace(&format!("U{seg:04X}.P{off:04X}"), &format!("{unit}.{name}"));
             }
         }
         Some((count, text))
     }
 }
 
-fn emit_body(ctx: &Context, p: &Procedure, pool: &BTreeMap<i64, String>, lines: &mut Vec<String>) -> usize {
+// A stack argument setup can leave AX live. In particular MOV CX,imm
+// precedes both shifts of the returned value and signed multiplication.
+fn discarded_ax(code: &[MInsn]) -> bool {
+    for (index, i) in code.iter().take(16).enumerate() {
+        match i.raw.as_slice() {
+            [0xb8 | 0xa1, ..] | [0x31 | 0x33, 0xc0] | [0x8b, 0x06 | 0x46 | 0x86, ..] => return true,
+            [0xe8 | 0x9a, ..] => return true,
+            [0xb9..=0xbf, ..] | [0x51..=0x57 | 0x0e | 0x16 | 0x1e]
+            | [0xc6 | 0xc7 | 0xff, 0x06 | 0x46 | 0x86 | 0x36 | 0x76 | 0xb6, ..] => continue,
+            [0xeb | 0xe9, ..] => {
+                let Some(target) = i.branch_target else { return false };
+                return code[index + 1..].iter().find(|j| j.addr == target)
+                    .is_some_and(|j| matches!(j.raw.as_slice(), [0xb8 | 0xa1, ..] | [0x31, 0xc0]));
+            }
+            _ => return false,
+        }
+    }
+    code.len() <= 16
+}
+
+/// Only the exact result slot at the left of an assignment denotes the
+/// function. In particular a Real result occupies more than one word.
+fn result_statement(statement: String, result: Option<&str>, name: &str) -> String {
+    let prefix = match result {
+        Some("Integer") => "L0002 := ",
+        Some("Boolean" | "Byte") => "L0001 := ",
+        _ => return statement,
+    };
+    let Some(value) = statement.strip_prefix(prefix) else { return statement };
+    let value = match (result, value) {
+        (Some("Boolean"), "0;") => "False;",
+        (Some("Boolean"), "1;") => "True;",
+        _ => value,
+    };
+    format!("{name} := {value}")
+}
+
+fn emit_body(ctx: &Context, p: &Procedure, lines: &mut Vec<String>) -> usize {
     let result = result_type(&p.code);
     let name = format!("P{:04X}", p.start);
+    let string = ctx.unit.is_some_and(|seg| ctx.facts.strings.contains(&(seg, p.start)));
     let params = if p.pop == 0 {
         String::new()
     } else {
-        let args = (0..p.pop / 2).rev().map(|i| format!("A{:04X}", 4 + 2 * i)).collect::<Vec<_>>();
-        format!("({}: Integer)", args.join(", "))
+        let base = if ctx.unit.is_some() { 6 } else { 4 };
+        let first = if string { 2 } else { 0 };
+        let args = (first..p.pop / 2).rev().map(|i| format!("A{:04X}", base + 2 * i)).collect::<Vec<_>>();
+        let mut groups = Vec::new();
+        if !args.is_empty() { groups.push(format!("{}: Integer", args.join(", "))); }
+        if string { groups.push("A0006: String".into()); }
+        format!("({})", groups.join("; "))
     };
     lines.push(match result {
         Some(ty) => format!("function {name}{params}: {ty};"),
         None => format!("procedure {name}{params};"),
     });
+    let vars = crate::tp55_frame_vars::declarations(&p.code, p.locals, result);
+    if !vars.is_empty() {
+        lines.push("var".into());
+        lines.extend(vars.into_iter().map(|s| format!("  {s}")));
+    }
     lines.push("begin".into());
     let body = &p.code[..p.code.len() - result_load_width(&p.code)];
     let targets: BTreeSet<_> = p.code.iter().filter(|i| i.mnemonic != "call")
@@ -143,13 +281,13 @@ fn emit_body(ctx: &Context, p: &Procedure, pool: &BTreeMap<i64, String>, lines: 
     let mut pos = 0;
     let mut pending = Vec::new();
     let mut lifted = 0;
-    let mut loops = Vec::<(usize, usize, i64)>::new();
+    let mut loops = Vec::<(usize, usize, i64, String)>::new();
     while pos < body.len() {
-        if let Some(&(last, end, _)) = loops.last() {
+        if let Some(&(last, end, _, ref close)) = loops.last() {
             if pos == last {
-                lines.extend(crate::main_text::render_data_inline(&pending, "  "));
+                lines.extend(crate::main_text::render_data_inline(&pending, &"  ".repeat(loops.len() + 1)));
                 pending.clear();
-                lines.push(format!("{}end;", "  ".repeat(loops.len())));
+                lines.push(format!("{}{close}", "  ".repeat(loops.len())));
                 loops.pop();
                 pos = end;
                 continue;
@@ -157,52 +295,116 @@ fn emit_body(ctx: &Context, p: &Procedure, pool: &BTreeMap<i64, String>, lines: 
         }
         let indent = "  ".repeat(loops.len() + 1);
         let code = &body[pos..loops.last().map_or(body.len(), |l| l.0)];
-        if let Some((slot, low, high, first, last, end)) = crate::tp55_for_loop::for_loop(code) {
+        let counted = crate::tp55_for_loop::for_loop(code).map(|(slot, low, high, first, last, end)| {
+            (slot, low.to_string(), high.to_string(), first, last, end, low > high)
+        }).or_else(|| crate::tp55_dyn_for::for_loop(code)
+            .map(|(slot, low, high, first, last, end)| (slot, low, high, first, last, end, false)));
+        if let Some((slot, low, high, first, last, end, down)) = counted {
             let inside = code[0].addr + 1..code[end - 1].end();
             let external = body[..pos].iter().chain(&body[pos + end..])
                 .any(|i| i.branch_target.is_some_and(|t| inside.contains(&t)));
             if !external && -slot <= p.locals && loops.len() < 32 && !loops.iter().any(|l| l.2 == slot) {
                 lines.extend(crate::main_text::render_data_inline(&pending, &indent));
                 pending.clear();
-                let direction = if low > high { "downto" } else { "to" };
+                let direction = if down { "downto" } else { "to" };
                 lines.push(format!("{indent}for L{:04X} := {low} {direction} {high} do begin", -slot));
-                loops.push((pos + last, pos + end, slot));
+                loops.push((pos + last, pos + end, slot, "end;".into()));
                 pos += first;
                 lifted += first + end - last;
                 continue;
             }
         }
-        if let Some((n, expr, skip)) = crate::tp55_if_test::condition(code) {
+        let closed = |end: usize| {
+            let inside = code[0].addr + 1..code[end - 1].end();
+            !body[..pos].iter().chain(&body[pos + end..])
+                .any(|i| i.branch_target.is_some_and(|t| inside.contains(&t)))
+        };
+        if loops.len() < 32 && targets.contains(&code[0].addr) {
+            if let Some((last, expr, end)) = crate::tp55_repeat::repeat_loop(code).filter(|x| closed(x.2)) {
+                lines.extend(crate::main_text::render_data_inline(&pending, &indent));
+                pending.clear();
+                lines.push(format!("{indent}repeat"));
+                loops.push((pos + last, pos + end, 0, format!("until {expr};")));
+                lifted += end - last;
+                continue;
+            }
+        }
+        let arm = |mut rest: &[MInsn]| -> Option<Vec<String>> {
+                let mut out = Vec::new();
+                while !rest.is_empty() {
+                    let (n, statement) = ctx.statement(rest)?;
+                    out.push(result_statement(statement, result, &name));
+                    rest = rest.get(n..)?;
+                }
+                Some(out)
+        };
+        if let Some((selector, arms, end)) = crate::tp55_case_arms::case_arms(code).filter(|x| closed(x.2)) {
+            let rendered = arms.iter().map(|(label, first, last)| {
+                Some((label, arm(&code[*first..*last])?))
+            }).collect::<Option<Vec<_>>>();
+            if let Some(rendered) = rendered {
+                lines.extend(crate::main_text::render_data_inline(&pending, &indent));
+                pending.clear();
+                lines.push(format!("{indent}case {selector} of"));
+                for (label, statements) in rendered {
+                    if label.is_empty() {
+                        lines.push(format!("{indent}else"));
+                    } else {
+                        lines.push(format!("{indent}  {label}: begin"));
+                    }
+                    lines.extend(statements.iter().map(|s| format!("{indent}    {s}")));
+                    if !label.is_empty() {
+                        lines.push(format!("{indent}  end;"));
+                    }
+                }
+                lines.push(format!("{indent}end;"));
+                pos += end;
+                lifted += end;
+                continue;
+            }
+        }
+        if let Some((first, expr, last, other, end)) = crate::tp55_if_else::branches(code) {
+            if closed(end) {
+                if let (Some(yes), Some(no)) = (arm(&code[first..last]), arm(&code[other..end])) {
+                    lines.extend(crate::main_text::render_data_inline(&pending, &indent));
+                    pending.clear();
+                    lines.push(format!("{indent}if {expr} then begin"));
+                    lines.extend(yes.iter().map(|s| format!("{indent}  {s}")));
+                    lines.push(format!("{indent}end else begin"));
+                    lines.extend(no.iter().map(|s| format!("{indent}  {s}")));
+                    lines.push(format!("{indent}end;"));
+                    pos += end;
+                    lifted += end;
+                    continue;
+                }
+            }
+        }
+        if let Some((n, expr, skip)) = ctx.condition(code) {
             if let Some((m, statement)) = ctx.statement(&code[n..]) {
                 if code[n + m - 1].end() == skip && !code[1..n + m].iter().any(|i| targets.contains(&i.addr)) {
                     lines.extend(crate::main_text::render_data_inline(&pending, &indent));
                     pending.clear();
                     lines.push(format!("{indent}if {expr} then"));
-                    lines.push(format!("{indent}  {statement}"));
+                    lines.push(format!("{indent}  {}", result_statement(statement, result, &name)));
                     pos += n + m;
                     lifted += n + m;
                     continue;
                 }
             }
         }
-        let found = ctx.literal_call(code, pool).or_else(|| ctx.statement(code)).filter(|(count, _)| {
-            !code[1..*count].iter().any(|i| targets.contains(&i.addr))
+        let found = ctx.statement(code).filter(|(count, _)| {
+            if !code[1..*count].iter().any(|i| targets.contains(&i.addr)) {
+                return true;
+            }
+            // A materialized Boolean contains its own internal branches.
+            let inside = code[0].addr + 1..code[*count - 1].end();
+            !body[..pos].iter().chain(&body[pos + count..])
+                .any(|i| i.branch_target.is_some_and(|t| inside.contains(&t)))
         });
-        if let Some((count, mut statement)) = found {
+        if let Some((count, statement)) = found {
             lines.extend(crate::main_text::render_data_inline(&pending, &indent));
             pending.clear();
-            if let Some(ty) = result {
-                let slot = if ty == "Integer" { "L0002" } else { "L0001" };
-                if let Some(value) = statement.strip_prefix(&format!("{slot} := ")) {
-                    let value = match (ty, value) {
-                        ("Boolean", "0;") => "False;",
-                        ("Boolean", "1;") => "True;",
-                        _ => value,
-                    };
-                    statement = format!("{name} := {value}");
-                }
-            }
-            lines.push(format!("{indent}{statement}"));
+            lines.push(format!("{indent}{}", result_statement(statement, result, &name)));
             lifted += count;
             pos += count;
         } else {
@@ -215,14 +417,93 @@ fn emit_body(ctx: &Context, p: &Procedure, pool: &BTreeMap<i64, String>, lines: 
     lifted
 }
 
-pub(crate) fn emit(exe: &Mz, main: &MainCode, procs: &[Procedure], lines: &mut Vec<String>, map: &mut String) {
-    let ctx = Context::new(exe, main, procs);
-    let checked = crate::tp55_frame::stack_check(main).is_some();
-    if let Some(system) = main.system_segment {
-        if let Some(segment) = exe.image.get(system as usize * 16..) {
-            for (off, name) in crate::tp55_helpers::helper_names(&segment[..segment.len().min(65536)]) {
-                map.push_str(&format!("{system:04X}:{off:04X} System.{name}\n"));
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cx_setup_preserves_a_return_value() {
+        for op in [[0xd3, 0xe0], [0xf7, 0xe9], [0xd3, 0xe8]] {
+            let code = crate::s6::disassemble_rs(&[0xb9, 5, 0, op[0], op[1]], 0, &Default::default());
+            assert!(!discarded_ax(&code));
+        }
+    }
+
+    #[test]
+    fn result_slots_follow_width() {
+        let render = |ty, s: &str| result_statement(s.to_owned(), Some(ty), "F");
+        assert_eq!(render("Boolean", "L0001 := 1;"), "F := True;");
+        assert_eq!(render("Byte", "L0001 := 1;"), "F := 1;");
+        assert_eq!(render("Integer", "L0002 := 2;"), "F := 2;");
+        assert_eq!(render("Real", "L0001 := 1;"), "L0001 := 1;");
+    }
+}
+
+fn unit_sources(exe: &Mz, main: &MainCode, procs: &[Procedure], ctx: &mut Context, map: &mut String)
+    -> BTreeMap<String, String>
+{
+    let mut files = BTreeMap::new();
+    let (Some(system), Some(check)) = (main.system_segment, crate::tp55_frame::stack_check(main))
+        else { return files };
+    let relocs = exe.reloc_linear();
+    // Near addresses are local to the new segment.
+    ctx.procedures.clear();
+    ctx.functions.clear();
+    ctx.facts.near.clear();
+    ctx.facts.results.clear();
+    for (seg, end) in exe.relocation_segment_ranges() {
+        if seg == exe.cs || seg >= system || ctx.facts.names.keys().any(|k| k.0 == seg) {
+            continue;
+        }
+        let entries: BTreeSet<_> = procs.iter().flat_map(|p| &p.code).chain(&main.instructions)
+            .filter(|i| i.reloc).filter_map(|i| i.far_call)
+            .filter_map(|(s, off)| (s == seg).then_some(off)).collect();
+        if entries.is_empty() { continue; }
+        let base = seg * 16;
+        let Some(data) = exe.image.get(base as usize..(end * 16) as usize) else { continue };
+        let local = relocs.iter().filter(|&&at| (base..end * 16).contains(&at))
+            .map(|&at| at - base).collect();
+        let Some(routines) = crate::tp55_unit_spans::routines(data, &local, &entries, system, check)
+            else { continue };
+        if routines.iter().any(|p| p.pop > 128) { continue; }
+        ctx.unit = Some(seg);
+        ctx.facts.data = data.to_vec();
+        let mut lines = vec!["{ Partial TP 5.5 unit listing. Unresolved declarations and relocations. }".into(),
+            format!("unit U{seg:04X};"), "interface".into()];
+        let mut bodies = vec!["implementation".into()];
+        let mut cursor = 0;
+        for p in &routines {
+            ctx.facts.pool = crate::tp55_strings::string_literals(data, cursor, p.start, &p.code)
+                .unwrap_or_default();
+            if cursor < p.start {
+                bodies.push(format!("{{ CS:{cursor:04X} pre-procedure bytes }}"));
+                bodies.extend(crate::main_text::render_data_inline(&data[cursor as usize..p.start as usize], "  "));
             }
+            let header = bodies.len();
+            let count = emit_body(ctx, p, &mut bodies);
+            lines.push(bodies[header].clone());
+            map.push_str(&format!("U{seg:04X}.P{:04X} matched={count} total={}\n", p.start, p.code.len()));
+            cursor = p.end;
+        }
+        lines.extend(bodies);
+        lines.extend(crate::main_text::render_data_inline(&data[cursor as usize..], "  "));
+        lines.push("end.".into());
+        files.insert(format!("U{seg:04X}.PAS"), lines.join("\n") + "\n");
+    }
+    files
+}
+
+pub(crate) fn emit(exe: &Mz, main: &MainCode, procs: &[Procedure], lines: &mut Vec<String>, map: &mut String)
+    -> BTreeMap<String, String>
+{
+    let mut ctx = Context::new(exe, main, procs);
+    let checked = crate::tp55_frame::stack_check(main).is_some();
+    if checked {
+        lines.extend(crate::tp55_records::declarations(main, procs, &ctx.facts));
+    }
+    if let Some(system) = main.system_segment {
+        for (off, name) in &ctx.facts.helpers {
+            map.push_str(&format!("{system:04X}:{off:04X} System.{name}\n"));
         }
     }
     let mut cursor = 0;
@@ -242,7 +523,8 @@ pub(crate) fn emit(exe: &Mz, main: &MainCode, procs: &[Procedure], lines: &mut V
             lines.extend(crate::main_text::render_data_inline(&main.pre_entry[cursor..start], "  "));
         }
         if checked && p.pop <= 128 {
-            let lifted = emit_body(&ctx, p, &pool, lines);
+            ctx.facts.pool = pool;
+            let lifted = emit_body(&ctx, p, lines);
             map.push_str(&format!("P{start:04X} lifted instructions={lifted}\n"));
         } else {
             lines.extend(crate::main_text::render_data_inline(&main.pre_entry[start..end], "  "));
@@ -254,4 +536,5 @@ pub(crate) fn emit(exe: &Mz, main: &MainCode, procs: &[Procedure], lines: &mut V
     for (offset, ty) in crate::tp55_global_refs::globals(&code) {
         map.push_str(&format!("DS:{offset:04X} {ty}\n"));
     }
+    unit_sources(exe, main, procs, &mut ctx, map)
 }

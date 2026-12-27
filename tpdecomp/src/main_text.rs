@@ -30,6 +30,13 @@ pub(crate) fn render_data_inline(data: &[u8], indent: &str) -> Vec<String> {
 /// A TP 5.5 analysis listing. Keep all unlifted code visible and label
 /// address-derived names without claiming to have linked the units.
 pub fn project_55(raw: &[u8], path: &Path, comments: bool) -> Result<(String, String), String> {
+    let (source, map, _) = project_files_55(raw, path, comments)?;
+    Ok((source, map))
+}
+
+pub fn project_files_55(raw: &[u8], path: &Path, comments: bool)
+    -> Result<(String, String, std::collections::BTreeMap<String, String>), String>
+{
     let exe = crate::mz::parse_mz_bytes(raw).map_err(|e| format!("invalid MZ executable: {e:?}"))?;
     let main = decode_main(&exe);
     let mut map = format!("Entry {:04X}:{:04X}, {} relocations\nSegment ranges (paragraphs, end exclusive):\n",
@@ -39,7 +46,7 @@ pub fn project_55(raw: &[u8], path: &Path, comments: bool) -> Result<(String, St
     }
     let fallback = || reconstruct_main_55(raw, path, comments);
     let (Some(split), Some(procs)) = (split_main(&main.instructions, false), crate::tp55_procs::procedures(&main))
-        else { return Ok((fallback()?, map)); };
+        else { return Ok((fallback()?, map, Default::default())); };
     let body = &main.instructions[split.body];
     let mut near = HashMap::new();
     for p in &procs {
@@ -61,15 +68,15 @@ pub fn project_55(raw: &[u8], path: &Path, comments: bool) -> Result<(String, St
         }
     }
     let Some(entry) = crate::tp55_entry::lift_entry_body(body, &near, &far, &bytes)
-        else { return Ok((fallback()?, map)); };
+        else { return Ok((fallback()?, map, Default::default())); };
     let name = crate::artifact::pascal_identifier(path, 'P', "Prog");
     let mut lines = vec!["{ Partial TP 5.5 listing. Unresolved declarations and relocations. }".into(),
         format!("program {name};")];
-    crate::tp55_listing::emit(&exe, &main, &procs, &mut lines, &mut map);
+    let units = crate::tp55_listing::emit(&exe, &main, &procs, &mut lines, &mut map);
     lines.push("begin".into());
     lines.extend(entry);
     lines.push("end.".into());
-    Ok((lines.join("\n") + "\n", map))
+    Ok((lines.join("\n") + "\n", map, units))
 }
 
 /// Reconstruct a TP 5.5 executable using its compiler's INLINE dialect.
