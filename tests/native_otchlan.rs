@@ -411,7 +411,7 @@ mod splice_source {
     #[test]
     fn otchlan_goto_ratchet() {
         super::gotos::assert_gotos(plan(), &[
-            ("OTCHLAN.PAS", 38), ("TPD0D57.PAS", 10), ("TPD13ED.PAS", 23), ("TPD17C6.PAS", 2),
+            ("OTCHLAN.PAS", 38), ("TPD0D57.PAS", 10), ("TPD13ED.PAS", 23), ("TPD17C6.PAS", 1),
         ]);
     }
 

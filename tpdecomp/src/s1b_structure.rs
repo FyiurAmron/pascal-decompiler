@@ -20,6 +20,10 @@ struct Loop {
     exit: i64,
 }
 
+fn innermost(loops: &[Loop], at: i64) -> Option<&Loop> {
+    loops.iter().filter(|row| row.body <= at && at < row.exit).max_by_key(|row| row.body)
+}
+
 /// Rewrite until no goto has a structured spelling left.
 pub(crate) fn structure(engine: &mut Engine) {
     engine.guarded_jumps();
@@ -57,6 +61,7 @@ pub(crate) fn structure(engine: &mut Engine) {
                 changed |= engine.found.gotos.contains_key(&head) && rewrite(engine, head).is_some();
             }
         }
+        changed |= engine.next_pass_jumps();
         changed |= engine.else_arms();
         if !changed {
             break;
@@ -603,16 +608,41 @@ impl Engine {
         self.found.gotos.iter().any(|(&at, row)| at > head && row.0 == top)
     }
 
-    /// Spell a goto to the next test or the exit of its innermost loop.
-    fn loop_transfers(&mut self) {
+    fn loops(&self) -> Vec<Loop> {
         let mut loops: Vec<_> = self.found.fors.values()
             .map(|row| Loop { body: row.0, next: row.1, exit: row.2 }).collect();
         loops.extend(self.found.repeats.iter().map(|(&at, row)| Loop { body: row.0, next: at, exit: row.1 }));
         loops.extend(self.found.conds.iter().filter(|(_, row)| row.1.trim_start().starts_with("while "))
             .map(|(&at, row)| Loop { body: row.2, next: at, exit: row.0 }));
+        loops
+    }
+
+    /// `if C then S else Continue`: S ends with a short jump over the near
+    /// one to the next pass, which no statement row claims.
+    fn next_pass_jumps(&mut self) -> bool {
+        let loops = self.loops();
+        let found: Vec<_> = self.found.gotos.values().filter_map(|&(join, _, at)| {
+            let index = *self.by_addr.get(&at)?;
+            let [skip, jump] = self.insns.get(index as usize - 1..=index as usize)? else { return None };
+            let target = jump.branch_target?;
+            (skip.raw == [0xeb, 3] && !skip.reloc && join == jump.end() && jump.raw.first() == Some(&0xe9)
+                && !jump.reloc && target - join > 127 && !self.consumed.contains(&index)
+                && self.found.fors.values().any(|row| row.1 == target)
+                && innermost(&loops, at).is_some_and(|row| row.next == target))
+                .then(|| (index, at, (target, format!("  goto L{target:04X};"), join)))
+        }).collect();
+        for (index, at, row) in &found {
+            self.consumed.insert(*index);
+            self.found.gotos.insert(*at, row.clone());
+        }
+        !found.is_empty()
+    }
+
+    /// Spell a goto to the next test or the exit of its innermost loop.
+    fn loop_transfers(&mut self) {
+        let loops = self.loops();
         for (&at, (target, statement, _)) in &mut self.found.gotos {
-            let Some(inner) = loops.iter().filter(|row| row.body <= at && at < row.exit).max_by_key(|row| row.body)
-                else { continue };
+            let Some(inner) = innermost(&loops, at) else { continue };
             let transfer = if *target == inner.next {
                 "Continue;"
             } else if *target == inner.exit {
@@ -658,6 +688,42 @@ mod tests {
         e.jumpers.insert(3, vec![14]);
         assert!(!e.else_arms());
         assert!(e.found.gotos.contains_key(&8));
+    }
+
+    #[test]
+    fn a_skipped_jump_to_the_next_pass_is_the_else_arm() {
+        // Offsets: 6 S, 8 skip, 10 Continue, 13 rest, 160 the latch.
+        let mut bytes = vec![0x90; 8];
+        bytes.extend([0xeb, 3, 0xe9, 147, 0]);
+        bytes.extend([0x90; 150]);
+        let sample = || {
+            let mut e = guards(&bytes);
+            e.found.fors.insert(0, (2, 160, 162, "  for I := 1 to 9 do".into(), None, false, None));
+            e.found.conds.insert(3, (10, "  if A then".into(), 6));
+            e.found.gotos.insert(8, (13, "  goto L000D;".into(), 10));
+            e.consumed.insert(e.by_addr[&8]);
+            e
+        };
+        let mut e = sample();
+        structure(&mut e);
+        assert_eq!(e.found.elses[&3], (10, 13, 8));
+        assert_eq!(e.found.gotos.values().map(|row| row.1.as_str()).collect::<Vec<_>>(), ["  Continue;"]);
+        // TPC uses a short jump for up to 127 bytes, so this is no Continue.
+        for (distance, count) in [(127, 0), (128, 1)] {
+            let mut near = bytes.clone();
+            near[11] = distance;
+            let target = 13 + i64::from(distance);
+            let mut e = guards(&near);
+            e.found.fors.insert(0, (2, target, target + 2, "  for I := 1 to 9 do".into(), None, false, None));
+            e.found.gotos.insert(8, (13, "  goto L000D;".into(), 10));
+            e.next_pass_jumps();
+            assert_eq!(e.found.gotos.values().filter(|row| row.0 == target).count(), count, "{distance}");
+        }
+        // Inside another loop the jump does not reach the next pass.
+        let mut e = sample();
+        e.found.repeats.insert(20, (5, 22, "  until B;".into()));
+        structure(&mut e);
+        assert_eq!(e.found.gotos.keys().copied().collect::<Vec<_>>(), [8]);
     }
 
     #[test]
