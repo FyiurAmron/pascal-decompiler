@@ -19,6 +19,8 @@ pub struct BundleFiles {
     pub span_counts: BTreeMap<String, crate::report::SpanCount>,
     pub pre_entry_scan: Option<crate::pre_entry_text::PreEntryScanSummary>,
     pub main_group_metrics: crate::main_text::MainGroupMetrics,
+    /// Original paragraphs of recognized library units that have no source here.
+    pub library_segments: BTreeMap<i64, String>,
     #[doc(hidden)]
     pub low_prefix_trial: Option<Box<BundleFiles>>,
     /// The bytes from DS:0002h that typed constants of a source declare.

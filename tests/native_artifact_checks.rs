@@ -427,10 +427,13 @@ printf '%s\n' "$version" >> "$TEST_COMPILER_LOG"
     fs::set_permissions(backend, fs::Permissions::from_mode(0o700)).unwrap();
     let log = scratch.0.join("compiler.log");
     let mut command = Command::new(env!("CARGO_BIN_EXE_tpdecomp"));
-    for (variable, version) in [("TP70_DIR", "7.0"), ("TP701_DIR", "7.01")] {
+    for (variable, version) in [("TP50_DIR", "5.0"), ("TP55_DIR", "5.5"), ("TP70_DIR", "7.0"), ("TP701_DIR", "7.01")] {
         let compiler = scratch.0.join(version);
         fs::create_dir(&compiler).unwrap();
-        fs::write(compiler.join("TPC.EXE"), format!("{version}\n")).unwrap();
+        // Expecting 5.5 for a 5.0 input tests the fallback.
+        if expected != "5.5" || version != "5.0" {
+            fs::write(compiler.join("TPC.EXE"), format!("{version}\n")).unwrap();
+        }
         command.env(variable, compiler);
     }
     if let Some(toolchains) = toolchains {
@@ -450,10 +453,13 @@ printf '%s\n' "$version" >> "$TEST_COMPILER_LOG"
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{stderr}");
     assert!(output.stdout.is_empty());
-    assert!(stderr.contains("s] analyse: disassembling main code segment"), "{stderr}");
+    if !expected.starts_with("5.") {
+        assert!(stderr.contains("s] analyse: disassembling main code segment"), "{stderr}");
+    }
     assert!(stderr.contains(&format!("s] ledger: verifying bundle (TPC {expected})")), "{stderr}");
     let (_, summary) = stderr.split_once(" bundle files in ").expect("project summary");
-    assert!(summary.contains(&format!("ledger (linked with {expected})")), "{stderr}");
+    let note = if expected == "5.5" { "; the input is from TPC 5.0, which is not installed" } else { "" };
+    assert!(summary.contains(&format!("ledger (linked with {expected}{note})")), "{stderr}");
     if let Some(paragraph) = mismatch {
         let detail = format!("verify: 2 rounds, demoted ['{paragraph:04X}']; escalated: TPD{paragraph:04X}.PAS:");
         assert!(summary.contains(&detail), "{stderr}");
@@ -481,6 +487,90 @@ fn cli_ledger_falls_back_without_detected_toolchain() {
 #[test]
 fn cli_ledger_explicit_toolchains_win() {
     assert_ledger_compiler("DIGIWARR.EXE", Some("7.01"), "7.01", None);
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_ledger_keeps_major_versions_apart() {
+    assert_ledger_compiler("BUBBLE.EXE", None, "5.0", None);
+    assert_ledger_compiler("BUBBLE.EXE", None, "5.5", None);
+    assert_ledger_compiler("BUBBLE.EXE", Some("7.01, 7.0"), "5.0", None);
+    assert_ledger_compiler("DIGIWARR.EXE", Some("5.5, 7.0"), "7.0", None);
+}
+
+#[test]
+fn project_55_without_its_compiler_skips_the_ledger() {
+    let scratch = Scratch::new();
+    let empty = scratch.0.join("empty");
+    fs::create_dir(&empty).unwrap();
+    let project = scratch.0.join("project");
+    // An installed 7.x compiler must not stand in for the missing one.
+    let other = scratch.0.join("tp70");
+    fs::create_dir(&other).unwrap();
+    fs::write(other.join("TPC.EXE"), b"fixture").unwrap();
+    let run = |extra: &[&str]| {
+        let result = Command::new(env!("CARGO_BIN_EXE_tpdecomp"))
+            .env("NO_COLOR", "1").env("TP50_DIR", &empty).env("TP55_DIR", &empty).env("TP70_DIR", &other).env("TP701_DIR", &other)
+            .arg(root().join("corpus/BUBBLE.EXE")).arg("-p").arg(&project).args(extra).output().unwrap();
+        let stderr = String::from_utf8(result.stderr).unwrap();
+        assert!(result.status.success(), "{stderr}");
+        for name in ["BUBBLE.PAS", "U0449.PAS", "segments.txt"] {
+            assert!(project.join(name).is_file(), "{name}");
+        }
+        assert!(stderr.contains("BUBBLE.EXE: 3 bundle files in "), "{stderr}");
+        assert!(!stderr.contains("linked with") && !stderr.contains("byte-perfect"), "{stderr}");
+        assert!(!project.join("byte-perfect.txt").exists());
+        stderr
+    };
+    assert!(run(&[]).contains("ledger skipped: no Turbo Pascal toolchain or compiler backend"));
+    assert!(!run(&["--no-ledger"]).contains("ledger skipped"));
+}
+
+#[test]
+#[ignore = "requires TPC 5.0 and 5.5 with GRAPH.TPU and a compiler backend"]
+fn project_5x_ledger_compares_program_and_library_segments() {
+    let scratch = Scratch::new();
+    let project = scratch.0.join("project");
+    let empty = scratch.0.join("empty");
+    fs::create_dir(&empty).unwrap();
+    let run = |fallback: bool| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_tpdecomp"));
+        command.env("NO_COLOR", "1");
+        if fallback {
+            command.env("TP50_DIR", &empty);
+        }
+        let result = command.arg(root().join("corpus/BUBBLE.EXE")).arg("-p").arg(&project).output().unwrap();
+        let stderr = String::from_utf8(result.stderr).unwrap();
+        assert!(result.status.success(), "{stderr}");
+        stderr
+    };
+    let row = |report: &str, name: &str| report.lines()
+        .find(|line| line.split_whitespace().next() == Some(name)).unwrap_or_else(|| panic!("{name}: {report}"))
+        .split_whitespace().map(str::to_owned).collect::<Vec<_>>();
+    let report = run(false);
+    assert!(report.contains("ledger (linked with 5.0):"), "{report}");
+    for name in ["BUBBLE.PAS", "U0449.PAS", "Graph", "Crt", "System"] {
+        let cells = row(&report, name);
+        assert_eq!((&cells[4], cells[8].as_str(), &cells[9]), (&cells[6], "0", &cells[11]), "{report}");
+        assert_eq!(cells.join(" ").ends_with("[library: stock]"), !name.ends_with(".PAS"), "{report}");
+    }
+    assert!(!report.contains("differing"), "{report}");
+    assert!(report.ends_with("Decompiled byte-perfect.\n"), "{report}");
+    assert!(project.join("byte-perfect.txt").exists());
+
+    // The other compiler's link must replace the exact verdict.
+    let report = run(true);
+    assert!(report.contains("ledger (linked with 5.5; the input is from TPC 5.0, which is not installed):"), "{report}");
+    for name in ["Graph", "System"] {
+        let cells = row(&report, name);
+        assert_ne!(cells[4], cells[6], "{report}");
+        assert!(cells.join(" ").ends_with("[library: differs]"), "{report}");
+    }
+    // The native_bubble control checks these data references individually.
+    assert!(report.lines().any(|line| line.starts_with("  differing BUBBLE.PAS: ")
+        && line.ends_with(" far-call offsets, 364 words by +2")), "{report}");
+    assert!(!report.contains("byte-perfect"), "{report}");
+    assert!(!project.join("byte-perfect.txt").exists());
 }
 
 #[cfg(target_os = "linux")]
@@ -844,7 +934,7 @@ fn offline_project_keeps_stock_calls_and_source_dependencies() {
     let command = || {
         let mut cli = Command::new(&exe);
         cli.current_dir(&scratch.0)
-            .env_remove("TP70_DIR").env_remove("TP701_DIR").env_remove("TP55_DIR")
+            .env_remove("TP70_DIR").env_remove("TP701_DIR").env_remove("TP55_DIR").env_remove("TP50_DIR")
             .env_remove("TPDECOMP_EMU").env("PATH", &scratch.0).env("EMU2_DIR", &scratch.0)
             .arg(&input);
         cli
@@ -924,15 +1014,16 @@ fn invoke_cli(args: &[&std::ffi::OsStr]) -> Output {
 }
 
 #[test]
-fn project_55_reports_unverified_source_and_near_procedures() {
+fn project_55_writes_source_and_near_procedures() {
     let scratch = Scratch::new();
     let input = root().join("corpus/BUBBLE.EXE");
     let dir = scratch.0.join("project");
     fs::create_dir(&dir).unwrap();
     let record = dir.join("byte-perfect.txt");
     fs::write(&record, "stale").unwrap();
-    let result = invoke_cli(&[input.as_os_str(), "-p".as_ref(), dir.as_os_str()]);
-    assert!(String::from_utf8_lossy(&result.stderr).contains("no link verification"));
+    let result = invoke_cli(&[input.as_os_str(), "-p".as_ref(), dir.as_os_str(), "--no-ledger".as_ref()]);
+    let report = String::from_utf8_lossy(&result.stderr);
+    assert!(report.lines().any(|line| line.trim_start().starts_with("U0449.PAS")), "{report}");
     assert!(!record.exists());
     let source = fs::read_to_string(dir.join("BUBBLE.PAS")).unwrap();
     assert!(source.contains("function P0DFC: Boolean;"));

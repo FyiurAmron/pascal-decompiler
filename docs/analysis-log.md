@@ -13579,7 +13579,12 @@ at (8, 0) and (25, 0) throughout and are omitted.
   TPC 5.0 compares a Byte or Ord() case selector in AX and a Char or
   Boolean one in AL. TPC 5.5 uses AL for all of them. The generated
   source had Ord(ReadKey) and Byte selectors, which made six procedures
-  49 bytes longer with 5.0. The CLI does not link 5.0 projects yet.
+  49 bytes longer with 5.0.
+
+  The CLI now detects TP 5.0 from the linked System code and data, links
+  with TPC 5.0 and prints the shared ledger. BUBBLE.EXE rebuilds
+  byte-perfect that way, without the ORIGINALDS switch. The shared helper
+  catalogue names all 39 System routines that BUBBLE calls.
 - 2026-12-28 Synthetic links: P162 and P228 rebuild exactly, which leaves
   36 inexact probe EXEs, two of them without a build (P043, P094). A byte
   constant takes the type that receives it: 'z' for a Char parameter, -7

@@ -197,15 +197,16 @@ pub fn program(lines: &[String], units: &[String], globals: &BTreeMap<i64,&str>)
     Some((out,cursor))
 }
 
-/// Stock TPC 5.5 puts two bytes before the Graph data. When rebuilding
-/// with the earlier runtime, retain that word in the inter-unit gap.
+/// Declare all of the unnamed storage between the program and unit globals.
+/// TPC 5.5 reserves a word at DS:0000h that TPC 5.0 lacks. It moves both
+/// sides alike, so the gap in the input is the gap to declare.
 pub fn unit_gap(source: &mut String, main_end: i64) -> Option<()> {
     let (before,tail) = source.split_once("\nvar\n")?;
     let at = number(tail.strip_prefix("  G")?.split_once(':')?.0)?;
     let gap = at - main_end;
     if !(2..=0x7fff).contains(&gap) || gap % 2 != 0 { return None; }
-    let mut pad = vec!["  {$IFDEF ORIGINALDS}".into(), "  OriginalDSWord: Word;".into(), "  {$ENDIF}".into()];
-    reserve(&mut pad,main_end+2,gap-2);
+    let mut pad = Vec::new();
+    reserve(&mut pad,main_end,gap);
     *source = format!("{before}\nvar\n{}\n{tail}",pad.join("\n"));
     Some(())
 }
@@ -227,6 +228,17 @@ mod tests {
         ].map(str::to_owned);
         assert_eq!(bounds(&input[..4]), BTreeMap::from([("W1234".into(), vec![5])]));
         assert!(bounds(&input)["W1234"].is_empty());
+    }
+
+    #[test]
+    fn unit_gap_declares_every_byte() {
+        let unit = "unit U;\nvar\n  G0706: Integer;\nend.\n";
+        let mut source = unit.to_owned();
+        assert_eq!(unit_gap(&mut source, 0x702), Some(()));
+        assert_eq!(source, "unit U;\nvar\n  Reserved0702: array[1..4] of Byte;\n  G0706: Integer;\nend.\n");
+        let mut source = unit.to_owned();
+        assert_eq!(unit_gap(&mut source, 0x706), None);
+        assert_eq!(source, unit);
     }
 
     #[test]

@@ -14,7 +14,7 @@ const USAGE: &str = "usage: tpdecomp [options] INPUT
   -e, --extract-tpl            extract library units into the project directory
   -m, --only-main              emit the main program without a ledger
   -o, --output FILE            write single-file Pascal output (implies -m)
-  -p, --project-dir DIR        write a TP 7.0 project, TP 5.5 listing or TPU project
+  -p, --project-dir DIR        write an EXE or TPU project
       --config FILE            read settings instead of tpdecomp.ini
       --force-extract-signatures  refresh cached library signatures
       --no-ledger              skip project linking and comparison
@@ -181,15 +181,18 @@ fn verification_summary(report: &tpdecomp_rs::bundle_link::VerificationReport) -
     Some(message)
 }
 
+type Reconstruct<'a> = dyn FnMut(
+    tpdecomp_rs::exe_bundle::ProjectMode<'_>, &mut Progress,
+) -> Result<tpdecomp_rs::bundle_render::BundleFiles, String> + 'a;
+
 fn write_exe_bundle(
-    data: &[u8], path: &Path, root: &Path, directory: &Path, no_ledger: bool, system_names: bool,
-    progress: &mut Progress,
+    data: &[u8], path: &Path, root: &Path, directory: &Path, no_ledger: bool,
+    encode: fn(&str) -> Result<Vec<u8>, String>, reconstruct: &mut Reconstruct<'_>, progress: &mut Progress,
 ) -> Result<(), String> {
     use tpdecomp_rs::bundle_link::{verify_reconstruction, BundleToolchain};
     use tpdecomp_rs::emu::{compiler_units_at, verified_exe_compiler_at};
-    use tpdecomp_rs::exe_bundle::{main_program_file, reconstruct_exe_project, ProjectMode};
+    use tpdecomp_rs::exe_bundle::{main_program_file, ProjectMode};
 
-    let symbols = system_names.then(|| tpdecomp_rs::toolchain::system_symbols_at(root)).flatten();
     let compiler = if no_ledger {
         None
     } else {
@@ -200,6 +203,8 @@ fn write_exe_bundle(
     };
     let mut ledger = None;
     let mut verification = None;
+    let mut differences = Vec::new();
+    let mut image_exact = false;
     progress.log("bundle: reconstructing project");
     let (files, rows, rebuilt) = if let Some((version, compiler)) = compiler {
         let units = compiler_units_at(&compiler);
@@ -213,10 +218,8 @@ fn write_exe_bundle(
                 if !first {
                     progress.log("verify: rebuilding project");
                 }
-                let files = reconstruct_exe_project(
-                    data, path, root, symbols.as_ref(),
-                    ProjectMode::Verify { rejected_aliases: rejected, rtl_unsafe: unsafe_units },
-                    Some(&mut |message| progress.log(message)),
+                let files = reconstruct(
+                    ProjectMode::Verify { rejected_aliases: rejected, rtl_unsafe: unsafe_units }, progress,
                 )?;
                 if first {
                     progress.log(&format!("ledger: verifying bundle (TPC {version})"));
@@ -229,7 +232,14 @@ fn write_exe_bundle(
             Ok(verified) => {
                 let diffs: i64 = verified.verification.rows.iter().filter_map(|row| row.content_diffs).sum();
                 progress.log(&format!("  ledger: {} files, {diffs} diffs", verified.verification.rows.len()));
-                ledger = Some(format!("ledger (linked with {version}):"));
+                let detected = tpdecomp_rs::artifact::detect_default(data).and_then(|info| info.version);
+                ledger = Some(if detected.as_deref() == Some("5.0") && version != "5.0" {
+                    format!("ledger (linked with {version}; the input is from TPC 5.0, which is not installed):")
+                } else {
+                    format!("ledger (linked with {version}):")
+                });
+                differences = verified.verification.differences;
+                image_exact = verified.verification.image_exact && !verified.verification.byte_exact;
                 (verified.files, verified.verification.rows, Some(verified.link.executable))
             }
             Err(failure) => {
@@ -241,19 +251,16 @@ fn write_exe_bundle(
         if !no_ledger {
             ledger = Some("ledger skipped: no Turbo Pascal toolchain or compiler backend".into());
         }
-        let files = reconstruct_exe_project(
-            data, path, root, symbols.as_ref(), ProjectMode::Unlinked, Some(&mut |message| progress.log(message)),
-        )?;
-        (files, Vec::new(), None)
+        (reconstruct(ProjectMode::Unlinked, progress)?, Vec::new(), None)
     };
     progress.log(&format!("emit: {} sources, {} binaries", files.sources.len(), files.binaries.len()));
     std::fs::create_dir_all(directory).map_err(|error| format!("{}: {error}", directory.display()))?;
     remove_exact_record(directory)?;
-    // EXE projects are text files, including the original host filename in
-    // provenance comments. Single-file output and the TPC inputs use Latin-1.
-    for (name, bytes) in files.sources.iter().map(|(name, text)| (name, text.as_bytes()))
-        .chain(files.binaries.iter().map(|(name, contents)| (name, contents.as_slice())))
-    {
+    for (name, text) in &files.sources {
+        let output = directory.join(name);
+        std::fs::write(&output, encode(text)?).map_err(|error| format!("{}: {error}", output.display()))?;
+    }
+    for (name, bytes) in &files.binaries {
         let output = directory.join(name);
         std::fs::write(&output, bytes).map_err(|error| format!("{}: {error}", output.display()))?;
     }
@@ -263,6 +270,12 @@ fn write_exe_bundle(
     }
     let color = progress.color;
     eprint!("{}", report::bundle_table(&files.ledger_files(), &rows, &files.span_counts, color));
+    for line in differences {
+        eprintln!("  differing {line}");
+    }
+    if image_exact {
+        eprintln!("Load image and relocation sites identical; the EXE files differ.");
+    }
     if let Some(bytes) = rebuilt.as_deref().filter(|bytes| *bytes == data) {
         let message = report::byte_perfect(data, bytes, Some(directory), color, "EXE")
             .map_err(|error| format!("{}: {error}", directory.join("byte-perfect.txt").display()))?;
@@ -409,22 +422,11 @@ fn run_args(args: &[OsString]) -> Result<(), String> {
             if only_main {
                 return Err("--only-main and --project-dir cannot be combined".into());
             }
-            if info.version.as_deref() == Some("5.5") {
-                let mut progress = Progress::new(path, verbose);
-                let (source, map, units) = tpdecomp_rs::main_text::project_files_55(&data, path, comments)?;
-                std::fs::create_dir_all(directory).map_err(|error| format!("{}: {error}", directory.display()))?;
-                remove_exact_record(directory)?;
-                let output = directory.join(tpdecomp_rs::exe_bundle::main_program_file(path));
-                for (file, unit) in units {
-                    if directory.join(&file) != output {
-                        write_source(&unit, Some(&directory.join(file)))?;
-                    }
-                }
-                write_source(&source, Some(&output))?;
-                std::fs::write(directory.join("segments.txt"), map).map_err(|error| error.to_string())?;
-                eprintln!("tpdecomp: TP 5.5 project; inferred declarations, no link verification");
-                progress.source_report(&source, Some(&output));
-                return Ok(());
+            if matches!(info.version.as_deref(), Some("5.0" | "5.5")) {
+                // TPC reads Latin-1, so string literals keep their original bytes.
+                return write_exe_bundle(&data, path, &root, directory, no_ledger, source_bytes,
+                    &mut |_, _| tpdecomp_rs::main_text::project_bundle_55(&data, path, comments),
+                    &mut Progress::new(path, verbose));
             }
             if info.version.as_deref() != Some("7.0") {
                 return Err(format!("unsupported/unknown Turbo Pascal version: {}", info.detail));
@@ -432,14 +434,20 @@ fn run_args(args: &[OsString]) -> Result<(), String> {
             let mut progress = Progress::new(path, verbose);
             progress.log("  bundle: scanning for patched units");
             progress.start += offer_stock_patches(&data, &root, (yes || no).then_some(yes));
-            return write_exe_bundle(&data, path, &root, directory, no_ledger, system_names, &mut progress);
+            let symbols = system_names.then(|| tpdecomp_rs::toolchain::system_symbols_at(&root)).flatten();
+            // TP 7.0 projects are UTF-8 text files, including the original host
+            // filename in provenance comments. The TPC inputs use Latin-1.
+            return write_exe_bundle(&data, path, &root, directory, no_ledger, |text| Ok(text.as_bytes().to_vec()),
+                &mut |mode, progress| tpdecomp_rs::exe_bundle::reconstruct_exe_project(
+                    &data, path, &root, symbols.as_ref(), mode, Some(&mut |message| progress.log(message)),
+                ), &mut progress);
         }
         if !(only_main || output.is_some()) {
             return Err("EXE input requires --project-dir or --only-main".into());
         }
         let mut progress = Progress::new(path, verbose);
         let source = match info.version.as_deref() {
-            Some("5.5") => tpdecomp_rs::main_text::reconstruct_main_55(&data, path, comments),
+            Some("5.0" | "5.5") => tpdecomp_rs::main_text::reconstruct_main_55(&data, path, comments),
             Some("7.0") => {
                 let symbols = system_names.then(|| tpdecomp_rs::toolchain::system_symbols_at(&root)).flatten();
                 tpdecomp_rs::exe_bundle::reconstruct_exe_main(
@@ -448,7 +456,7 @@ fn run_args(args: &[OsString]) -> Result<(), String> {
             }
             _ => Err(format!("unsupported/unknown Turbo Pascal version: {}", info.detail)),
         }?;
-        if info.version.as_deref() == Some("5.5") {
+        if matches!(info.version.as_deref(), Some("5.0" | "5.5")) {
             progress.log(&format!("emit: {} PAS lines", source.lines().count()));
         }
         write_source(&source, output.as_deref())?;

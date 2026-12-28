@@ -641,6 +641,19 @@ pub fn build_ledger(
     mapped_segments: impl IntoIterator<Item = (i64, String)>,
     mapped_empty_segments: impl IntoIterator<Item = (String, i64)>,
 ) -> Result<Vec<LedgerRow>, i64> {
+    build_library_ledger(orig_mz, new_mz, bundle, &BTreeMap::new(), mapped_segments, mapped_empty_segments)
+}
+
+/// Also compare recognized library segments with the units linked under
+/// the same names. Their rows carry the unit name without an extension.
+pub fn build_library_ledger(
+    orig_mz: &Mz,
+    new_mz: &Mz,
+    bundle: &IndexMap<String, LedgerFile>,
+    library: &BTreeMap<i64, String>,
+    mapped_segments: impl IntoIterator<Item = (i64, String)>,
+    mapped_empty_segments: impl IntoIterator<Item = (String, i64)>,
+) -> Result<Vec<LedgerRow>, i64> {
     let orig_ranges: HashMap<i64, i64> = orig_mz
         .relocation_segment_ranges()
         .into_iter()
@@ -749,6 +762,10 @@ pub fn build_ledger(
         let orig = para.filter(|p| ctx.orig_ranges.contains_key(p));
         ctx.pair(orig, link, filename);
     }
+    for (&para, name) in library {
+        let link = ctx.by_name.get(&name.to_lowercase()).copied();
+        ctx.pair(Some(para), link, name);
+    }
     let mut paras: Vec<i64> = ctx.by_name.values().copied().collect();
     paras.sort();
     paras.dedup();
@@ -786,6 +803,122 @@ pub fn build_ledger(
         }
     }
     Ok(ctx.rows)
+}
+
+/// How two equally long code segments differ outside relocated words.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct SegmentDifferences {
+    /// Far calls at the same site whose offset words differ.
+    pub far_calls: usize,
+    /// Other differing words, counted by linked minus original value.
+    pub words: BTreeMap<i16, usize>,
+}
+
+impl SegmentDifferences {
+    pub fn between(orig: &[u8], orig_sites: &[i64], new: &[u8], new_sites: &[i64]) -> Option<Self> {
+        if orig.len() != new.len() {
+            return None;
+        }
+        let mut skip = HashSet::new();
+        for &site in orig_sites.iter().chain(new_sites) {
+            skip.extend([site as usize, site as usize + 1]);
+        }
+        let mut found = Self::default();
+        let fresh: HashSet<_> = new_sites.iter().collect();
+        for &site in orig_sites.iter().filter(|site| fresh.contains(site)) {
+            let Some(at) = usize::try_from(site - 3).ok() else { continue };
+            if orig[at] != 0x9A || new[at] != 0x9A || (at..at + 3).any(|byte| skip.contains(&byte)) {
+                continue;
+            }
+            if orig[at + 1..at + 3] != new[at + 1..at + 3] {
+                found.far_calls += 1;
+            }
+            skip.extend([at + 1, at + 2]);
+        }
+        let differs = |at: usize| at < orig.len() && !skip.contains(&at) && orig[at] != new[at];
+        let mut at = 0;
+        while at < orig.len() {
+            if !differs(at) {
+                at += 1;
+                continue;
+            }
+            // The byte after a lone difference can be masked or absent.
+            let word = |data: &[u8]| {
+                let high = if skip.contains(&(at + 1)) { 0 } else { data.get(at + 1).copied().unwrap_or(0) };
+                u16::from_le_bytes([data[at], high])
+            };
+            *found.words.entry(word(new).wrapping_sub(word(orig)) as i16).or_default() += 1;
+            at += 2;
+        }
+        Some(found)
+    }
+
+    /// Name the few most frequent differences and count the rest.
+    pub fn describe(&self) -> String {
+        let mut parts = Vec::new();
+        if self.far_calls > 0 {
+            parts.push(format!("{} far-call offsets", self.far_calls));
+        }
+        let mut words: Vec<_> = self.words.iter().collect();
+        words.sort_by_key(|&(delta, count)| (std::cmp::Reverse(*count), *delta));
+        for (delta, count) in words.iter().take(3) {
+            parts.push(format!("{count} words by {delta:+}"));
+        }
+        let rest: usize = words.iter().skip(3).map(|(_, count)| **count).sum();
+        if rest > 0 {
+            parts.push(format!("{rest} other words"));
+        }
+        parts.join(", ")
+    }
+}
+
+/// Describe the differences left in a source or library row of unchanged size.
+pub fn row_differences(
+    orig_mz: &Mz, new_mz: &Mz, bundle: &IndexMap<String, LedgerFile>, library: &BTreeMap<i64, String>,
+    row: &LedgerRow,
+) -> Option<SegmentDifferences> {
+    let size = row.orig_size.filter(|_| row.content_diffs.is_some_and(|diffs| diffs != 0))?;
+    let orig_para = match bundle.get(&row.filename) {
+        None => *library.iter().find(|(_, name)| **name == row.filename)?.0,
+        Some(file) => {
+            let source = file.source()?;
+            if is_program(source) { orig_mz.cs } else {
+                unit_file_re().captures(&row.filename)
+                    .and_then(|caps| i64::from_str_radix(&caps[1], 16).ok())
+                    .or_else(|| origin_paragraph(source))?
+            }
+        }
+    };
+    let segment = |mz: &Mz, para: i64, size: i64| {
+        let base = para.saturating_mul(16);
+        (py_slice(&mz.image, base, base.saturating_add(size)).to_vec(), sites(&mz.relocs, base, size))
+    };
+    let (orig, held) = segment(orig_mz, orig_para, size);
+    let (new, fresh) = segment(new_mz, row.linked_para?, row.linked_size?);
+    SegmentDifferences::between(&orig, &held, &new, &fresh)
+}
+
+#[cfg(all(test, not(feature = "python")))]
+mod segment_difference_tests {
+    use super::SegmentDifferences;
+
+    #[test]
+    fn differences_separate_far_calls_from_moved_words() {
+        // call far 0010:01FE; mov ax, [00FF]; mov byte [0002], 5
+        let orig = [0x9A, 0xFE, 0x01, 0x10, 0, 0xA1, 0xFF, 0, 0xC6, 6, 2, 0, 5];
+        let mut new = orig;
+        new[1..5].copy_from_slice(&[0x34, 0x02, 0x20, 0]);
+        new[6..8].copy_from_slice(&[1, 1]);
+        new[10] = 4;
+        let found = SegmentDifferences::between(&orig, &[3], &new, &[3]).unwrap();
+        assert_eq!((found.far_calls, found.words.clone()), (1, [(2, 2)].into()));
+        assert_eq!(found.describe(), "1 far-call offsets, 2 words by +2");
+        // Real code changes stay visible beside the address changes.
+        new[12] = 9;
+        let found = SegmentDifferences::between(&orig, &[3], &new, &[3]).unwrap();
+        assert_eq!(found.describe(), "1 far-call offsets, 2 words by +2, 1 words by +4");
+        assert_eq!(SegmentDifferences::between(&orig, &[3], &new[..12], &[3]), None);
+    }
 }
 
 #[cfg(feature = "python")]

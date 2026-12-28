@@ -15,7 +15,7 @@ fn linked(files: &BundleFiles, rows: Vec<LedgerRow>) -> VerifiedBundleLink {
     VerifiedBundleLink {
         files: files.clone(),
         link: LinkedBundle { executable: Vec::new(), map: Vec::new(), minted_tpus: Default::default() },
-        verification: BundleVerification { byte_exact: false, rows },
+        verification: BundleVerification { byte_exact: false, image_exact: false, rows, differences: Vec::new() },
     }
 }
 

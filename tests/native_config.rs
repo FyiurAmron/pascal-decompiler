@@ -73,7 +73,7 @@ fn config_interpolation_rejects_invalid_values() {
         ("[DEFAULT]\ncomments=yes\n[compiler]\ntoolchains=7.0\n", "unknown key [compiler] comments"),
         ("[output]\ncomments=%(system_names)s\nsystem_names=nonsense\n",
             "[output] comments must be a boolean (yes/no)"),
-        ("[compiler]\ntoolchains=%%(toolchains)s\n", "unknown toolchain '%(toolchains)s' (known: 7.01, 7.0, 5.5)"),
+        ("[compiler]\ntoolchains=%%(toolchains)s\n", "unknown toolchain '%(toolchains)s' (known: 7.01, 7.0, 5.5, 5.0)"),
         ("[output]\ncomments=%abc\n", "'%' must be followed by '%' or '(', found: '%abc'"),
         ("[output]\ncomments=%(comments)d\n", "bad interpolation variable reference '%(comments)d'"),
         ("[output]\ncomments=%(scalar_bytes)s\nscalar_bytes=%(NO_SUCH)s\n",

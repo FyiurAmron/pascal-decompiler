@@ -9,7 +9,7 @@ prefix="$work/local prefix"
 tools/install.sh --prefix "$prefix"
 cp corpus/BOMBKI/BOMBKI.EXE "$work/"
 cd "$work"
-unset TP55_DIR TP70_DIR TP701_DIR EMU2_DIR TPDECOMP_EMU TPDECOMP_STATIC_DIR
+unset TP50_DIR TP55_DIR TP70_DIR TP701_DIR EMU2_DIR TPDECOMP_EMU TPDECOMP_STATIC_DIR
 export XDG_STATE_HOME="$work/state"
 cli="$prefix/bin/tpdecomp"
 printf 'invalid config\n' > tpdecomp.ini

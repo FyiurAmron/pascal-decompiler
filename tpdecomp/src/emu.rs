@@ -36,6 +36,7 @@ pub fn compiler_dir_at(root: &std::path::Path, version: &str) -> Option<PathBuf>
         "7.0" => ("TP70_DIR", "tp70"),
         "7.01" => ("TP701_DIR", "tp701"),
         "5.5" => ("TP55_DIR", "tp55"),
+        "5.0" => ("TP50_DIR", "tp50"),
         _ => return None,
     };
     let path = std::env::var_os(env_name).filter(|dir| !dir.is_empty())
@@ -49,7 +50,7 @@ pub fn verified_compiler_at(
 ) -> Result<PathBuf, CompileError> {
     let compiler = compiler_dir_at(root, version)
         .ok_or_else(|| missing("the Turbo Pascal compiler is not available"))?;
-    for name in ["TPC.EXE", "TURBO.TPL"] {
+    for name in ["TPC.EXE", "TURBO.TPL", "GRAPH.TPU"] {
         let path = compiler.join(name);
         if path.exists() {
             check_recorded_at(root, &path)?;
@@ -68,6 +69,17 @@ pub fn check_recorded_at(root: &std::path::Path, path: &std::path::Path) -> Resu
     Ok(())
 }
 
+/// Never link an input with a compiler of another major version. The
+/// configured list selects among the 7.x builds. A TP 5.0 input falls back
+/// to the closely related 5.5, which the caller has to report.
+fn eligible_toolchains(data: &[u8], configured: &[&'static str]) -> Vec<&'static str> {
+    match crate::artifact::detect_default(data).and_then(|info| info.version).as_deref() {
+        Some("5.0") => vec!["5.0", "5.5"],
+        Some("5.5") => vec!["5.5"],
+        _ => configured.iter().copied().filter(|version| !matches!(*version, "5.0" | "5.5")).collect(),
+    }
+}
+
 /// Prefer the input's compiler build, then the default verification toolchains.
 pub fn exe_compiler_at(
     root: &std::path::Path, data: &[u8],
@@ -79,7 +91,7 @@ pub fn exe_compiler_at(
 pub fn verified_exe_compiler_at(
     root: &std::path::Path, data: &[u8],
 ) -> Result<Option<(&'static str, PathBuf)>, CompileError> {
-    let toolchains = &crate::config::active().toolchains;
+    let toolchains = &eligible_toolchains(data, &crate::config::active().toolchains);
     let locate = |version: &str| compiler_dir_at(root, version);
     // Without a detected build, prefer the library that System came from.
     let matching = || {
@@ -140,6 +152,21 @@ mod native_ledger_compiler_choice {
     #[test]
     fn ledger_explicit_toolchains_win() {
         assert_eq!(select_exe_compiler(DIGIWARR, &["7.01"], installed), Some(("7.01", ())));
+    }
+
+    #[test]
+    fn ledger_never_mixes_major_versions() {
+        use super::eligible_toolchains;
+        const BUBBLE: &[u8] = include_bytes!("../../corpus/BUBBLE.EXE");
+        const HELLO: &[u8] = include_bytes!("../../tests/fixtures/tp55/HELLO.EXE");
+        for configured in [&DEFAULT_TOOLCHAINS[..], &["7.0"], &["5.5", "7.0"]] {
+            assert_eq!(eligible_toolchains(BUBBLE, configured), ["5.0", "5.5"]);
+            assert_eq!(eligible_toolchains(HELLO, configured), ["5.5"]);
+        }
+        assert_eq!(select_exe_compiler(BUBBLE, &eligible_toolchains(BUBBLE, &DEFAULT_TOOLCHAINS), installed), None);
+        assert_eq!(eligible_toolchains(DIGIWARR, &DEFAULT_TOOLCHAINS), DEFAULT_TOOLCHAINS);
+        assert_eq!(eligible_toolchains(DIGIWARR, &["5.5", "5.0", "7.0"]), ["7.0"]);
+        assert!(eligible_toolchains(OTCHLAN, &["5.5"]).is_empty());
     }
 }
 
@@ -238,7 +265,7 @@ enum Backend {
 fn static_runner(compiler: &std::path::Path) -> Option<PathBuf> {
     let root = PathBuf::from(std::env::var_os("TPDECOMP_STATIC_DIR").filter(|s| !s.is_empty())?);
     let digest = crate::toolchain::file_sha_at(&compiler.join("TPC.EXE")).ok()?;
-    for version in ["55", "70", "701"] {
+    for version in ["50", "55", "70", "701"] {
         let path = root.join(version).join("tpc");
         let Ok(record) = std::fs::read_to_string(path.with_extension("sha256")) else { continue };
         if record.trim().eq_ignore_ascii_case(&digest)

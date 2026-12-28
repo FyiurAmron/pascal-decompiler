@@ -6,7 +6,7 @@ use std::sync::{LazyLock, RwLock};
 use indexmap::IndexMap;
 
 pub const DEFAULT_TOOLCHAINS: [&str; 2] = ["7.01", "7.0"];
-const KNOWN_TOOLCHAINS: [&str; 3] = ["7.01", "7.0", "5.5"];
+const KNOWN_TOOLCHAINS: [&str; 4] = ["7.01", "7.0", "5.5", "5.0"];
 const MAX_INTERPOLATION_DEPTH: usize = 10;
 
 type Options = IndexMap<String, String>;

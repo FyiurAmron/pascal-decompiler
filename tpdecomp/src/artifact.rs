@@ -133,12 +133,75 @@ pub fn pascal_identifier(path: &std::path::Path, digit_prefix: char, fallback: &
 
 /// Classify an input using the bundled Turbo Pascal signatures.
 pub fn detect_default(data: &[u8]) -> Option<Artifact> {
-    detect(
+    let mut artifact = detect(
         data,
         &[(TP70_EXE_SIGNATURE.to_vec(), "7.0".into())],
         b"Runtime error ",
-        &[(b'Q', "7.0".into(), true), (b'6', "5.5".into(), true)],
-    )
+        &[(b'Q', "7.0".into(), true), (b'6', "5.5".into(), true), (b'5', "5.0".into(), true)],
+    )?;
+    if artifact.kind == "exe" && artifact.version.as_deref() == Some("5.5") {
+        if let Some(evidence) = tp50_evidence(data) {
+            artifact.version = Some("5.0".into());
+            artifact.detail = format!("heuristic: no Borland copyright, {evidence}");
+        }
+    }
+    Some(artifact)
+}
+
+/// Find a feature of TP 5.0 links that TP 5.5 does not produce. An input
+/// without any of them can still come from TP 5.0.
+fn tp50_evidence(raw: &[u8]) -> Option<&'static str> {
+    // GetMem stores its result through a var pointer and returns with RETF 6,
+    // followed by run-time error 203. TP 5.5 returns the pointer in DX:AX.
+    const GETMEM: &[u8] = b"\xc4\x7e\x08\x26\x89\x0d\x26\x89\x5d\x02\x5d\xca\x06\x00\x5d\xb8\xcb\x00\xe9";
+    let image = crate::mz::parse_mz_bytes(raw).ok()?;
+    let code = &image.image;
+    let word = |at: usize| Some(usize::from(u16::from_le_bytes([*code.get(at)?, *code.get(at + 1)?])));
+    let entry = usize::try_from(image.cs * 16 + image.ip).ok()?;
+    if *code.get(entry)? != 0x9A {
+        return None;
+    }
+    let start = word(entry + 3)? * 16 + word(entry + 1)?;
+    // mov dx, seg data; mov ds, dx; mov [PrefixSeg], es
+    let [0xBA, _, _, 0x8E, 0xDA, 0x8C, 0x06, ..] = code.get(start..)? else { return None };
+    if memchr::memmem::find(&code[start..], GETMEM).is_some() {
+        return Some("GetMem with a var pointer");
+    }
+    // TP 5.5 reserves a zero word before the first typed constant.
+    if word(word(start + 1)? * 16).is_some_and(|first| first != 0) {
+        return Some("initialized data at DS:0000h");
+    }
+    (word(start + 7)? == 0x30).then_some("PrefixSeg at DS:0030h")
+}
+
+#[cfg(all(test, not(feature = "python")))]
+mod legacy_version_tests {
+    use super::detect_default;
+
+    #[test]
+    fn system_startup_separates_5_0_from_5_5() {
+        let version = |raw: &[u8]| detect_default(raw).unwrap().version;
+        let bubble = include_bytes!("../../corpus/BUBBLE.EXE");
+        assert_eq!(version(bubble).as_deref(), Some("5.0"));
+        assert!(detect_default(bubble).unwrap().detail.starts_with("heuristic:"));
+        for raw in [&include_bytes!("../../tests/fixtures/tp55/EMPTY.EXE")[..],
+            include_bytes!("../../tests/fixtures/tp55/HELLO.EXE")]
+        {
+            assert_eq!(version(raw).as_deref(), Some("5.5"));
+        }
+        assert_eq!(version(include_bytes!("../../corpus/DIGIWARR.EXE")).as_deref(), Some("7.0"));
+        // Each feature is enough on its own. Without any, the version stays
+        // at the broader heuristic.
+        let mut other = bubble.to_vec();
+        let getmem = memchr::memmem::find(&other, b"\x5d\xca\x06\x00\x5d\xb8\xcb\x00").unwrap();
+        other[getmem + 6] ^= 1;
+        assert!(detect_default(&other).unwrap().detail.ends_with("DS:0000h"));
+        let image = crate::mz::parse_mz_bytes(bubble).unwrap();
+        let header = usize::from(u16::from_le_bytes([bubble[8], bubble[9]])) * 16;
+        let data = image.reloc_targets().into_iter().max().unwrap() as usize * 16;
+        other[header + data..header + data + 2].fill(0);
+        assert_eq!(version(&other).as_deref(), Some("5.5"));
+    }
 }
 
 fn bytes_repr(bytes: &[u8]) -> String {

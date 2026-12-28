@@ -1,6 +1,6 @@
 //! Link prepared Pascal sources and retain the compiler's EXE, MAP, and TPU outputs.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::sync::LazyLock;
 
@@ -9,7 +9,7 @@ use regex::Regex;
 
 use crate::bundle_render::BundleFiles;
 use crate::emu::{compile_all, compile_make, CompileError, CompilerBuild};
-use crate::ledger::{build_ledger, LedgerFile, LedgerRow};
+use crate::ledger::{build_library_ledger, LedgerFile, LedgerRow};
 
 pub struct LinkedBundle {
     pub executable: Vec<u8>,
@@ -20,6 +20,10 @@ pub struct LinkedBundle {
 pub struct BundleVerification {
     pub byte_exact: bool,
     pub rows: Vec<LedgerRow>,
+    /// The load image and relocation sites match, whatever the file bytes.
+    pub image_exact: bool,
+    /// Kinds of difference left in rows of unchanged size.
+    pub differences: Vec<String>,
 }
 
 pub struct BundleToolchain<'a> {
@@ -450,6 +454,32 @@ fn apply_tpu_images<'a>(
 mod system_placement_tests;
 
 #[cfg(all(test, not(feature = "python")))]
+mod image_comparison_tests {
+    use super::*;
+
+    #[test]
+    fn respelled_relocations_keep_the_image_but_not_the_file() {
+        let original = include_bytes!("../../corpus/BUBBLE.EXE");
+        let mut linked = LinkedBundle { executable: original.to_vec(), map: Vec::new(), minted_tpus: IndexMap::new() };
+        let check = |linked: &LinkedBundle| {
+            let result = linked.verify(original, &IndexMap::new(), &BTreeMap::new()).unwrap();
+            (result.byte_exact, result.image_exact)
+        };
+        assert_eq!(check(&linked), (true, true));
+        // Move the first entry one paragraph without changing its site.
+        let table = usize::from(u16::from_le_bytes([original[24], original[25]]));
+        let word = |at: usize| u16::from_le_bytes([original[at], original[at + 1]]);
+        let (offset, segment) = (word(table), word(table + 2));
+        let (offset, segment) = if offset >= 16 { (offset - 16, segment + 1) } else { (offset + 16, segment - 1) };
+        linked.executable[table..table + 2].copy_from_slice(&offset.to_le_bytes());
+        linked.executable[table + 2..table + 4].copy_from_slice(&segment.to_le_bytes());
+        assert_eq!(check(&linked), (false, true));
+        linked.executable[table] ^= 1;
+        assert_eq!(check(&linked), (false, false));
+    }
+}
+
+#[cfg(all(test, not(feature = "python")))]
 mod tpu_exclusion_tests {
     use super::*;
     use crate::ledger::{patch_tag_name, shadowed, tpu_source};
@@ -617,14 +647,14 @@ fn link_prepared_bundle(
     provided.sort_unstable_by_key(|(name, _)| *name);
     apply_tpu_images(&mut applied, link.minted_tpus.iter().chain(provided.into_iter()
         .filter(|(name, _)| !link.minted_tpus.contains_key(*name))));
-    let verification = link.verify(original, &applied.ledger_files())?;
+    let verification = link.verify(original, &applied.ledger_files(), &applied.library_segments)?;
     Ok(VerifiedBundleLink { files: applied, link, verification })
 }
 
 impl LinkedBundle {
     /// Compare the complete image and report relocation-aware per-segment differences.
     pub fn verify(
-        &self, original: &[u8], bundle: &IndexMap<String, LedgerFile>,
+        &self, original: &[u8], bundle: &IndexMap<String, LedgerFile>, library: &BTreeMap<i64, String>,
     ) -> Result<BundleVerification, String> {
         let original_mz = crate::mz::parse_mz_bytes(original)
             .map_err(|error| format!("invalid original EXE: {error:?}"))?;
@@ -633,9 +663,18 @@ impl LinkedBundle {
         let map_text: String = self.map.iter().copied().map(char::from).collect();
         let map = crate::mapfile::parse_map_text(&map_text)
             .map_err(|error| format!("invalid linker MAP: {error}"))?;
-        let rows = build_ledger(&original_mz, &linked_mz, bundle, map.segments, map.empty)
+        let rows = build_library_ledger(&original_mz, &linked_mz, bundle, library, map.segments, map.empty)
             .map_err(|paragraph| format!("MAP has no name for paragraph ${paragraph:04X}"))?;
-        Ok(BundleVerification { byte_exact: original == self.executable, rows })
+        let differences = rows.iter().filter_map(|row| {
+            let found = crate::ledger::row_differences(&original_mz, &linked_mz, bundle, library, row)?;
+            Some(format!("{}: {}", row.filename, found.describe()))
+        }).collect();
+        // An entry can name the same site through a different segment.
+        let entry = |mz: &crate::mz::Mz| (mz.cs, mz.ip);
+        let image_exact = original_mz.image == linked_mz.image && entry(&original_mz) == entry(&linked_mz)
+            && original_mz.relocs.len() == linked_mz.relocs.len()
+            && original_mz.reloc_linear() == linked_mz.reloc_linear();
+        Ok(BundleVerification { byte_exact: original == self.executable, image_exact, rows, differences })
     }
 }
 

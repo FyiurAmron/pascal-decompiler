@@ -837,7 +837,7 @@ fn unit_sources(exe: &Mz, main: &MainCode, procs: &[Procedure], ctx: &mut Contex
             ctx.facts.far.insert(target, words);
             if *name == "OutTextXY" { ctx.facts.strings.insert(target); }
         }
-        let mut lines = vec!["{ TP 5.5 unit. Names and storage inferred from machine code. }".into(),
+        let mut lines = vec!["{ TP 5.x unit. Names and storage inferred from machine code. }".into(),
             format!("unit U{seg:04X};"), "interface".into()];
         let mut bodies = vec!["implementation".into()];
         if routines.iter().flat_map(|p| &p.code).any(|i| i.far_call.is_some_and(|(s, _)| ctx.graph.contains(&s))) {

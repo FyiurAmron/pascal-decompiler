@@ -70,11 +70,11 @@ pub fn project_files_55(raw: &[u8], path: &Path, comments: bool)
     let Some(entry) = crate::tp55_entry::lift_entry_body(body, &near, &far, &bytes)
         else { return Ok((fallback()?, map, Default::default())); };
     let name = crate::artifact::pascal_identifier(path, 'P', "Prog");
-    let mut lines = vec!["{ Partial TP 5.5 listing. Unresolved declarations and relocations. }".into(),
+    let mut lines = vec!["{ Partial TP 5.x listing. Unresolved declarations and relocations. }".into(),
         format!("program {name};")];
     let units = crate::tp55_listing::emit(&exe, &main, &procs, &mut lines, &mut map);
     if lines.iter().any(|s| s.starts_with("uses ")) {
-        lines[0] = "{ TP 5.5 program. Names, types and bounds inferred from machine code. }".into();
+        lines[0] = "{ TP 5.x program. Names, types and bounds inferred from machine code. }".into();
     }
     lines.push("begin".into());
     let close = map.lines().find_map(|s| s.strip_suffix(" Graph.CloseGraph"));
@@ -87,6 +87,44 @@ pub fn project_files_55(raw: &[u8], path: &Path, comments: bool)
     Ok((lines.join("\n") + "\n", map, units))
 }
 
+/// Prepare a TP 5.5 project for the shared link and ledger. The bundle holds
+/// the sources, `segments.txt` and the library segments that were recognized.
+pub fn project_bundle_55(raw: &[u8], path: &Path, comments: bool)
+    -> Result<crate::bundle_render::BundleFiles, String>
+{
+    let (source, map, units) = project_files_55(raw, path, comments)?;
+    let exe = crate::mz::parse_mz_bytes(raw).map_err(|e| format!("invalid MZ executable: {e:?}"))?;
+    let system = decode_main(&exe).system_segment;
+    let main = crate::exe_bundle::main_program_file(path);
+    let mut files = crate::bundle_render::BundleFiles::default();
+    files.sources.insert(main.clone(), source);
+    for (start, end) in exe.relocation_segment_ranges() {
+        let name = format!("U{start:04X}");
+        let file = format!("{name}.PAS");
+        if let Some(unit) = units.get(&file).filter(|_| file != main) {
+            // The ledger pairs the unit with its segment through this line.
+            let header = format!("unit {name};\n");
+            let source = unit.replacen(&header, &format!("{header}{{ original paragraph {start:04X}h }}\n"), 1);
+            files.sources.insert(file, source);
+        } else if start != exe.cs {
+            let base = start as usize * 16;
+            let code = exe.image.get(base..(end as usize * 16).min(exe.image.len())).unwrap_or_default();
+            let library = if Some(start) == system {
+                "System"
+            } else if !crate::tp55_crt::crt_names(code).is_empty() {
+                "Crt"
+            } else if !crate::tp55_graph::graph_names(code).is_empty() {
+                "Graph"
+            } else {
+                continue;
+            };
+            files.library_segments.insert(start, library.into());
+        }
+    }
+    files.binaries.insert("segments.txt".into(), map.into_bytes());
+    Ok(files)
+}
+
 /// Reconstruct a TP 5.5 executable using its compiler's INLINE dialect.
 pub fn reconstruct_main_55(raw: &[u8], path: &Path, comments: bool) -> Result<String, String> {
     let exe = crate::mz::parse_mz_bytes(raw).map_err(|error| format!("invalid MZ executable: {error:?}"))?;
@@ -95,7 +133,9 @@ pub fn reconstruct_main_55(raw: &[u8], path: &Path, comments: bool) -> Result<St
     let mut lines = Vec::new();
     if comments {
         let file = path.file_name().unwrap_or_default().to_string_lossy();
-        lines.push(format!("{{ tpdecomp: reconstructed from {file} (Turbo Pascal 5.5) }}"));
+        let version = crate::artifact::detect_default(raw).and_then(|info| info.version);
+        lines.push(format!("{{ tpdecomp: reconstructed from {file} (Turbo Pascal {}) }}",
+            version.as_deref().unwrap_or("5.5")));
         lines.push(if split.is_some() {
             "{ dropped synthetic code: System init call, main frame (push/pop bp), stack check, Halt epilogue }"
         } else {

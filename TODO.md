@@ -5,8 +5,11 @@ No explanations, finished items or narration shall be placed here.
 
 ### BUBBLE.EXE
 
-- Detect TP 5.0, link its projects with TPC 5.0 from the CLI and show
-  them in the ledger. Drop the ORIGINALDS switch for 5.0 output.
+- Move TP 5.x programs to the shared 7.0 pipeline and delete each
+  `tp55_*` matcher that it covers.
+- Recognize the TP 5.5 GetMem form so that the BUBBLE control built with
+  5.5 gives a project that compiles.
+- Raise recovery of the probes in `synthetic_tp5.json`.
 
 ### 1. DIGIWARR disasm
 

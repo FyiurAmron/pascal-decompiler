@@ -15,13 +15,43 @@ fn bubble_pascal_control_matches_main_after_link_address_changes() {
 }
 
 #[test]
-#[ignore = "requires TPC 5.5 with GRAPH.TPU"]
-fn generated_project_recompiles_without_source_substitutions() {
-    let (source, _, units) = tpdecomp_rs::main_text::project_files_55(
-        ORIGINAL, Path::new("BUBBLE.EXE"), false,
-    ).unwrap();
-    assert_eq!(units.len(), 1);
-    check_main(&source, "U0449", &units["U0449.PAS"]);
+#[ignore = "requires TPC 5.0 with GRAPH.TPU"]
+fn control_rebuilds_the_input_with_tpc_5_0() {
+    use tpdecomp_rs::bundle_link::link_bundle;
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let compiler = verified_compiler_at(root, "5.0").unwrap();
+    let work = root.join("build/tmp");
+    std::fs::create_dir_all(&work).unwrap();
+    // TPC 5.0 does not reserve the word that 5.5 puts before the constants.
+    let sprites = include_str!("fixtures/tp55/bubble/ANMSPRT.PAS");
+    let widened = sprites.replace("Reserved0704: Word;", "Reserved0704: array[1..2] of Word;");
+    assert_ne!(sprites, widened);
+    let sources = [("BUBBLE".into(), include_str!("fixtures/tp55/bubble/BUBBLE.PAS").into()),
+        ("ANMSPRT".into(), widened)].into();
+    let linked = link_bundle(&CompilerBuild {
+        compiler: &compiler, units: None, sources: &sources, work_root: &work, timeout: Some(30),
+        objects: Some(&Default::default()), mtimes: &Default::default(),
+    }, "BUBBLE", &Default::default(), &Default::default()).unwrap();
+    let result = linked.verify(ORIGINAL, &Default::default(), &Default::default()).unwrap();
+    assert!(result.byte_exact);
+}
+
+#[test]
+#[ignore = "requires TPC 5.0 with GRAPH.TPU"]
+fn generated_project_rebuilds_the_input() {
+    use tpdecomp_rs::bundle_link::{verify_prepared_bundle, BundleToolchain};
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let files = tpdecomp_rs::main_text::project_bundle_55(ORIGINAL, Path::new("BUBBLE.EXE"), false).unwrap();
+    assert_eq!(files.sources.len(), 2);
+    let compiler = verified_compiler_at(root, "5.0").unwrap();
+    let work = root.join("build/tmp");
+    std::fs::create_dir_all(&work).unwrap();
+    let toolchain = BundleToolchain { compiler: &compiler, units: None, work_root: &work, timeout: Some(30) };
+    let result = verify_prepared_bundle(ORIGINAL, &files, &toolchain).unwrap();
+    assert!(result.verification.byte_exact);
+    assert!(result.verification.differences.is_empty());
 }
 
 fn check_main(program: &str, unit: &str, sprites: &str) {

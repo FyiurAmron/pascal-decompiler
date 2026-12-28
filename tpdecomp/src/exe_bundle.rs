@@ -1528,6 +1528,7 @@ fn reconstruct_bundle_attempt(
         .filter(|(globals, slots)| !globals.is_empty() || !slots.is_empty());
     let mut files = BundleFiles {
         sources, binaries, span_counts, pre_entry_scan, main_group_metrics, low_prefix_trial: None, placed_prefix,
+        library_segments: Default::default(),
         #[cfg(all(test, not(feature = "python")))]
         standard_files: main_symbols.globals.as_ref().map(|globals| globals.standard_files.clone()),
     };

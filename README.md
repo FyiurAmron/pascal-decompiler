@@ -29,19 +29,29 @@ build/target/release/tpdecomp --detect corpus/BOMBKI/BOMBKI.EXE
 build/target/release/tpdecomp corpus/BOMBKI/BOMBKI.EXE -m -v -o build/BOMBKI.PAS
 ```
 
-For TP 5.5 executables, `-p` writes a Pascal project and
+For TP 5.0 and 5.5 executables, `-p` writes a Pascal project and
 `segments.txt` with segment boundaries, procedure offsets, inferred
 storage widths and string literals. Checked far procedures can produce
 additional `Uxxxx.PAS` unit listings. The main and unit counts are
 separate. Recovered statements include array accesses, nested function
 calls, typed file operations, loops and case arms. Incomplete listings
-can contain unresolved names and inline bytes. The CLI skips linking.
+can contain unresolved names and inline bytes. The CLI links the project
+with the matching compiler and prints the same ledger as for TP 7.0.
+`--no-ledger` skips the link.
+
+The two versions are told apart by heuristics in the linked System code
+and data. An input without that evidence is reported as 5.5. If TPC 5.0
+is missing, a 5.0 input links with 5.5 and the ledger says so. The rows
+`Graph`, `Crt` and `System` compare the linked library segments with the
+original ones. `differing` lines classify the bytes left in segments of
+unchanged size.
 
 For `corpus/BUBBLE.EXE`, run `./de.sh BUBBLE.EXE` from `tests/`.
 The generated `build/BUBBLE.EXE/BUBBLE.PAS` and `U0449.PAS` compile
-together with stock TP 5.5 and Graph. The opt-in compiler tests compare
-the result with the [independent Pascal control](tests/fixtures/tp55/bubble/README.md)
-and check the main segment against the original input.
+together with the stock TP 5.0 compiler and Graph unit. The result equals
+the input. The opt-in compiler tests also check an
+[independent Pascal control](tests/fixtures/tp55/bubble/README.md) with
+TPC 5.0 and 5.5.
 
 For a complete TP 7.0 project, use `-p`. Choose a fresh output directory.
 `--no-ledger` skips linking so you can inspect the generated sources
@@ -75,8 +85,8 @@ The installed CLI runs independently of the checkout. To use verification
 tools from `tools/setup_ubuntu.sh --verify`, set these from the checkout:
 
 ```sh
-export TP55_DIR="$PWD/tools/tp55" TP70_DIR="$PWD/tools/tp70"
-export TP701_DIR="$PWD/tools/tp701" EMU2_DIR="$PWD/tools/emu2"
+export TP50_DIR="$PWD/tools/tp50" TP55_DIR="$PWD/tools/tp55"
+export TP70_DIR="$PWD/tools/tp70" TP701_DIR="$PWD/tools/tp701" EMU2_DIR="$PWD/tools/emu2"
 ```
 
 ## Choosing the output
@@ -84,7 +94,7 @@ export TP701_DIR="$PWD/tools/tp701" EMU2_DIR="$PWD/tools/emu2"
 | Input | Options | Result |
 | --- | --- | --- |
 | EXE or TPU | `-d` | Detect the file kind and compiler version. |
-| TP 7.0 EXE | `-p DIR` | Write the main program, units and companions. |
+| EXE | `-p DIR` | Write the main program, units and companions. |
 | EXE | `-m` | Print only the main program, without linking. |
 | EXE or TPU | `-o FILE` | Write one Pascal file. Implies `-m`. |
 | TPU | No output option | Print the unit source. |
@@ -127,10 +137,11 @@ in Pascal source.
 
 The repository provides `tools/extract_bpo70.sh`, `tools/extract_bpo701.sh`
 and `tools/fetch_tp55.sh` to set up the compilers. To use existing compiler
-directories, set `TP70_DIR`, `TP701_DIR` or `TP55_DIR`.
+directories, set `TP70_DIR`, `TP701_DIR`, `TP55_DIR` or `TP50_DIR`.
+The TP 5.0 compiler is in `tools/tp50`.
 
 To use native TPC runners built separately with `stado`, set
-`TPDECOMP_STATIC_DIR` to a trusted directory. Use subdirectories `55`,
+`TPDECOMP_STATIC_DIR` to a trusted directory. Use subdirectories `50`, `55`,
 `70` and `701` for the versions you have. Each contains the executable
 `tpc` and a `tpc.sha256` file holding the SHA-256 of the original `TPC.EXE`
 used to generate that runner. For example, after building the 7.01 runner
@@ -155,7 +166,7 @@ Set `TPDECOMP_EMU` to `static`, `emu2`, `dosbox` or `dosemu` to force a
 backend. Forced static verification requires an image match. A runner
 failure is reported without retrying under an emulator.
 
-For a TP 7.0 project, omit `--no-ledger` to request a link when the
+For an EXE project, omit `--no-ledger` to request a link when the
 toolchain and backend are available. Read the results at three levels:
 
 1. **Source:** The table counts nonblank lines after removing comments.
@@ -171,7 +182,8 @@ toolchain and backend are available. Read the results at three levels:
    do not establish whole-file identity.
 3. **Whole file:** An exact rebuild prints `Decompiled byte-perfect.` and
    writes the original and rebuilt SHA-256 digests to `byte-perfect.txt`
-   in the output directory.
+   in the output directory. If only the file differs, for example in how
+   relocation entries are written, the CLI reports an identical load image.
 
 For eligible TP 7.0 TPU inputs, the CLI automatically tries the checksum
 solver when TPC 7.0 and a backend are available. Use `--no-solve` for plain
@@ -209,7 +221,8 @@ toolchains = 7.01, 7.0
   or `same-line`.
 - `solve_checksums` is the library default. The CLI applies the TPU policy
   above.
-- `toolchains` lists the compilers to try for project links, in order.
+- `toolchains` lists the compilers to try for TP 7.x project links, in order.
+  TP 5.0 and 5.5 inputs select their own compiler.
 
 ## Tests
 
