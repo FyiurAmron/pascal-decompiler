@@ -1280,7 +1280,7 @@ fn one_sided_boolean_result_on_both_native_routes() {
         for line in ["    if G31EA[L259].F0001 > 100 then G31EA[L259].F0001 := 100;\n",
             "(G31EA[L259].F0001 < 100) and (L261 = 1) then begin\n",
             "    if G31EA[L516].F0001 < 75 then begin\n",
-            "    G31EA[L257].F0001 := 1;\n", "G31EA[L1].F0021 := 0;\n"] {
+            "    G31EA[L257].F0001 := 1;\n", "G31EA[L1].F0021 := False;\n"] {
             assert!(unit.contains(line), "{line}");
         }
     }

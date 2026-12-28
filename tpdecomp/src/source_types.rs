@@ -257,6 +257,91 @@ impl<'a> Model<'a> {
         }).collect()
     }
 
+    /// The byte fields of the record types and every use of each. A field
+    /// is left out if one use of its name has an unknown record type.
+    fn byte_fields(&self) -> Vec<(Declared, Vec<(usize, Range<usize>)>)> {
+        static RECORD: LazyLock<Regex> = LazyLock::new(|| regex(r"(?m)^  (\w+) = record\n((?:    .*\n)*)  end;$"));
+        static FIELD: LazyLock<Regex> = LazyLock::new(|| regex(r"(?m)^    (F[0-9A-F]+): (\w+);$"));
+        static POINTER: LazyLock<Regex> = LazyLock::new(|| regex(r"(?m)^  (\w+) = \^(\w+);$"));
+        static UNIT: LazyLock<Regex> = LazyLock::new(|| regex(r"(?m)^unit (\w+);$"));
+        let mut fields: IndexMap<(String, String), Declared> = IndexMap::new();
+        let mut declarations = HashSet::new();
+        let mut unknown: HashSet<String> = HashSet::new();
+        let (mut pointers, mut units) = (HashMap::new(), HashSet::new());
+        for (file, code) in self.blanks.iter().enumerate() {
+            pointers.extend(POINTER.captures_iter(code).map(|found| (found[1].to_owned(), found[2].to_owned())));
+            units.extend(UNIT.captures_iter(code).map(|found| found[1].to_owned()));
+            for record in RECORD.captures_iter(code) {
+                let body = record.get(2).unwrap();
+                for found in FIELD.captures_iter(body.as_str()) {
+                    let (name, kind) = (found.get(1).unwrap(), found.get(2).unwrap());
+                    declarations.insert((file, body.start() + name.start()));
+                    let span = body.start() + kind.start()..body.start() + kind.end();
+                    let declared = Declared { file, span, kind: kind.as_str().into(), slot: None };
+                    // Two units can use one type name for different records.
+                    if fields.insert((record[1].to_owned(), name.as_str().to_owned()), declared).is_some() {
+                        unknown.insert(name.as_str().to_owned());
+                    }
+                }
+            }
+        }
+        fields.retain(|_, declared| matches!(declared.kind.as_str(), "Byte" | "ShortInt"));
+        let names: HashSet<_> = fields.keys().map(|(_, name)| name.clone()).collect();
+        let mut uses: HashMap<(String, String), Vec<_>> = HashMap::new();
+        for name in names {
+            for &(file, at) in self.words.get(&name).into_iter().flatten() {
+                if declarations.contains(&(file, at)) { continue }
+                match self.record_of(file, at, &pointers, &units) {
+                    Some((start, record)) => uses.entry((record, name.clone())).or_default().push((file, start..at + name.len())),
+                    None => { unknown.insert(name.clone()); }
+                }
+            }
+        }
+        fields.into_iter().filter(|((_, name), _)| !unknown.contains(name)).filter_map(|(key, declared)| {
+            Some((declared, uses.remove(&key)?))
+        }).collect()
+    }
+
+    /// Where the designator before a field starts, and its record type.
+    fn record_of(
+        &self, file: usize, field: usize, pointers: &HashMap<String, String>, units: &HashSet<String>,
+    ) -> Option<(usize, String)> {
+        let code = &self.blanks[file];
+        let mut at = code[..field].strip_suffix('.')?.len();
+        // The selectors from right to left: an index or a dereference.
+        let mut selectors = Vec::new();
+        loop {
+            match code[..at].chars().next_back()? {
+                '^' => { at -= 1; selectors.push('^') }
+                ']' => {
+                    let mut depth = 0;
+                    at = code[..at].char_indices().rev().take_while(|&(_, letter)| letter != ';' && letter != '\n')
+                        .find_map(|(open, letter)| {
+                            depth += i32::from(letter == ']') - i32::from(letter == '[');
+                            (depth == 0).then_some(open)
+                        })?;
+                    selectors.push('[');
+                }
+                _ => break,
+            }
+        }
+        let word = |end: usize| code[..end].rfind(|letter: char| !letter.is_ascii_alphanumeric() && letter != '_')
+            .map_or(0, |index| index + 1);
+        let base = word(at);
+        let start = self.start(file, base);
+        if start != base && !units.contains(&code[start..base - 1]) || code[..start].ends_with(['.', '^', ']']) {
+            return None;
+        }
+        let mut kind = self.lookup(file, base, &code[start..at])?.kind.split(" absolute ").next()?;
+        for selector in selectors.into_iter().rev() {
+            kind = match selector {
+                '[' => kind.strip_prefix("array[")?.split_once("] of ")?.1,
+                _ => kind.strip_prefix('^').or_else(|| pointers.get(kind).map(String::as_str))?,
+            };
+        }
+        Some((start, kind.to_owned()))
+    }
+
     fn variables(&self) -> impl Iterator<Item = (&str, &Declared, Option<&Scope>)> {
         self.globals.iter().map(|(name, declared)| (name.as_str(), declared, None))
             .chain(self.scopes.iter().flat_map(|scope| {
@@ -540,8 +625,9 @@ fn root(parents: &mut [usize], mut node: usize) -> usize {
     node
 }
 
-/// Bytes that only hold 0 and 1 and are only tested against 0. A flag can
-/// pass through parameters and copies, so connected variables change together.
+/// Bytes that only hold 0 and 1 and are only tested against 0, including the
+/// fields of records. A flag can pass through parameters and copies, so
+/// connected variables change together.
 fn flags(model: &Model) -> Vec<Vec<Edit>> {
     static STORE: LazyLock<Regex> = LazyLock::new(|| regex(r"^ := ([01])(?:;|\s+(?:else|end|until)\b)"));
     static COPY: LazyLock<Regex> = LazyLock::new(|| regex(r"^ := ((?:\w+\.)?\w+)(?:;|\s+(?:else|end|until)\b)"));
@@ -550,12 +636,22 @@ fn flags(model: &Model) -> Vec<Vec<Edit>> {
     static TEST: LazyLock<Regex> = LazyLock::new(|| regex(r"^ (=|<>) 0(?:\)|;|\s+(?:then|do|else|end)\b)"));
     static BEFORE: LazyLock<Regex> = LazyLock::new(|| regex(r"(?:\(|\b(?:if|while|until)\s+|:= )$"));
     let array_of = |kind: &str| kind.strip_suffix(" of Byte").filter(|kind| kind.starts_with("array[")).map(str::to_owned);
-    let mut nodes: Vec<_> = model.variables().filter(|(_, declared, _)| {
+    // A variable or a record field, with the span of each use.
+    let mut nodes: Vec<(Declared, Option<Vec<(usize, Range<usize>)>>)> = model.variables().filter(|(_, declared, _)| {
         matches!(declared.kind.as_str(), "Byte" | "ShortInt" | "Boolean") || array_of(&declared.kind).is_some()
+    }).map(|(name, declared, scope)| {
+        let array = array_of(&declared.kind).is_some();
+        let uses = model.uses(name, scope).into_iter().map(|(file, at)| {
+            let end = at + name.len();
+            let end = if array { bracket_end(&model.blanks[file], end)? } else { end };
+            Some((file, model.start(file, at)..end))
+        }).collect();
+        (declared.clone(), uses)
     }).collect();
-    nodes.sort_by_key(|(_, declared, _)| (declared.file, declared.span.start));
+    nodes.extend(model.byte_fields().into_iter().map(|(declared, uses)| (declared, Some(uses))));
+    nodes.sort_by_key(|(declared, _)| (declared.file, declared.span.start));
     let places: HashMap<_, _> = nodes.iter().enumerate()
-        .map(|(node, (_, declared, _))| ((declared.file, declared.span.start), node)).collect();
+        .map(|(node, (declared, _))| ((declared.file, declared.span.start), node)).collect();
     let find = |file: usize, at: usize, name: &str| {
         let declared = model.lookup(file, at, name).filter(|declared| !declared.kind.starts_with("array["))?;
         places.get(&(declared.file, declared.span.start)).copied()
@@ -563,7 +659,7 @@ fn flags(model: &Model) -> Vec<Vec<Edit>> {
     let mut rows: Vec<Flag> = Vec::new();
     // Each argument of a candidate parameter must be a flag as well.
     let mut arguments: HashMap<(usize, usize, usize), usize> = HashMap::new();
-    for (node, (_, declared, _)) in nodes.iter().enumerate() {
+    for (node, (declared, _)) in nodes.iter().enumerate() {
         let known = declared.kind == "Boolean";
         let mut row = Flag { edits: Vec::new(), valid: true, set: known, tested: known };
         if let Some(slot) = declared.slot.as_ref().filter(|_| !known) {
@@ -587,20 +683,13 @@ fn flags(model: &Model) -> Vec<Vec<Edit>> {
     }
     let mut parents: Vec<_> = (0..nodes.len()).collect();
     let mut links = Vec::new();
-    for (node, (name, declared, scope)) in nodes.iter().enumerate() {
-        let array = array_of(&declared.kind).is_some();
+    for (node, (declared, uses)) in nodes.iter().enumerate() {
         let known = declared.kind == "Boolean";
         let row = &mut rows[node];
-        for (file, at) in model.uses(name, *scope) {
+        row.valid &= uses.is_some();
+        for (file, span) in uses.iter().flatten() {
+            let (file, start, end) = (*file, span.start, span.end);
             let code = &model.blanks[file];
-            let start = model.start(file, at);
-            let mut end = at + name.len();
-            if array {
-                match bracket_end(code, end) {
-                    Some(close) => end = close,
-                    None => { row.valid = false; break }
-                }
-            }
             let designator = &model.texts[file][start..end];
             let (before, after) = (&code[..start], &code[end..]);
             let cast = ["Byte(", "ShortInt("].iter().find(|cast| before.ends_with(**cast) && after.starts_with(')'))
@@ -630,11 +719,11 @@ fn flags(model: &Model) -> Vec<Vec<Edit>> {
             } else {
                 // `A := B` is a copy for both of them.
                 let line = before.rfind('\n').map_or(0, |index| index + 1);
-                let other = COPY.captures(after).and_then(|copy| find(file, at, &copy[1])).or_else(|| {
-                    COPIED.captures(&before[line..]).filter(|_| ENDS.is_match(after)).and_then(|copy| find(file, at, &copy[1]))
+                let other = COPY.captures(after).and_then(|copy| find(file, start, &copy[1])).or_else(|| {
+                    COPIED.captures(&before[line..]).filter(|_| ENDS.is_match(after)).and_then(|copy| find(file, start, &copy[1]))
                 });
                 match other {
-                    Some(other) if nodes[other].1.kind != "Boolean" => links.push((node, other)),
+                    Some(other) if nodes[other].0.kind != "Boolean" => links.push((node, other)),
                     _ => { row.valid = false; break }
                 }
             }
@@ -647,7 +736,7 @@ fn flags(model: &Model) -> Vec<Vec<Edit>> {
     }
     let mut groups: IndexMap<usize, Flag> = IndexMap::new();
     for (node, row) in rows.into_iter().enumerate() {
-        let (_, declared, _) = nodes[node];
+        let declared = &nodes[node].0;
         let group = groups.entry(root(&mut parents, node))
             .or_insert(Flag { edits: Vec::new(), valid: true, set: false, tested: false });
         group.valid &= row.valid;
@@ -757,5 +846,45 @@ pub(crate) fn refine_types(sources: &mut IndexMap<String, String>) {
             changed |= apply(sources, groups);
         }
         if !changed { break }
+    }
+}
+
+#[cfg(all(test, not(feature = "python")))]
+mod tests {
+    use super::*;
+
+    const UNIT: &str = "unit U1;\ninterface\ntype\n  T1 = record\n    F0000: Byte;\n    F0001: Byte;\n    F0002: Byte;\n  end;\n  \
+        P1 = ^T1;\nvar\n  G0010: array[1..9] of T1;\n  G0050: P1;\n  G0060: T1;\nimplementation\nend.\n";
+
+    fn refined(body: &str) -> IndexMap<String, String> {
+        let main = format!("program M;\nuses U1;\nprocedure P0000(var A0: T1);\nvar\n  L1: Byte;\n  L2: Integer;\nbegin\n{body}end;\nbegin\nend.\n");
+        let mut sources = IndexMap::from([("U1.PAS".to_owned(), UNIT.to_owned()), ("M.PAS".to_owned(), main)]);
+        refine_types(&mut sources);
+        sources
+    }
+
+    #[test]
+    fn a_record_field_of_zero_and_one_is_a_boolean() {
+        let sources = refined("  U1.G0010[L1].F0001 := 1;\n  G0050^.F0001 := 0;\n  G0060.F0000 := 7;\n  \
+            if (G0010[G0060.F0000].F0001 <> 0) and (L2 = 3) then L2 := 1;\n  if A0.F0001 = 0 then L2 := 2;\n");
+        assert!(sources["U1.PAS"].contains("    F0000: Byte;\n    F0001: Boolean;\n    F0002: Byte;\n"));
+        let main = &sources["M.PAS"];
+        for text in ["U1.G0010[L1].F0001 := True;", "G0050^.F0001 := False;", "G0060.F0000 := 7;",
+            "if G0010[G0060.F0000].F0001 and (L2 = 3) then", "if not A0.F0001 then"] {
+            assert!(main.contains(text), "{text}\n{main}");
+        }
+    }
+
+    #[test]
+    fn a_field_with_another_use_stays_a_byte() {
+        let flag = "  G0060.F0001 := 1;\n  if G0060.F0001 <> 0 then L2 := 1;\n";
+        for other in ["  G0060.F0001 := 2;\n", "  L2 := G0060.F0001 + 1;\n", "  G0060.F0001 := L1;\n  L1 := 9;\n",
+            "  with G0060 do F0001 := 0;\n", "  G9999.F0001 := 0;\n", "  P0020(G0060.F0001);\n"] {
+            let sources = refined(&format!("{flag}{other}"));
+            assert!(sources["U1.PAS"].contains("    F0001: Byte;"), "{other}");
+        }
+        // Without a test nothing tells a flag from a number.
+        assert!(refined("  G0060.F0001 := 1;\n")["U1.PAS"].contains("    F0001: Byte;"));
+        assert!(refined(flag)["U1.PAS"].contains("    F0001: Boolean;"));
     }
 }
