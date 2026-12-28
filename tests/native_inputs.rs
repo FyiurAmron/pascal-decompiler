@@ -22,15 +22,20 @@ fn version_specific_glue_shapes() {
     assert_eq!(lines, ["mov sp, bp", "pop bp", "xor ax, ax"]);
 }
 
+/// The main program of a TP 5.x executable, as `--only-main` writes it.
+fn main_5x(raw: &[u8], path: &std::path::Path, _comments: bool) -> Result<String, String> {
+    tpdecomp_rs::exe_bundle::reconstruct_exe_main(raw, path, std::path::Path::new(env!("CARGO_MANIFEST_DIR")), None, &mut |_| {})
+}
+
 #[test]
 fn dialects() {
     use std::path::Path;
-    use tpdecomp_rs::main_text::{reconstruct_main_55, reconstruct_main_70};
+    use tpdecomp_rs::main_text::reconstruct_main_70;
 
     let name = Path::new("ASM1.EXE");
     let newer = reconstruct_main_70(include_bytes!("fixtures/tp70/ASM1.EXE"), name, true).unwrap();
     assert!(newer.contains("  asm\n"));
-    let older = reconstruct_main_55(include_bytes!("fixtures/tp55/ASM1.EXE"), name, true).unwrap();
+    let older = main_5x(include_bytes!("fixtures/tp55/ASM1.EXE"), name, true).unwrap();
     assert!(older.contains("inline("));
     assert!(older.contains("$B8/$01/$00"));
     assert!(!older.replace("Asm1", "").contains("asm"));
@@ -381,17 +386,17 @@ fn reconstructs_hello_exes_without_python() {
     use tpdecomp_rs::bundle_data::{plan_bundle_variables, variable_symbols};
     use tpdecomp_rs::data_layout::GlobalLayouts;
     use tpdecomp_rs::exe::decode_main;
-    use tpdecomp_rs::main_text::{reconstruct_main_55, reconstruct_main_70, reconstruct_main_70_with_bundle,
+    use tpdecomp_rs::main_text::{reconstruct_main_70, reconstruct_main_70_with_bundle,
         MainBundleGlobals, MainBundleSymbols};
     use tpdecomp_rs::mz::parse_mz_bytes;
     use tpdecomp_rs::s5::LayoutFlags;
 
     let name = Path::new("HELLO.EXE");
-    let tp55 = reconstruct_main_55(include_bytes!("fixtures/tp55/HELLO.EXE"), name, true).unwrap();
+    let tp55 = main_5x(include_bytes!("fixtures/tp55/HELLO.EXE"), name, true).unwrap();
     let raw = include_bytes!("fixtures/tp70/HELLO.EXE");
     let tp70 = reconstruct_main_70(raw, name, true).unwrap();
     assert!(tp55.contains("program Hello;"));
-    assert!(tp55.contains("inline("));
+    assert!(tp55.contains("  WriteLn('Hi');"));
     assert!(tp70.contains("program Hello;"));
     assert!(tp70.lines().any(|line| line.contains("WriteLn(") && line.contains("'Hi'")));
     let image = parse_mz_bytes(raw).unwrap();
@@ -431,7 +436,7 @@ fn hello_keeps_only_user_visible_code_tp70() {
 fn check_hello_keeps_only_user_visible_code(data: &[u8], tp70: bool) {
     use std::path::Path;
     use tpdecomp_rs::exe::{decode_main, split_main};
-    use tpdecomp_rs::main_text::{reconstruct_main_55, reconstruct_main_70};
+    use tpdecomp_rs::main_text::reconstruct_main_70;
     use tpdecomp_rs::mz::parse_mz_bytes;
 
     let main = decode_main(&parse_mz_bytes(data).unwrap());
@@ -440,12 +445,8 @@ fn check_hello_keeps_only_user_visible_code(data: &[u8], tp70: bool) {
     assert_eq!(body.iter().filter(|insn| insn.text().starts_with("lcall")).count(), 3);
     assert!(body.iter().all(|insn| !matches!(insn.text().as_str(), "push bp" | "pop bp")));
     let path = Path::new("HELLO.EXE");
-    let (source, expected) = if tp70 {
-        (reconstruct_main_70(data, path, true), "  WriteLn('Hi');")
-    } else {
-        (reconstruct_main_55(data, path, true), "inline(\n    $02/$48/$69")
-    };
-    assert!(source.unwrap().contains(expected));
+    let source = if tp70 { reconstruct_main_70(data, path, true) } else { main_5x(data, path, true) };
+    assert!(source.unwrap().contains("  WriteLn('Hi');"));
 }
 
 #[test]

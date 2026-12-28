@@ -16,7 +16,7 @@ The opt-in `native_bubble` tests make three links:
 - This control with TPC 5.0 equals the input. The test first widens
   `Reserved0704` in `ANMSPRT.PAS` to four bytes, the size of the gap in
   the input.
-- The generated `BUBBLE.PAS` and `U0449.PAS` with TPC 5.0 equal the
+- The generated `BUBBLE.PAS` and `TPD0449.PAS` with TPC 5.0 equal the
   input. They are compiled as emitted, without substitutions.
 - This control as written, with TPC 5.5, matches the main segment after
   the address changes below. The linked libraries differ.

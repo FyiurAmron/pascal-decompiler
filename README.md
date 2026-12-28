@@ -29,15 +29,15 @@ build/target/release/tpdecomp --detect corpus/BOMBKI/BOMBKI.EXE
 build/target/release/tpdecomp corpus/BOMBKI/BOMBKI.EXE -m -v -o build/BOMBKI.PAS
 ```
 
-For TP 5.0 and 5.5 executables, `-p` writes a Pascal project and
-`segments.txt` with segment boundaries, procedure offsets, inferred
-storage widths and string literals. Checked far procedures can produce
-additional `Uxxxx.PAS` unit listings. The main and unit counts are
-separate. Recovered statements include array accesses, nested function
-calls, typed file operations, loops and case arms. Incomplete listings
-can contain unresolved names and inline bytes. The CLI links the project
-with the matching compiler and prints the same ledger as for TP 7.0.
-`--no-ledger` skips the link.
+TP 5.0 and 5.5 executables use the same options and the same pipeline.
+`-p` writes the main program and one `TPDxxxx.PAS` for each of its own
+units. The stock units `System`, `Crt` and `Graph` get no file, because
+the compiler links its own. Machine code without a Pascal form becomes
+`inline` bytes with the instructions in comments. `inline` cannot hold a
+relocated segment word. NOPs replace such an instruction, and its comment
+says `NOT encodable in inline()`. The CLI links the project with the
+matching compiler and prints the same ledger as for TP 7.0. `--no-ledger`
+skips the link.
 
 The two versions are told apart by heuristics in the linked System code
 and data. An input without that evidence is reported as 5.5. If TPC 5.0
@@ -47,7 +47,7 @@ original ones. `differing` lines classify the bytes left in segments of
 unchanged size.
 
 For `corpus/BUBBLE.EXE`, run `./de.sh BUBBLE.EXE` from `tests/`.
-The generated `build/BUBBLE.EXE/BUBBLE.PAS` and `U0449.PAS` compile
+The generated `build/BUBBLE.EXE/BUBBLE.PAS` and `TPD0449.PAS` compile
 together with the stock TP 5.0 compiler and Graph unit. The result equals
 the input. The opt-in compiler tests also check an
 [independent Pascal control](tests/fixtures/tp55/bubble/README.md) with
@@ -101,7 +101,7 @@ export TP70_DIR="$PWD/tools/tp70" TP701_DIR="$PWD/tools/tp701" EMU2_DIR="$PWD/to
 | TPU | `-p DIR` | Write source under the unit name and any companions. |
 | TPL | `-e -p DIR` | Extract the compiled units into `DIR`. |
 
-For TP 7.0, main-only mode still analyzes the project to resolve names and
+Main-only mode for an EXE still analyzes the project to resolve names and
 interfaces. The resulting file can depend on other units. Use `-p` if you
 intend to rebuild it.
 

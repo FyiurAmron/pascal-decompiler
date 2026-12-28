@@ -43,7 +43,7 @@ fn generated_project_rebuilds_the_input() {
     use tpdecomp_rs::bundle_link::{verify_prepared_bundle, BundleToolchain};
 
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let files = tpdecomp_rs::main_text::project_bundle_55(ORIGINAL, Path::new("BUBBLE.EXE"), false).unwrap();
+    let files = tpdecomp_rs::exe_bundle::reconstruct_exe_bundle_5x(ORIGINAL, Path::new("BUBBLE.EXE"), root, None).unwrap();
     assert_eq!(files.sources.len(), 2);
     let compiler = verified_compiler_at(root, "5.0").unwrap();
     let work = root.join("build/tmp");

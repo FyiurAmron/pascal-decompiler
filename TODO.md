@@ -5,16 +5,13 @@ No explanations, finished items or narration shall be placed here.
 
 ### BUBBLE.EXE
 
-- In the shared pipeline, omit `far` in 5.x procedure headers (P315,
-  P318), keep `asm` out of 5.x data and procedure anchors (P298, P314),
-  and give var parameters no literals (P299).
-- Mark far calls left in 5.x `inline` code as dropped.
-- Write `segments.txt` and pair the System row for 5.x bundles.
-- Switch both 5.x CLI paths to the shared pipeline, update the 5.x
-  baselines and tests, and delete the `tp55_*` modules.
-- Recognize the TP 5.5 GetMem form so that the BUBBLE control built with
-  5.5 gives a project that compiles.
-- Raise recovery of the probes in `synthetic_tp5.json`.
+- Lift the inline code left in the 5.x probes of `synthetic_tp5.json`,
+  first the forms that drop far calls.
+- Recover the procedures of P314, which fall back to a byte listing.
+- Fix the lifted assignment in P307 that compiles one byte shorter.
+- Reduce the 5.5 System calls left inline in `RUNTIME.EXE`.
+- Make `recompiles_native_pre_entry_wrappers_without_python` find
+  `SYSTEMALIAS.TPU`.
 
 ### 1. DIGIWARR disasm
 

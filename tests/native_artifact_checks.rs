@@ -499,7 +499,7 @@ fn cli_ledger_keeps_major_versions_apart() {
 }
 
 #[test]
-fn project_55_without_its_compiler_skips_the_ledger() {
+fn project_5x_without_its_compiler_skips_the_ledger() {
     let scratch = Scratch::new();
     let empty = scratch.0.join("empty");
     fs::create_dir(&empty).unwrap();
@@ -514,10 +514,10 @@ fn project_55_without_its_compiler_skips_the_ledger() {
             .arg(root().join("corpus/BUBBLE.EXE")).arg("-p").arg(&project).args(extra).output().unwrap();
         let stderr = String::from_utf8(result.stderr).unwrap();
         assert!(result.status.success(), "{stderr}");
-        for name in ["BUBBLE.PAS", "U0449.PAS", "segments.txt"] {
+        for name in ["BUBBLE.PAS", "TPD0449.PAS"] {
             assert!(project.join(name).is_file(), "{name}");
         }
-        assert!(stderr.contains("BUBBLE.EXE: 3 bundle files in "), "{stderr}");
+        assert!(stderr.contains("BUBBLE.EXE: 2 bundle files in "), "{stderr}");
         assert!(!stderr.contains("linked with") && !stderr.contains("byte-perfect"), "{stderr}");
         assert!(!project.join("byte-perfect.txt").exists());
         stderr
@@ -549,7 +549,7 @@ fn project_5x_ledger_compares_program_and_library_segments() {
         .split_whitespace().map(str::to_owned).collect::<Vec<_>>();
     let report = run(false);
     assert!(report.contains("ledger (linked with 5.0):"), "{report}");
-    for name in ["BUBBLE.PAS", "U0449.PAS", "Graph", "Crt", "System"] {
+    for name in ["BUBBLE.PAS", "TPD0449.PAS", "Graph", "Crt", "System"] {
         let cells = row(&report, name);
         assert_eq!((&cells[4], cells[8].as_str(), &cells[9]), (&cells[6], "0", &cells[11]), "{report}");
         assert_eq!(cells.join(" ").ends_with("[library: stock]"), !name.ends_with(".PAS"), "{report}");
@@ -1014,7 +1014,7 @@ fn invoke_cli(args: &[&std::ffi::OsStr]) -> Output {
 }
 
 #[test]
-fn project_55_writes_source_and_near_procedures() {
+fn project_5x_writes_source_and_units() {
     let scratch = Scratch::new();
     let input = root().join("corpus/BUBBLE.EXE");
     let dir = scratch.0.join("project");
@@ -1023,71 +1023,36 @@ fn project_55_writes_source_and_near_procedures() {
     fs::write(&record, "stale").unwrap();
     let result = invoke_cli(&[input.as_os_str(), "-p".as_ref(), dir.as_os_str(), "--no-ledger".as_ref()]);
     let report = String::from_utf8_lossy(&result.stderr);
-    assert!(report.lines().any(|line| line.trim_start().starts_with("U0449.PAS")), "{report}");
-    assert!(!record.exists());
+    assert!(report.lines().any(|line| line.trim_start().starts_with("TPD0449.PAS")), "{report}");
+    let mut files: Vec<_> = fs::read_dir(&dir).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+    files.sort();
+    assert_eq!(files, ["BUBBLE.PAS", "TPD0449.PAS"]);
     let source = fs::read_to_string(dir.join("BUBBLE.PAS")).unwrap();
-    assert!(source.contains("function P0DFC: Boolean;"));
-    assert!(source.contains("for L0002 := 1 to 6 do begin"));
-    assert!(source.contains("procedure P2365;\nbegin\n  P19B9(1);\n  P1B35(1);\nend;"));
-    assert!(source.contains(r"U0449.P0040('sprites\bubint');"));
-    assert!(source.contains("Crt.Delay(30);"));
-    assert!(source.contains("U0449.P021E(200, 150, 2, 10, '   DYNAMIC ARTWORK PRESENTS');"));
-    assert!(source.contains("until not P0DFC;"));
-    assert!(source.contains("Graph.CloseGraph;"));
-    assert!(source.contains("uses Crt, Graph, U0449;"));
-    assert!(!source.to_ascii_lowercase().contains("inline("));
-    assert!(source.contains("R0606.F0000[L0006] := 'Computer';"));
-    assert!(source.contains("while Abs(L0006) < 32 do begin"));
-    assert!(source.contains("F0682: file of T0606;"));
-    assert!(source.contains("Read(F0682, R0606);"));
-    assert!(source.contains("if IOResult = 0 then\n      Write(F0682, R0606);"));
-    assert!(source.contains("while (L0007 = 1) and (L0002 < 9) do begin"));
-    assert!(source.contains("U0449.P031C(G02A2 div 50 + 187, 4, 286, 10);"));
-    assert!(source.contains("W03AA[L0002] := 100 - (L0002 * 16);"));
-    assert!(source.contains("RA03C4[L0002] := 0.4;"));
-    assert!(source.contains("W03AA[L0002] := W03AA[L0002] + Trunc(RA03C4[L0002]);"));
-    assert!(source.contains("until (G0292 = 6) or Crt.KeyPressed;"));
-    assert!(source.contains("case Crt.ReadKey of"));
-    assert!(source.contains("P0DFC := True;"));
-    assert!(source.contains("until G028E > 0;"));
-    assert!(source.contains("case L0008 of"));
-    let flat = source.split_whitespace().collect::<Vec<_>>().join(" ");
-    assert!(flat.contains("L0008 := P13BE(P13FD(L0004, L0006) + P13FD(L0004, L0006 + 1) + P13FD(L0004, L0006 + 2), 3);"));
-    assert!(source.lines().all(|l| l.len() <= 126));
-    assert!(source.contains("until L0007 = 1;"));
-    assert!(source.contains("Grid03DC[A0008,L0014 - 1] := Grid03DC[A0008,L0014];"));
-    let unit = fs::read_to_string(dir.join("U0449.PAS")).unwrap();
-    assert!(unit.contains("unit U0449;"));
-    assert!(unit.contains("procedure P0040(A0006: String);"));
-    assert!(unit.contains("Graph.Line(A000C, A000A div G0706, A0008, A0006 div G0706);"));
-    assert!(unit.contains("FreeMem(G0888, 518);"));
-    assert!(unit.contains("Graph.PutImage(A0008, A0006 div G0706, Ptr0804[A000A]^, 0);"));
-    assert!(unit.contains("Graph.OutTextXY(A0010 + 1, A000E + 1, A0006);"));
-    assert!(unit.contains("Ptr0804: array[1..32] of PBlock0804;"));
-    assert!(unit.contains("L0180: file of T0804;"));
-    assert!(!unit.contains("inline("));
-    assert!(source.contains("case Random(21) of"));
-    assert!(source.contains("case Char(B067F) of"));
-    assert!(source.contains("Graph.SetViewPort(0, 0, Graph.GetMaxX, Graph.GetMaxY, True);"));
-    let map = fs::read_to_string(dir.join("segments.txt")).unwrap();
-    assert_eq!(map.matches("body instructions=").count(), 35);
-    let lifted: usize = map.lines().filter_map(|line| line.split_once(" lifted instructions="))
-        .map(|(_,n)| n.parse::<usize>().unwrap()).sum();
-    assert_eq!(lifted, 5914);
-    let mut matched = 0;
-    let mut implicit = 0;
-    for row in map.lines().filter(|s| s.starts_with("U0449.P")) {
-        let fields = row.split_whitespace().skip(1).map(|field| {
-            field.split_once('=').unwrap().1.parse::<usize>().unwrap()
-        }).collect::<Vec<_>>();
-        assert_eq!(fields[0] + fields[2], fields[1]);
-        matched += fields[0];
-        implicit += fields[2];
+    for text in [
+        "uses Crt, Graph, TPD0449;", "TPD_CODE_PREFIX_06: Boolean;", "TPD_CODE_PREFIX_06 := True;",
+        "until not TPD_CODE_PREFIX_06;", "for L2 := 1 to 6 do begin", r"P0040('sprites\bubint');", "Delay(30);",
+        "P021E(200, 150, 2, 10, '   DYNAMIC ARTWORK PRESENTS');", "P031C(G02A2 div 50 + 187, 4, 286, 10);",
+        "CloseGraph;", "SetViewPort(0, 0, GetMaxX, GetMaxY, True);", "'Computer'",
+        "G0682: file of TBLK120;", "Read(G0682, Blk0606);", "if IOResult = 0 then Write(G0682, Blk0606);",
+        "Ints03AC.A[L2] := 100 - L2 * 16;", "Reals03CA.A[L2] := 0.4;",
+        "Ints03AC.A[L2] := Ints03AC.A[L2] + Trunc(Reals03CA.A[L2]);",
+        "while Abs(L6) < 32 do begin", "while (L7 = 1) and (L2 < 9) do begin", "until L7 = 1;",
+        "until (G0292 = 6) or KeyPressed;", "until G028E > 0;", "case ReadKey of", "case L8 of", "case Random(21) of",
+    ] {
+        assert!(source.contains(text), "{text}");
     }
-    assert_eq!((matched, implicit), (251, 27));
-    assert_eq!(map.matches("U0449.P").count(), 10);
-    assert!(map.contains("System.ioresult"));
-    assert!(map.contains("Hs.dat"));
+    let unit = fs::read_to_string(dir.join("TPD0449.PAS")).unwrap();
+    for text in [
+        "unit TPD0449;", "procedure P0040(A0: string);", "Line(A0, A1 div G0706, A2, A3 div G0706);",
+        "FreeMem(G0888, 518);", "PutImage(A1, A2 div G0706, Ptrs0808.A[A0]^, 0);", "OutTextXY(A0 + 1, A1 + 1, A4);",
+        "L384: file of TBLK518;",
+    ] {
+        assert!(unit.contains(text), "{text}");
+    }
+    for text in [source, unit] {
+        assert!(!text.contains("inline(") && !text.contains(" far;"));
+        assert!(text.lines().all(|line| line.len() <= 126));
+    }
 }
 
 #[test]

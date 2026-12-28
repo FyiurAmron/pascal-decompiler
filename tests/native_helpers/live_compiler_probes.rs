@@ -9,22 +9,22 @@ fn check_shortstring(version: &str) {
     raw.extend(b"\xe0\x01'{}");
     raw.extend([b'B'; 131]);
     assert_eq!(raw[0] as usize, raw.len() - 1);
-    let block = if version == "7.0" {
-        let layout = pre_entry_layout(&raw, &Default::default());
-        let ctx = crate::span_text::AssemblyContext {
-            code_units: &Default::default(), entries: &Default::default(),
-            system: None, far_names: None, labels: &Default::default(),
-            procedure_starts: &Default::default(), paragraph: None,
-            data_symbols: &Default::default(), data_names: &Default::default(), comments: true, assembler: true,
-        };
-        let data = crate::pre_entry_text::pre_entry_asm_items(
-            &raw, &layout, &Default::default(), &Default::default(), ctx,
-        );
-        let lines: Vec<_> = data.into_iter().map(|line| line.text).collect();
-        format!("  asm\n{}\n  end;", lines.join("\n"))
-    } else {
-        crate::main_text::render_data_inline(&raw, "  ").join("\n")
+    let assembler = version == "7.0";
+    let layout = pre_entry_layout(&raw, &Default::default());
+    let ctx = crate::span_text::AssemblyContext {
+        code_units: &Default::default(), entries: &Default::default(),
+        system: None, far_names: None, labels: &Default::default(),
+        procedure_starts: &Default::default(), paragraph: None,
+        data_symbols: &Default::default(), data_names: &Default::default(), comments: true, assembler,
     };
+    let data = crate::pre_entry_text::pre_entry_asm_items(
+        &raw, &layout, &Default::default(), &Default::default(), ctx,
+    );
+    let lines: Vec<_> = data.into_iter().map(|line| line.text).collect();
+    let mut block = format!("  asm\n{}\n  end;", lines.join("\n"));
+    if !assembler {
+        block = crate::inline_text::inline_assembly(&block);
+    }
     let source = format!("program StringDb;\nbegin\n{block}\nend.\n");
     assert!(source.lines().map(str::len).max().unwrap() <= 120);
     let output = compile(version, [("STRINGDB".into(), source)].into());

@@ -7,7 +7,7 @@ use indexmap::IndexMap;
 use crate::artifact::{detect_default, detect_exe_build};
 use crate::emu::{compile_all, compiler_units_at, verified_compiler_at, CompilerBuild};
 use crate::exe::{decode_main, split_main, MainCode, MainSplit};
-use crate::main_text::{reconstruct_main_55, reconstruct_main_70};
+use crate::main_text::reconstruct_main_70;
 use crate::mz::parse_mz_bytes;
 use crate::tpu_layout::{read_tpu, DataBlock, ParsedTpu, Reloc, TpuVersion};
 use crate::tpu_source::reconstruct_tpu;
@@ -84,12 +84,17 @@ fn body_bytes(raw: &[u8], version: TpuVersion) -> Vec<u8> {
     code.instructions[split.body].iter().flat_map(|insn| insn.raw.iter().copied()).collect()
 }
 
+/// The main program of a TP 5.x executable, as `--only-main` writes it.
+fn main_5x(raw: &[u8], path: &Path, _comments: bool) -> Result<String, String> {
+    crate::exe_bundle::reconstruct_exe_main(raw, path, Path::new(env!("CARGO_MANIFEST_DIR")), None, &mut |_| {})
+}
+
 fn render(raw: &[u8], file: &str, version: TpuVersion) -> String {
     let path = Path::new(file);
     if file.ends_with(".TPU") {
         reconstruct_tpu(root(), raw, path, &Default::default(), &Default::default()).unwrap()
     } else {
-        let reconstruct = if version == TpuVersion::Tp70 { reconstruct_main_70 } else { reconstruct_main_55 };
+        let reconstruct = if version == TpuVersion::Tp70 { reconstruct_main_70 } else { main_5x };
         reconstruct(raw, path, true).unwrap()
     }
 }

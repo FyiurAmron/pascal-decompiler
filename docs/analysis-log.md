@@ -13563,6 +13563,13 @@ at (8, 0) and (25, 0) throughout and are omitted.
   and the full executable. Against a81f41d0 the linked TPD0C6B source
   fell from 4,678 to 4,571 assembly lines. The source plan dropped five
   gotos. The BOMBKI main smoke took 0.482 s.
+- 2026-12-28 The CLI sends TP 5.0 and 5.5 executables through the shared
+  pipeline, and the 61 `tp55_*` modules are deleted. BUBBLE.EXE stays
+  byte-perfect from `-p`, with 1,540 + 105 Pascal lines and no assembly.
+  Of the 29 probe builds 6 are exact and 23 link with differences.
+  NOPs replace instructions with a segment word in `inline` code, because
+  `inline` cannot relocate it; the sweep counts them as dropped. P315 and
+  P318 count 3 and 6 that the old output kept as raw bytes.
 - 2026-12-28 The shared pipeline rebuilds BUBBLE.EXE byte for byte with
   TPC 5.0 and leaves no assembly or inline lines. The CLI still uses the
   separate 5.x pipeline. A comparison of both on the 29 probe builds for

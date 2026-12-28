@@ -4,7 +4,7 @@ use std::path::Path;
 
 use tpdecomp_rs::artifact::{detect_default, detect_exe_build};
 use tpdecomp_rs::exe::{decode_main, split_main, MainCode};
-use tpdecomp_rs::main_text::{reconstruct_main_55, reconstruct_main_70};
+use tpdecomp_rs::main_text::reconstruct_main_70;
 use tpdecomp_rs::mz::parse_mz_bytes;
 use tpdecomp_rs::tpu_body::TpuBodyModel;
 use tpdecomp_rs::tpu_layout::{read_tpu, TpuVersion};
@@ -78,8 +78,13 @@ fn reconstruct_progress_lists_phases() {
     assert!(phases.iter().any(|line| line.starts_with("  groups: ") && line.contains("statements")));
 }
 
+/// The main program of a TP 5.x executable, as `--only-main` writes it.
+fn main_5x(raw: &[u8], path: &Path, _comments: bool) -> Result<String, String> {
+    tpdecomp_rs::exe_bundle::reconstruct_exe_main(raw, path, Path::new(env!("CARGO_MANIFEST_DIR")), None, &mut |_| {})
+}
+
 fn main_source(raw: &[u8], name: &str, tp70: bool) -> String {
-    let render = if tp70 { reconstruct_main_70 } else { reconstruct_main_55 };
+    let render = if tp70 { reconstruct_main_70 } else { main_5x };
     render(raw, Path::new(name), true).unwrap()
 }
 
@@ -150,7 +155,8 @@ macro_rules! compiler_cases {
         #[test]
         fn $empty() {
             let source = main_source(fixture!($dir, "EMPTY.EXE"), "EMPTY.EXE", $tp70);
-            assert!(source.contains("program Empty;\nbegin\nend.\n"));
+            // TPC 5.x has no stack check in main, so its source turns it off.
+            assert!(source.replace("{$S-}\n", "").contains("program Empty;\nbegin\nend.\n"));
             assert!(!source.contains("WARNING"));
         }
 
