@@ -47,6 +47,9 @@ pub struct CompilerProfile {
     /// The first program variable in DS, if System's own data has one size.
     /// TPC 7.0 places it behind data that depends on the linked routines.
     pub data_base: Option<i64>,
+    /// The library builds to compare linked units with, best first. A 5.x
+    /// program does not always show which of the two versions it is from.
+    pub stock_builds: &'static [&'static str],
     /// `asm` statements exist. Without them only `inline` holds raw code.
     pub assembler: bool,
 }
@@ -54,13 +57,13 @@ pub struct CompilerProfile {
 impl CompilerProfile {
     pub const TP70: Self = Self {
         version: CompilerVersion::Tp70, stack_restore: StackRestore::WithLocals,
-        load_direction_add: false, copies_strings_by_call: false, data_base: None, assembler: true,
+        load_direction_add: false, copies_strings_by_call: false, data_base: None, stock_builds: &["7.01", "7.0"], assembler: true,
     };
     pub const TP55: Self = Self {
         version: CompilerVersion::Tp55, stack_restore: StackRestore::Always,
-        load_direction_add: true, copies_strings_by_call: true, data_base: Some(0x3E), assembler: false,
+        load_direction_add: true, copies_strings_by_call: true, data_base: Some(0x3E), stock_builds: &["5.5", "5.0"], assembler: false,
     };
-    pub const TP50: Self = Self { version: CompilerVersion::Tp50, data_base: Some(0x3C), ..Self::TP55 };
+    pub const TP50: Self = Self { version: CompilerVersion::Tp50, data_base: Some(0x3C), stock_builds: &["5.0", "5.5"], ..Self::TP55 };
 }
 
 impl Default for CompilerProfile {

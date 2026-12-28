@@ -840,12 +840,10 @@ fn reconstruct_bundle_attempt(
                 }
             }
         }
-        if image.profile.version != crate::compiler_profile::CompilerVersion::Tp70 {
-            for (&paragraph, unit) in &stock.providers {
-                for (&offset, name) in layout.entries.get(&paragraph).into_iter().flatten() {
-                    if let Some(interface) = crate::stock_catalog::tp5_interfaces::interface(unit, name) {
-                        main_symbols.procedure_interfaces.insert((paragraph, offset), interface.clone());
-                    }
+        for (&paragraph, unit) in &stock.providers {
+            for (&offset, name) in layout.entries.get(&paragraph).into_iter().flatten() {
+                if let Some(interface) = crate::stock_catalog::headers::interface(unit, name) {
+                    main_symbols.procedure_interfaces.insert((paragraph, offset), interface.clone());
                 }
             }
         }

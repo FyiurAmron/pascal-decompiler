@@ -14,9 +14,9 @@ use crate::tpu_layout::{read_tpu, unit_offsets, Block, CodeUnit, TpuVersion};
 
 mod offline;
 pub(crate) use offline::system_symbols;
-mod tp5;
-pub use tp5::{linked_unit, program_data, LinkedUnit};
-pub mod tp5_interfaces;
+pub mod headers;
+mod whole;
+pub use whole::{linked_unit, program_data, LinkedUnit};
 
 #[cfg(all(test, not(feature = "python")))]
 #[path = "../../tests/native_helpers/stock_catalog_cases.rs"]
@@ -263,7 +263,8 @@ impl StockCatalog {
         &self, image: &Mz, layout: &mut BundleLayout, kinds: &HashMap<i64, SegmentKind>,
         inits: &indexmap::IndexMap<i64, i64>, patches: &'a [PatchedUnit],
     ) -> (StockBindings, HashMap<i64, &'a PatchedUnit>) {
-        const BUILDS: &[&str] = &["7.01", "7.0"];
+        let builds = image.profile.stock_builds;
+        let mut whole = HashSet::new();
         let sizes: HashMap<_, _> = image.relocation_segment_ranges().into_iter()
             .map(|(start, end)| (start, (end - start) * 16)).collect();
         let mut patched_paragraphs = HashSet::new();
@@ -276,11 +277,11 @@ impl StockCatalog {
                 continue;
             }
             let Some(&size) = sizes.get(&paragraph) else { continue };
-            if image.profile.version != crate::compiler_profile::CompilerVersion::Tp70 {
-                // A 5.x library segment is recognized as a whole.
-                let start = paragraph as usize * 16;
-                let end = (start + size as usize).min(image.image.len());
-                let Some(unit) = image.image.get(start..end).and_then(linked_unit) else { continue };
+            let start = paragraph as usize * 16;
+            let end = (start + size as usize).min(image.image.len());
+            let Some(code) = image.image.get(start..end) else { continue };
+            if let Some(unit) = linked_unit(code, builds) {
+                whole.insert(paragraph);
                 providers.insert(paragraph, unit.name.to_owned());
                 candidates.insert(paragraph, unit.name.to_owned());
                 if let Some(entries) = layout.entries.get(&paragraph) {
@@ -292,13 +293,10 @@ impl StockCatalog {
             }
             let init = inits.get(&paragraph).copied();
             let Some(matched) = self.match_segment(image, paragraph, size, init) else { continue };
-            let start = paragraph as usize * 16;
-            let end = (start + size as usize).min(image.image.len());
-            let Some(code) = image.image.get(start..end) else { continue };
             let fixes = image.relocs.iter().filter_map(|&(holder, offset)| {
                 (holder == paragraph).then_some(offset as usize)
             }).collect();
-            let windows = self.match_windows(code, &fixes, init.map(|offset| offset as usize), &matched, BUILDS, 24);
+            let windows = self.match_windows(code, &fixes, init.map(|offset| offset as usize), &matched, builds, 24);
             if windows.iter().any(|window| !window.differences.is_empty()) {
                 patched_paragraphs.insert(paragraph);
             }
@@ -310,9 +308,9 @@ impl StockCatalog {
             if let Some(first) = first.filter(|_| !conflicting) {
                 providers.insert(paragraph, first.to_owned());
             }
-            let mut names = entry_names(&matched.code, BUILDS);
+            let mut names = entry_names(&matched.code, builds);
             for window in windows {
-                names.extend(agreed_names(window.names.iter().map(|(offset, name, build)| (*offset, name.as_str(), *build)), BUILDS));
+                names.extend(agreed_names(window.names.iter().map(|(offset, name, build)| (*offset, name.as_str(), *build)), builds));
             }
             let mut hits = patches.iter().filter_map(|patch| Some((patch, patch.public_names(code, &fixes)?)));
             if let Some((patch, extra)) = hits.next() {
@@ -337,7 +335,7 @@ impl StockCatalog {
             if let Some(first) = matched.code.first() {
                 if matched.code.iter().all(|hit| hit.block.unit.eq_ignore_ascii_case(&first.block.unit)) {
                     let name = matched.code.iter().map(|hit| {
-                        let rank = ["7.01", "7.0", "5.5"].iter()
+                        let rank = builds.iter()
                             .position(|&build| build == hit.block.provider.build).unwrap_or(99);
                         (rank, hit.block.unit.as_str())
                     }).min().unwrap().1;
@@ -359,8 +357,7 @@ impl StockCatalog {
                 layout.extra_publics[&paragraph].insert(name, offset);
             }
         }
-        let whole = image.profile.version != crate::compiler_profile::CompilerVersion::Tp70;
-        candidates.retain(|paragraph, _| whole || {
+        candidates.retain(|paragraph, _| whole.contains(paragraph) || {
             !patched_paragraphs.contains(paragraph) && layout.entries.get(paragraph).into_iter().flatten()
                 .all(|(&offset, name)| inits.get(paragraph) == Some(&offset) || *name != format!("P{offset:04X}"))
         });
@@ -523,7 +520,7 @@ impl StockCatalog {
                 continue;
             };
             scans.extend(self.match_windows(code, &relocs, init.map(|at| at as usize),
-                &matched, &["7.01", "7.0"], 24).into_iter()
+                &matched, image.profile.stock_builds, 24).into_iter()
                 .filter(|window| !window.differences.is_empty()).map(|window| (paragraph, window)));
         }
         scans

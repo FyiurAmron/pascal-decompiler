@@ -1,53 +1,20 @@
-//! Exact recognition of linked TP 5.0 and 5.5 library units.
+//! Exact recognition of whole linked library units.
 //!
-//! TPC 5.x links the used blocks of a unit in their TPU order without
-//! padding, so a library segment is a sequence of stock blocks. The snapshot
-//! contains digests and entry names, never code, and works without the
-//! libraries. A block is identified by its whole code outside relocations.
+//! TPC links the used blocks of a unit in their TPU order without padding,
+//! so a library segment is a sequence of stock blocks. A block is identified
+//! by its whole code outside relocations.
 
 use std::collections::BTreeMap;
 use std::ops::Range;
-use std::sync::LazyLock;
 
-use serde::{Deserialize, Serialize};
-
-use super::offline::digest;
+use super::offline::{digest, LibraryUnit, UNITS};
 use crate::mz::Mz;
-
-const RECORDS: &str = include_str!("tp5.jsonl");
-
-#[derive(Serialize, Deserialize)]
-struct Unit {
-    name: String,
-    builds: Vec<String>,
-    blocks: Vec<Fingerprint>,
-}
-
-#[derive(Serialize, Deserialize)]
-struct Fingerprint {
-    size: usize,
-    digest: String,
-    masked: Vec<usize>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    entries: Vec<(String, usize)>,
-    /// Code offset, VAR block and field of references to the unit's data.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    data: Vec<(usize, i64, i64)>,
-    /// Code offset, block and entry offset of near calls. Only recorded for
-    /// blocks that have the same digest as another block of the unit.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    calls: Vec<(usize, usize, usize)>,
-}
-
-static UNITS: LazyLock<Vec<Unit>> = LazyLock::new(|| {
-    RECORDS.lines().map(|line| serde_json::from_str(line).expect("TP 5 stock metadata")).collect()
-});
 
 /// A segment that consists of blocks of one stock unit.
 pub struct LinkedUnit {
     pub name: &'static str,
     /// The TP versions that ship the matched unit. Another version can have
-    /// the same blocks; use `helpers::tp5_build` to tell the versions apart.
+    /// the same blocks, so this does not tell the versions apart.
     pub builds: &'static [String],
     /// Public entries by segment offset.
     pub entries: BTreeMap<i64, &'static str>,
@@ -62,7 +29,7 @@ pub fn program_data(image: &Mz, data_paragraph: i64) -> Option<Range<i64>> {
     let stock: Vec<_> = image.relocation_segment_ranges().into_iter().filter(|&(start, _)| start != image.cs)
         .filter_map(|(start, end)| {
             let end = (end as usize * 16).min(image.image.len());
-            linked_unit(image.image.get(start as usize * 16..end)?)
+            linked_unit(image.image.get(start as usize * 16..end)?, image.profile.stock_builds)
         }).collect();
     // Only Graph has typed constants besides System.
     let constants = if stock.iter().any(|unit| unit.name == "Graph") { 0x24A } else { 0 };
@@ -75,10 +42,10 @@ pub fn program_data(image: &Mz, data_paragraph: i64) -> Option<Range<i64>> {
     (start < end).then_some(start..end)
 }
 
-/// Identify a linked segment, up to its paragraph padding. If several
-/// versions contain the blocks, the first match is the oldest version.
-pub fn linked_unit(segment: &[u8]) -> Option<LinkedUnit> {
-    UNITS.iter().find_map(|unit| {
+/// Identify a linked segment, up to its paragraph padding, among the units
+/// of the given library builds.
+pub fn linked_unit(segment: &[u8], builds: &[&str]) -> Option<LinkedUnit> {
+    UNITS.iter().filter(|unit| unit.ships_with(builds)).find_map(|unit| {
         let (entries, data) = entries(unit, segment)?;
         Some(LinkedUnit { name: &unit.name, builds: &unit.builds, entries, data })
     })
@@ -88,7 +55,7 @@ fn word(code: &[u8], at: usize) -> usize {
     usize::from(u16::from_le_bytes([code[at], code[at + 1]]))
 }
 
-fn entries(unit: &'static Unit, segment: &[u8]) -> Option<(BTreeMap<i64, &'static str>, Option<i64>)> {
+fn entries(unit: &'static LibraryUnit, segment: &[u8]) -> Option<(BTreeMap<i64, &'static str>, Option<i64>)> {
     // The candidates at each position have the same size and digest.
     let mut placed: Vec<(usize, Vec<usize>)> = Vec::new();
     let (mut at, mut next) = (0, 0);
@@ -111,7 +78,7 @@ fn entries(unit: &'static Unit, segment: &[u8]) -> Option<(BTreeMap<i64, &'stati
     let mut bases = BTreeMap::new();
     for (at, candidates) in &placed {
         let &[index] = candidates.as_slice() else { continue };
-        starts.insert(index, *at);
+        starts.insert(unit.blocks[index].index, *at);
         for &(offset, block, field) in &unit.blocks[index].data {
             let base = word(segment, at + offset) as i64 - field;
             if *bases.entry(block).or_insert(base) != base {
@@ -129,17 +96,13 @@ fn entries(unit: &'static Unit, segment: &[u8]) -> Option<(BTreeMap<i64, &'stati
                 }) && block.calls.iter().all(|&(offset, callee, entry)| {
                     let site = at + offset;
                     starts.get(&callee).is_some_and(|start| {
-                        start + entry == (site + 2 + word(segment, site)) & 0xffff
+                        start + entry as usize == (site + 2 + word(segment, site)) & 0xffff
                     })
                 })
             });
         }
         let &[index] = candidates.as_slice() else { continue };
-        names.extend(unit.blocks[index].entries.iter().map(|(name, entry)| ((at + entry) as i64, name.as_str())));
+        names.extend(unit.blocks[index].entries.iter().map(|(name, entry)| (at as i64 + entry, name.as_str())));
     }
     Some((names, bases.into_values().min()))
 }
-
-#[cfg(all(test, not(feature = "python")))]
-#[path = "../../../tests/native_helpers/tp5_units.rs"]
-mod tests;

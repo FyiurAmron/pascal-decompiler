@@ -1,4 +1,4 @@
-//! Procedure headers of the TP 5.x library units.
+//! Procedure headers of the Crt, Dos and Graph library units.
 //!
 //! The interfaces are the documented ones, so a call can be written without
 //! the installed units. Routines with record parameters are left out.
@@ -8,7 +8,7 @@ use std::sync::LazyLock;
 
 use crate::model::ParamSlotMirror;
 
-const HEADERS: &str = include_str!("tp5_interfaces.txt");
+const HEADERS: &str = include_str!("headers.txt");
 
 /// The parameters and the result type of a routine.
 pub type Interface = (Vec<ParamSlotMirror>, Option<&'static str>);
