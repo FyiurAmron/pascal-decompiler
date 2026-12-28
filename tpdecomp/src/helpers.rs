@@ -10,6 +10,9 @@ use std::sync::OnceLock;
 #[cfg(feature = "python")]
 use pyo3::prelude::*;
 
+mod tp5;
+pub use tp5::{tp5_build, Tp5Build};
+
 #[cfg_attr(feature = "python", pyclass(module = "tpdecomp.tpdecomp_rs", get_all))]
 #[derive(Debug, Clone)]
 pub struct HelperShape {
@@ -433,6 +436,7 @@ pub fn runtime_shape_offsets(code: &[u8]) -> indexmap::IndexMap<i64, HelperShape
             }
         }
     }
+    found.extend(tp5::runtime_shapes(code));
     found.sort_unstable_keys();
     found
 }
