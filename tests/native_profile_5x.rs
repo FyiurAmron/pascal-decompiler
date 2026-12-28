@@ -11,7 +11,7 @@ const BUBBLE: &[u8] = include_bytes!("../corpus/BUBBLE.EXE");
 const DIGIWARR: &[u8] = include_bytes!("../corpus/DIGIWARR.EXE");
 
 /// Assembly lines left per source. Lower a value when a matcher improves.
-const ASSEMBLY: [(&str, usize); 2] = [("BUBBLE.PAS", 743), ("TPD0449.PAS", 85)];
+const ASSEMBLY: [(&str, usize); 2] = [("BUBBLE.PAS", 0), ("TPD0449.PAS", 0)];
 
 #[test]
 fn executables_select_their_profile() {
@@ -47,8 +47,21 @@ fn lifted_expressions_recompile_to_the_same_image() {
     let files = reconstruct_exe_bundle_5x(&control, Path::new("EXPRS.EXE"), root).unwrap();
     let lifted = &files.sources["EXPRS.PAS"];
     assert_eq!(code_ratio(lifted).1, 0, "{lifted}");
-    // The bundle names the System segment as a unit, which TPC links itself.
-    let source = lifted.lines().filter(|line| !line.starts_with("uses ")).collect::<Vec<_>>().join("\n");
     let image = |exe: &[u8]| tpdecomp_rs::mz::parse_mz_bytes(exe).unwrap().image;
-    assert_eq!(image(&build(source + "\n")), image(&control));
+    assert_eq!(image(&build(lifted.clone())), image(&control));
+}
+
+#[test]
+#[ignore = "requires TPC 5.0"]
+fn bubble_rebuilds_the_input() {
+    use tpdecomp_rs::bundle_link::{verify_prepared_bundle, BundleToolchain};
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let compiler = tpdecomp_rs::emu::verified_compiler_at(root, "5.0").unwrap();
+    let files = reconstruct_exe_bundle_5x(BUBBLE, Path::new("BUBBLE.EXE"), root).unwrap();
+    let toolchain = BundleToolchain {
+        compiler: &compiler, units: None, work_root: &root.join("build/tmp"), timeout: Some(60),
+    };
+    let linked = verify_prepared_bundle(BUBBLE, &files, &toolchain).map_err(|error| error.to_string()).unwrap();
+    assert!(linked.verification.byte_exact, "{:?}", linked.verification.differences);
+    assert!(linked.link.executable == BUBBLE);
 }

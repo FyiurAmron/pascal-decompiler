@@ -223,6 +223,11 @@ pub fn drive_scan(engine: &mut Engine, soft: bool) -> Option<bool> {
                 continue;
             }
             engine.found.order.truncate(mark);
+            if engine.calls_function(pos) {
+                // TPC 5.x has no extended syntax, so the result is an operand.
+                pos += 1;
+                continue;
+            }
         }
         if engine.ctx.allow_for && engine.ctx.g_plus && matches!(engine.insns[pos as usize].raw.as_slice(),
             [0xc6 | 0x8a, 0x46 | 0x86, ..])

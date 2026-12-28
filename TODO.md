@@ -5,11 +5,13 @@ No explanations, finished items or narration shall be placed here.
 
 ### BUBBLE.EXE
 
-- Move TP 5.x programs to the shared 7.0 pipeline and delete each
-  `tp55_*` matcher that it covers.
-- In the shared pipeline, lift the Real, Graph, Random and ReadKey calls
-  left as assembly in BUBBLE, write leftover 5.x code as `inline`, and
-  use the profile's data start and version in bundles.
+- In the shared pipeline, omit `far` in 5.x procedure headers (P315,
+  P318), keep `asm` out of 5.x data and procedure anchors (P298, P314),
+  and give var parameters no literals (P299).
+- Mark far calls left in 5.x `inline` code as dropped.
+- Write `segments.txt` and pair the System row for 5.x bundles.
+- Switch both 5.x CLI paths to the shared pipeline, update the 5.x
+  baselines and tests, and delete the `tp55_*` modules.
 - Recognize the TP 5.5 GetMem form so that the BUBBLE control built with
   5.5 gives a project that compiles.
 - Raise recovery of the probes in `synthetic_tp5.json`.

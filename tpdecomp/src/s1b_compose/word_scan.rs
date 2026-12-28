@@ -12,23 +12,23 @@ use crate::s1b::{Engine, STATEMENT_CAP};
 use crate::s1b_help;
 use crate::s6::MInsn;
 
-const ATOM: u8 = 0;
-const PRODUCT: u8 = 1;
-const SUM: u8 = 2;
+pub(super) const ATOM: u8 = 0;
+pub(super) const PRODUCT: u8 = 1;
+pub(super) const SUM: u8 = 2;
 const RELATION: u8 = 3;
 
 #[derive(Clone, Debug, PartialEq)]
-struct Value {
-    text: String,
+pub(super) struct Value {
+    pub(super) text: String,
     /// The lower-case Pascal type, or `number` for a constant.
-    kind: String,
-    level: u8,
+    pub(super) kind: String,
+    pub(super) level: u8,
     /// AX holds this multiple of `text`, as an index of wider elements does.
-    scale: i64,
+    pub(super) scale: i64,
 }
 
 impl Value {
-    fn atom(text: String, kind: &str) -> Self {
+    pub(super) fn atom(text: String, kind: &str) -> Self {
         Self { text, kind: kind.into(), level: ATOM, scale: 1 }
     }
 
@@ -36,12 +36,12 @@ impl Value {
         Self::atom(value.to_string(), "number")
     }
 
-    fn constant(&self) -> Option<i64> {
+    pub(super) fn constant(&self) -> Option<i64> {
         self.text.parse().ok().filter(|_| self.kind == "number")
     }
 
     /// The text as an operand of an operator of this level.
-    fn operand(&self, level: u8, right: bool) -> String {
+    pub(super) fn operand(&self, level: u8, right: bool) -> String {
         if self.level > level || right && self.level == level && level != ATOM || self.text.starts_with('-') && right {
             format!("({})", self.text)
         } else {
@@ -60,7 +60,7 @@ impl Value {
     }
 
     /// The multiple as a product, for any use but an index.
-    fn plain(self) -> Self {
+    pub(super) fn plain(self) -> Self {
         if self.scale == 1 {
             return self;
         }
@@ -86,33 +86,64 @@ fn binary(left: Value, op: &str, right: Value, level: u8) -> Option<Value> {
 }
 
 /// A sum of scaled indices in DI.
-type Index = Vec<(String, i64)>;
+pub(super) type Index = Vec<(String, i64)>;
 
-#[derive(Default)]
-struct Scan {
-    ax: Option<Value>,
-    bx: Option<Value>,
-    cx: Option<Value>,
-    dx: Option<Value>,
-    di: Option<Index>,
-    si: Option<Index>,
-    /// DI holds an address to push.
-    address: Option<Address>,
-    /// AX was extended into DX by `cwd`.
-    wide: bool,
-    /// Only AL is loaded.
-    low: bool,
-    stack: Vec<Slot>,
-    views: Vec<(String, String)>,
-    /// The result of a call is an operand.
-    function: bool,
-    /// The value of a comparison is an operand.
-    whole: bool,
-    /// Procedures of other units that the statement calls.
-    crossed: Vec<(i64, i64)>,
+/// The size, kind and Pascal name of an array element, and the prefix of
+/// the view that indexes it.
+fn element(kind: &str) -> Option<(i64, &'static str, &str, &'static str)> {
+    Some(match kind {
+        "integer" => (2, "integer", "Integer", "Ints"),
+        "byte" => (1, "byte", "Byte", "Bytes"),
+        "real" => (6, "real", "Real", "Reals"),
+        "pointer" => (4, "pointer", "Pointer", "Ptrs"),
+        _ => {
+            let capacity = kind.strip_prefix("string[")?.strip_suffix(']')?;
+            (capacity.parse::<i64>().ok()? + 1, "string", kind, "Strs")
+        }
+    })
 }
 
-enum Test {
+#[derive(Default)]
+pub(super) struct Scan {
+    pub(super) ax: Option<Value>,
+    pub(super) bx: Option<Value>,
+    pub(super) cx: Option<Value>,
+    pub(super) dx: Option<Value>,
+    pub(super) di: Option<Index>,
+    pub(super) si: Option<Index>,
+    /// DI holds an address to push.
+    pub(super) address: Option<Address>,
+    /// AX was extended into DX by `cwd`.
+    pub(super) wide: bool,
+    /// Only AL is loaded.
+    pub(super) low: bool,
+    pub(super) stack: Vec<Slot>,
+    pub(super) views: Vec<(String, String)>,
+    /// The result of a call is an operand.
+    pub(super) function: bool,
+    /// The value of a comparison is an operand.
+    pub(super) whole: bool,
+    /// Procedures of other units that the statement calls.
+    pub(super) crossed: Vec<(i64, i64)>,
+    /// A Real in AX, BX and DX.
+    pub(super) real: Option<Value>,
+    /// The second Real operand in CX, SI and DI.
+    pub(super) other: Option<Value>,
+    /// A LongInt in DX:AX, and one saved in BX:CX.
+    pub(super) long: Option<Value>,
+    pub(super) saved: Option<Value>,
+    /// A pointer in DX:AX.
+    pub(super) pointer: Option<String>,
+    /// AX stands for a string that is compared with the empty one.
+    pub(super) length: bool,
+    /// Frame temporaries in use, by depth.
+    pub(super) temps: Vec<i64>,
+    /// The labels below this address belong to the expression.
+    pub(super) inner: i64,
+}
+
+#[derive(Clone)]
+pub(super) enum Test {
     Compare(Value, Value),
     /// A Boolean in AL.
     Holds(Value),
@@ -195,7 +226,7 @@ impl Test {
 }
 
 /// Whether an operator stands outside every pair of parentheses.
-fn compound(text: &str) -> bool {
+pub(super) fn compound(text: &str) -> bool {
     let mut depth = 0;
     text.bytes().any(|byte| {
         depth += match byte {
@@ -243,13 +274,67 @@ struct Arm {
 }
 
 /// One comparison and the jump that decides it.
+#[derive(Clone)]
 struct Term {
     test: Test,
     opcode: u8,
     target: i64,
+    start: i64,
     /// The index and the address of the code that follows.
     stop: i64,
     end: i64,
+}
+
+/// Comparisons that decide one jump.
+struct Joined {
+    /// The condition under which the jump is taken, and its opposite, each
+    /// with the operator that joins the text.
+    taken: (String, &'static str),
+    skipped: (String, &'static str),
+    target: i64,
+    start: i64,
+    end: i64,
+}
+
+impl Joined {
+    fn with(self, next: Self, taken: bool) -> Self {
+        let join = |left: (String, &'static str), operator: &'static str, right: (String, &'static str)| {
+            let part = |(text, own): (String, &str)| {
+                if own != operator && text.contains(' ') { format!("({text})") } else { text }
+            };
+            (format!("{} {operator} {}", part(left), part(right)), operator)
+        };
+        let (target, start, end) = (next.target, self.start, next.end);
+        // The first jump decides either alone or only against the second.
+        let (taken, skipped) = if taken {
+            (join(self.taken, "or", next.taken), join(self.skipped, "and", next.skipped))
+        } else {
+            (join(self.skipped, "and", next.taken), join(self.taken, "or", next.skipped))
+        };
+        Self { taken, skipped, target, start, end }
+    }
+}
+
+/// The condition for the code behind `terms`, if they are one expression.
+/// The comparisons of `and` share the target of the false branch, those of
+/// `or` jump behind the last one.
+fn joined(terms: &[Term]) -> Option<String> {
+    let mut parts = terms.iter().map(|term| Some(Joined {
+        taken: (term.test.clone().text(term.opcode, false)?, ""), skipped: (term.test.clone().text(term.opcode, true)?, ""),
+        target: term.target, start: term.start, end: term.end,
+    })).collect::<Option<Vec<_>>>()?;
+    while parts.len() > 1 {
+        let at = (0..parts.len() - 1).find(|&at| {
+            let (left, right) = (&parts[at], &parts[at + 1]);
+            (left.target == right.target || left.target == right.end)
+                && parts.iter().all(|part| part.target != right.start)
+        })?;
+        let right = parts.remove(at + 1);
+        let left = parts.remove(at);
+        let taken = left.target == right.target;
+        parts.insert(at, left.with(right, taken));
+    }
+    Some(parts.pop()?.skipped.0)
 }
 
 impl Engine {
@@ -274,6 +359,16 @@ impl Engine {
         Some(stop)
     }
 
+    /// Whether the instruction calls a routine with a scalar result.
+    pub(crate) fn calls_function(&self, pos: i64) -> bool {
+        let insn = &self.insns[pos as usize];
+        match insn.far_call {
+            Some(key) => self.ctx.cross_results.contains_key(&key),
+            None => insn.raw.first() == Some(&0xe8)
+                && insn.branch_target.is_some_and(|target| self.ctx.results.contains_key(&target)),
+        }
+    }
+
     /// Commit one statement or condition at `pos` in a 5.x program. With
     /// `nested`, it must use the result of a call or a comparison. The rows know only a few
     /// of these forms and would take the inner call for a statement.
@@ -283,33 +378,48 @@ impl Engine {
         }
         let mut scan = Scan::default();
         let mut at = pos;
-        // The arms of a stored comparison are the only labels inside.
-        let mut inner = 0;
         while let Some(insn) = self.insns.get(at as usize) {
-            if self.consumed.contains(&at) || at > pos && insn.addr >= inner && self.label_addrs.contains(&insn.addr) {
+            if self.consumed.contains(&at) || at > pos && insn.addr >= scan.inner && self.label_addrs.contains(&insn.addr) {
                 return None;
             }
-            if matches!(insn.raw.first(), Some(0x3c | 0x3d)) && (!nested || scan.function) {
+            if matches!(insn.raw.first(), Some(0x3c | 0x3d)) {
                 if let Some(selector) = scan.ax.clone() {
                     if let Some(stop) = self.word_case(&scan, &selector, pos, at) {
-                        self.found.crossed.extend(scan.crossed);
-                        self.ctx.index_views.extend(scan.views);
+                        self.settle(scan);
                         return Some(stop);
                     }
                 }
             }
-            let insn = &self.insns[at as usize];
+            if let Some(stop) = self.word_for(&scan, pos, at).or_else(|| (at == pos).then(|| self.constant_for(pos)).flatten()) {
+                self.settle(scan);
+                return Some(stop);
+            }
+            let insn = self.insns[at as usize].clone();
             // TPC 5.x negates in place, TPC 7.0 uses the sign word.
             if let (Some([sign, skip, negate]), false) = (self.insns.get(at as usize..at as usize + 3), scan.low) {
                 if matches!(sign.raw.as_slice(), [0x09 | 0x0b, 0xc0]) && skip.raw == [0x79, 2] && negate.raw == [0xf7, 0xd8] {
                     let value = scan.ax.take()?.plain().typed(true);
                     scan.ax = Some(Value::atom(format!("Abs({})", value.text), "integer"));
-                    inner = negate.end() + 1;
+                    scan.inner = negate.end() + 1;
                     at += 3;
                     continue;
                 }
             }
-            let test = self.word_test(&mut scan, insn);
+            match self.real_step(&mut scan, at).or_else(|| self.data_step(&mut scan, at)) {
+                Some((count, None)) => {
+                    let labelled = (at + 1..at + count).any(|step| {
+                        self.consumed.contains(&step) || self.label_addrs.contains(&self.insns[step as usize].addr)
+                    });
+                    if labelled {
+                        return None;
+                    }
+                    at += count;
+                    continue;
+                }
+                Some((count, Some(line))) => return self.word_line(scan, line, pos, at + count, nested),
+                None => {}
+            }
+            let test = self.word_test(&mut scan, &insn);
             if let Some(test) = test {
                 let jump = self.insns.get(at as usize + 1)?;
                 if self.consumed.contains(&(at + 1)) || self.label_addrs.contains(&jump.addr) {
@@ -322,37 +432,57 @@ impl Engine {
                         scan.ax = Some(Value { level: RELATION, ..Value::atom(text, "boolean") });
                         // The rows would take the arms for an `if`.
                         (scan.low, scan.whole) = (true, true);
-                        inner = yes.end() + 1;
+                        scan.inner = yes.end() + 1;
                         at += 5;
                         continue;
                     }
                 }
-                if nested && !(scan.function || scan.whole) {
-                    return None;
-                }
                 let term = self.word_term(test, at + 1)?;
-                return self.word_condition(scan, term, pos);
+                // The rows make a `goto` of the first of several comparisons.
+                let several = nested && !(scan.function || scan.whole);
+                return self.word_condition(scan, term, pos, several);
             }
             if let Some(line) = self.word_step(&mut scan, at)? {
-                let stop = at + 1;
-                if !scan.stack.is_empty() || nested && !(scan.function || scan.whole) {
-                    return None;
-                }
-                let free = scan.views.iter().all(|(name, view)| self.ctx.index_views.get(name).is_none_or(|old| old == view));
-                if !free {
-                    return None;
-                }
-                let lines = wrapped(line)?;
-                let first = self.insns[pos as usize].addr;
-                self.consumed.extend(pos..stop);
-                self.found.crossed.extend(scan.crossed);
-                self.found.flats.insert(first, (self.insns[at as usize].end(), lines));
-                self.ctx.index_views.extend(scan.views);
-                return Some(stop);
+                return self.word_line(scan, line, pos, at + 1, nested);
             }
             at += 1;
         }
         None
+    }
+
+    /// Record what a committed statement uses.
+    fn settle(&mut self, scan: Scan) {
+        self.found.crossed.extend(scan.crossed);
+        self.ctx.index_views.extend(scan.views);
+        if !scan.temps.is_empty() {
+            let level = scan.temps.len() as i64;
+            self.ctx.frame_ws[0] = self.ctx.frame_ws[0].max(level);
+            self.ctx.chain_temps.extend(scan.temps.iter().map(|&depth| (depth, level)));
+        }
+    }
+
+    /// Commit a complete statement.
+    fn word_line(&mut self, scan: Scan, line: String, pos: i64, stop: i64, nested: bool) -> Option<i64> {
+        if !scan.stack.is_empty() || nested && !(scan.function || scan.whole) {
+            return None;
+        }
+        // Only the first instruction may be a branch target.
+        if (pos + 1..stop).any(|at| {
+            let addr = self.insns[at as usize].addr;
+            self.consumed.contains(&at) || addr >= scan.inner && self.label_addrs.contains(&addr)
+        }) {
+            return None;
+        }
+        let free = scan.views.iter().all(|(name, view)| self.ctx.index_views.get(name).is_none_or(|old| old == view));
+        if !free {
+            return None;
+        }
+        let lines = wrapped(line)?;
+        let first = self.insns[pos as usize].addr;
+        self.consumed.extend(pos..stop);
+        self.found.flats.insert(first, (self.insns[stop as usize - 1].end(), lines));
+        self.settle(scan);
+        Some(stop)
     }
 
     /// The jump at `at` after `test`. A distant target is reached by `jmp`
@@ -368,74 +498,76 @@ impl Engine {
         });
         Some(match far {
             Some(next) => Term {
-                test, opcode: jump.raw[0] ^ 1, target: next.branch_target?, stop: at + 2, end: next.end(),
+                test, opcode: jump.raw[0] ^ 1, target: next.branch_target?, start: 0, stop: at + 2, end: next.end(),
             },
-            None => Term { test, opcode: jump.raw[0], target: jump.branch_target?, stop: at + 1, end: jump.end() },
+            None => Term { test, opcode: jump.raw[0], target: jump.branch_target?, start: 0, stop: at + 1, end: jump.end() },
         })
     }
 
     /// The comparison that starts at `pos`, if no store or call statement
     /// comes first.
-    fn next_term(&mut self, scan: &mut Scan, pos: i64) -> Option<Term> {
-        for at in pos..self.insns.len() as i64 {
-            let insn = &self.insns[at as usize];
-            if self.consumed.contains(&at) || self.label_addrs.contains(&insn.addr) {
+    fn next_term(&mut self, scan: &mut Scan, pos: i64, first: i64) -> Option<Term> {
+        let mut at = pos;
+        while let Some(insn) = self.insns.get(at as usize).cloned() {
+            // Only an earlier comparison may lead to this one.
+            let entered = |addr: i64| self.jumpers.get(&addr).is_some_and(|origins| {
+                at > pos || origins.iter().any(|&origin| origin < first || origin >= addr)
+            });
+            if self.consumed.contains(&at) || self.label_addrs.contains(&insn.addr) && entered(insn.addr) {
                 return None;
             }
-            if let Some(test) = self.word_test(scan, insn) {
+            match self.real_step(scan, at).or_else(|| self.data_step(scan, at)) {
+                Some((count, None)) => {
+                    at += count;
+                    continue;
+                }
+                Some(_) => return None,
+                None => {}
+            }
+            if let Some(test) = self.word_test(scan, &insn) {
                 let labelled = self.label_addrs.contains(&self.insns.get(at as usize + 1)?.addr);
-                return if labelled || !scan.stack.is_empty() { None } else { self.word_term(test, at + 1) };
+                let start = self.insns[pos as usize].addr;
+                return if labelled || !scan.stack.is_empty() { None } else {
+                    self.word_term(test, at + 1).map(|term| Term { start, ..term })
+                };
             }
             if self.word_step(scan, at)?.is_some() {
                 return None;
             }
+            at += 1;
         }
         None
     }
 
-    /// `if C then`, `while C do` or, for a backward jump, `until C`. The
-    /// comparisons of `and` share the target of the false branch, those of
-    /// `or` jump behind the last one.
-    fn word_condition(&mut self, mut scan: Scan, first: Term, pos: i64) -> Option<i64> {
+    /// `if C then`, `while C do` or, for a backward jump, `until C`.
+    fn word_condition(&mut self, mut scan: Scan, first: Term, pos: i64, several: bool) -> Option<i64> {
         const TERMS: usize = 6;
         if !scan.stack.is_empty() {
             return None;
         }
-        let mut terms = vec![first];
+        let start = self.insns[pos as usize].addr;
+        let mut terms = vec![Term { start, ..first }];
         while terms.len() < TERMS {
             let views = scan.views.len();
             let next = terms.last()?.stop;
-            let Some(term) = self.next_term(&mut scan, next) else {
+            let Some(term) = self.next_term(&mut scan, next, start) else {
                 scan.views.truncate(views);
                 break;
             };
             terms.push(term);
         }
-        let joined = |terms: &[Term]| {
-            let (last, before) = terms.split_last()?;
-            before.iter().all(|term| term.target == last.target).then_some(" and ")
-                .or_else(|| before.iter().all(|term| term.target == last.end).then_some(" or "))
-        };
-        let operator = loop {
-            if let Some(operator) = joined(&terms) {
-                break operator;
+        let text = loop {
+            if let Some(text) = joined(&terms) {
+                break text;
             }
-            terms.pop();
+            terms.pop().filter(|_| !terms.is_empty())?;
         };
         let Term { target, stop, end, .. } = *terms.last()?;
-        let count = terms.len();
-        let mut parts = Vec::new();
-        for (index, term) in terms.into_iter().enumerate() {
-            let skip = operator == " and " || index + 1 == count;
-            parts.push(term.test.text(term.opcode, skip)?);
+        // The rows also take a distant one for a `goto`.
+        let near = self.insns[stop as usize - 1].raw.first() != Some(&0xe9);
+        if several && terms.len() < 2 && near {
+            return None;
         }
-        let text = match parts.as_slice() {
-            [single] => single.clone(),
-            parts => parts.iter().map(|part| {
-                if part.contains(' ') { format!("({part})") } else { part.clone() }
-            }).collect::<Vec<_>>().join(operator),
-        };
-        let start = self.insns[pos as usize].addr;
         if target <= start {
             let line = format!("  until {text};");
             if line.len() > STATEMENT_CAP || !self.loop_ok(target, pos, end) {
@@ -443,7 +575,10 @@ impl Engine {
             }
             self.consumed.extend(pos..stop);
             self.found.repeats.insert(start, (target, end, line));
-        } else if let Some(back) = self.loop_back(start, end, target).filter(|back| !self.consumed.contains(back)) {
+        } else if target == end {
+            // `if C then;`
+            return self.word_line(scan, format!("  if {text} then;"), pos, stop, false);
+        } else if let Some(back) = self.word_loop_back(start, end, target).filter(|back| !self.consumed.contains(back)) {
             let line = format!("  while {text} do");
             if line.len() > STATEMENT_CAP || self.cond_crossed(start, target) {
                 return None;
@@ -458,9 +593,37 @@ impl Engine {
                 self.commit_cond_else(pos, &header, &text)?;
             }
         }
-        self.found.crossed.extend(scan.crossed);
-        self.ctx.index_views.extend(scan.views);
+        self.settle(scan);
         Some(stop)
+    }
+
+    /// The `jmp` at the end of a `while` body that returns to the test at
+    /// `top`. Nothing else may enter the loop, and the body may not leave it.
+    fn word_loop_back(&self, top: i64, body: i64, exit: i64) -> Option<i64> {
+        let end = match self.by_addr.get(&exit) {
+            Some(&end) => end,
+            None if exit == self.ctx.body_end => self.insns.len() as i64,
+            None => return None,
+        };
+        let back = self.insns.get(end as usize - 1)?;
+        if back.addr < body || back.reloc || !matches!(back.raw.first(), Some(0xeb | 0xe9)) || back.branch_target != Some(top) {
+            return None;
+        }
+        let first = *self.by_addr.get(&top)? as usize;
+        let inside = &self.insns[first..end as usize];
+        let closed = inside.iter().all(|insn| {
+            let jump = matches!(insn.raw.first(), Some(0x70..=0x7f | 0xeb | 0xe9));
+            let leaves = jump && insn.addr >= body && insn.branch_target.is_none_or(|target| !(top..exit).contains(&target))
+                && !self.consumed.contains(&self.by_addr[&insn.addr]);
+            let enters = insn.addr > top && self.jumpers.get(&insn.addr).is_some_and(|origins| {
+                origins.iter().any(|&origin| {
+                    // The body returns to the test only through the last jump.
+                    origin < top || origin >= exit || insn.addr < body && origin >= body
+                })
+            });
+            !leaves && !enters
+        });
+        closed.then_some(end - 1)
     }
 
     /// `case S of` with the selector in AX or AL at the comparison `first`.
@@ -470,7 +633,14 @@ impl Engine {
             return None;
         }
         let loaded = selector.level == ATOM && !scan.function;
-        let selector = selector.clone().plain();
+        let mut selector = selector.clone().plain();
+        if self.ctx.profile.version == CompilerVersion::Tp50 && scan.low && matches!(selector.kind.as_str(), "byte" | "shortint") {
+            // TPC 5.0 compares only a Char or a Boolean in AL.
+            let truth = self.insns[first as usize..].iter().find(|insn| insn.raw.first() == Some(&0x3c))
+                .is_some_and(|insn| insn.raw[1] <= 1);
+            let kind = if truth { "Boolean" } else { "Char" };
+            selector = Value::atom(format!("{kind}({})", selector.text), &kind.to_lowercase());
+        }
         let index = |addr: i64| self.by_addr.get(&addr).copied();
         let mut arms: Vec<crate::s1b::CaseArm> = Vec::new();
         let mut claim: Vec<i64> = (pos..first).collect();
@@ -490,6 +660,15 @@ impl Engine {
                     return None;
                 }
                 end = Some(test.miss);
+                // An empty `else` part leaves the jump over it.
+                if let Some(empty) = miss.and_then(|miss| self.insns.get(miss as usize - 1)).filter(|empty| {
+                    empty.addr >= body && empty.raw == [0xeb, 0]
+                }) {
+                    claim.push(miss? - 1);
+                    arms.push((start, body, empty.addr, Some(empty.addr), test.text));
+                    other = Some(test.miss);
+                    break;
+                }
                 arms.push((start, body, test.miss, None, test.text));
                 break;
             };
@@ -537,6 +716,7 @@ impl Engine {
             };
             labels.push(match kind {
                 "char" => crate::s1a::char_literal(value),
+                "boolean" if value > 1 => return None,
                 "boolean" => if value == 0 { "False" } else { "True" }.to_owned(),
                 "word" => (value & 0xffff).to_string(),
                 "shortint" => (value as i8).to_string(),
@@ -557,17 +737,23 @@ impl Engine {
     }
 
     /// The scalar behind a ModRM operand with `reg` of the instruction.
-    fn word_operand(&self, scan: &mut Scan, operand: &[u8], wide: bool) -> Option<Value> {
+    pub(super) fn word_operand(&self, scan: &mut Scan, operand: &[u8], wide: bool) -> Option<Value> {
         let modrm = *operand.first()?;
         let kinds: &[&str] = if wide { &["word", "integer"] } else { &["byte", "shortint", "char", "boolean"] };
         let named = |value: Option<Scalar>| value.map(|value| Value::atom(value.text, &value.kind));
+        let length = |value: Option<Scalar>| value.filter(|_| !wide)
+            .map(|value| Value::atom(format!("Length({})", value.text), "byte"));
         match (modrm & 0xc7, &operand[1..]) {
-            (0x06, &[low, high]) => named(self.compose_cell(word(low, high), kinds)),
+            (0x06, &[low, high]) => named(self.compose_cell(word(low, high), kinds))
+                .or_else(|| length(self.compose_cell(word(low, high), &["string"]))),
             (0x46, &[low]) => named(self.compose_local(i64::from(low as i8), kinds)),
-            (0x86, &[low, high]) => named(self.compose_local(i64::from(i16::from_le_bytes([low, high])), kinds)),
+            (0x86, &[low, high]) => {
+                let offset = i64::from(i16::from_le_bytes([low, high]));
+                named(self.compose_local(offset, kinds)).or_else(|| length(self.compose_local(offset, &["string"]).filter(|_| offset < 0)))
+            }
             (0x85, &[low, high]) => {
                 let index = scan.di.take()?;
-                let (text, view, kind) = self.word_element(&index, word(low, high), wide)?;
+                let (text, view, kind) = self.word_element(&index, word(low, high), if wide { "integer" } else { "byte" })?;
                 if !scan.views.contains(&view) {
                     scan.views.push(view);
                 }
@@ -580,7 +766,7 @@ impl Engine {
                     _ => return None,
                 };
                 let index = scan.di.take()?;
-                let (text, view, kind) = self.frame_element(&index, displacement, wide)?;
+                let (text, view, kind) = self.frame_element(&index, displacement, if wide { "integer" } else { "byte" })?;
                 if !scan.views.contains(&view) {
                     scan.views.push(view);
                 }
@@ -591,8 +777,8 @@ impl Engine {
     }
 
     /// An element of a local array with the lower bound 1.
-    fn frame_element(&self, index: &Index, displacement: i64, wide: bool) -> Option<(String, (String, String), &'static str)> {
-        let (size, kind, name, prefix) = if wide { (2, "integer", "Integer", "Ints") } else { (1, "byte", "Byte", "Bytes") };
+    pub(super) fn frame_element(&self, index: &Index, displacement: i64, kind: &str) -> Option<(String, (String, String), &'static str)> {
+        let (size, kind, name, prefix) = element(kind)?;
         let [(subscript, scale)] = index.as_slice() else { return None };
         let depth = -(displacement + size);
         if *scale != size || depth < size {
@@ -616,9 +802,8 @@ impl Engine {
 
     /// An element of an array of Integer or Byte. The displacement contains
     /// the lower bounds, so the view starts at a declared variable.
-    fn word_element(&self, index: &Index, displacement: i64, wide: bool) -> Option<(String, (String, String), &'static str)> {
-        let size = if wide { 2 } else { 1 };
-        let (kind, name) = if wide { ("integer", "Integer") } else { ("byte", "Byte") };
+    pub(super) fn word_element(&self, index: &Index, displacement: i64, kind: &str) -> Option<(String, (String, String), &'static str)> {
+        let (size, kind, name, prefix) = element(kind)?;
         let mut index = index.clone();
         index.sort_by_key(|&(_, scale)| -scale);
         // A constant column is part of the displacement.
@@ -653,7 +838,6 @@ impl Engine {
         let (anchor, own) = declared(start)?;
         let extent = own.unwrap_or_else(|| known().filter(|&at| at > start).min().unwrap_or(0x10000) - start) - pad;
         let bound = |bytes: i64, item: i64| low + (bytes / item).max(1) - 1;
-        let prefix = if wide { "Ints" } else { "Bytes" };
         let subscripts = index.iter().map(|(text, _)| text.as_str()).collect::<Vec<_>>().join(", ");
         let (view, array) = if index.len() == 2 {
             let first = if folded { 0 } else { low };
@@ -671,7 +855,16 @@ impl Engine {
         Some((access, (view, declaration), kind))
     }
 
-    fn word_test(&self, scan: &mut Scan, insn: &MInsn) -> Option<Test> {
+    fn word_test(&mut self, scan: &mut Scan, insn: &MInsn) -> Option<Test> {
+        if self.system_routine(insn) == Some("set_member") {
+            return self.set_test(scan);
+        }
+        if std::mem::take(&mut scan.length) && insn.raw == [0x26, 0x80, 0x3d, 0] {
+            return Some(Test::Compare(scan.ax.take()?, Value::atom("''".into(), "char")));
+        }
+        if scan.real.is_some() && self.system_routine(insn) == Some("real_compare") {
+            return Some(Test::Compare(scan.real.take()?, scan.other.take()?));
+        }
         if insn.reloc {
             return None;
         }
@@ -716,6 +909,9 @@ impl Engine {
             return None;
         }
         let store = |target: Value, value: Value| -> Option<Option<String>> {
+            if target.text.starts_with("Length(") {
+                return None;
+            }
             let value = value.plain();
             let numeric = |kind: &str| matches!(kind, "number" | "word" | "integer" | "byte" | "shortint");
             let text = match (value.constant(), target.kind.as_str()) {
@@ -746,6 +942,7 @@ impl Engine {
                 (scan.low, scan.wide) = (true, false);
             }
             [0xb9, low, high] => scan.cx = Some(Value::number(word(*low, *high))),
+            [0xba, low, high] => scan.dx = Some(Value::number(word(*low, *high))),
             [0xb1, count] => scan.cx = Some(Value::number(i64::from(*count))),
             [0xa1, low, high] => {
                 scan.ax = Some(self.word_operand(scan, &[6, *low, *high], true)?);
@@ -929,7 +1126,7 @@ impl Engine {
                 let Slot::Segment(segment) = scan.stack.pop()? else { return None };
                 scan.stack.push(Slot::Address(match (segment, scan.address.take()?) {
                     (CS, Address::Data(offset)) => Address::Code(offset),
-                    (DS, address @ Address::Data(_)) | (SS, address @ Address::Frame(_)) => address,
+                    (DS, address @ (Address::Data(_) | Address::Element(..))) | (SS, address @ Address::Frame(_)) => address,
                     _ => return None,
                 }));
             }
@@ -983,11 +1180,30 @@ impl Engine {
         Some(None)
     }
 
+    /// A System function with a word result.
+    fn system_function(&mut self, scan: &mut Scan, at: i64) -> Option<Option<String>> {
+        let (text, kind) = match self.system_routine(&self.insns[at as usize])? {
+            "random_limit" => {
+                let Slot::Word(limit) = scan.stack.pop()? else { return None };
+                (format!("Random({})", limit.text), "word")
+            }
+            "ioresult" => ("IOResult".to_owned(), "integer"),
+            name => {
+                let name = name.to_owned();
+                return self.data_call(scan, &name);
+            }
+        };
+        (scan.low, scan.wide, scan.function) = (false, false, true);
+        scan.ax = Some(Value::atom(text, kind));
+        (scan.bx, scan.cx, scan.dx, scan.di, scan.si) = (None, None, None, None, None);
+        Some(None)
+    }
+
     /// A call of a program or unit procedure with the arguments on the stack.
     fn scanned_call(&mut self, scan: &mut Scan, at: i64, far: Option<(i64, i64)>) -> Option<Option<String>> {
         let (slots, name, result) = if let Some(key) = far {
             if Some(key.0) == self.ctx.system_seg {
-                return None;
+                return self.system_function(scan, at);
             }
             let slots = self.ctx.cross_slots.get(&key)?.clone();
             let name = self.ctx.entries.get(&key.0)?.get(&key.1)?.clone();
@@ -1020,6 +1236,10 @@ impl Engine {
                 if slot.typename == "Word" && word.kind == "number" {
                     word.text = (word.text.parse::<i64>().ok()? & 0xffff).to_string();
                 }
+            }
+            if let (Slot::Pointer(name), true) = (&value, slot.is_var && slot.typename.is_empty()) {
+                arguments.push(format!("{name}^"));
+                continue;
             }
             let mut aliased = false;
             arguments.push(self.compose_argument(value, slot, &mut aliased)?);
@@ -1097,6 +1317,58 @@ mod tests {
         assert_eq!(e.word_statement(0, false), Some(4));
         assert_eq!(e.found.flats[0].1, ["  G0100 := Ints0200[L2];"]);
         assert!(e.ctx.index_views["Ints0200"].ends_with("of Integer absolute G0200"));
+    }
+
+    /// The condition that starts at `code`, whose end it jumps to.
+    fn condition(code: &[u8]) -> Option<String> {
+        let mut e = engine(&[code, &[0xc7, 6, 0, 1, 1, 0], &[0xc7, 6, 0, 1, 2, 0]].concat(), CompilerProfile::TP50);
+        e.word_statement(0, false)?;
+        Some(e.found.conds[0].1.trim().to_owned())
+    }
+
+    #[test]
+    fn comparisons_join_by_their_targets() {
+        // Three times cmp word ptr [100], N with a jump behind it.
+        let code = |jumps: [[u8; 2]; 3]| {
+            (0..3).flat_map(|at| [&[0x83, 0x3e, 0, 1, at as u8 + 1][..], &jumps[at]].concat()).collect::<Vec<_>>()
+        };
+        // The assignment has 6 bytes and starts at 21.
+        assert_eq!(condition(&code([[0x75, 20], [0x75, 13], [0x75, 6]])).as_deref(),
+            Some("if (G0100 = 1) and (G0100 = 2) and (G0100 = 3) then"));
+        assert_eq!(condition(&code([[0x74, 14], [0x74, 7], [0x75, 6]])).as_deref(),
+            Some("if (G0100 = 1) or (G0100 = 2) or (G0100 = 3) then"));
+        assert_eq!(condition(&code([[0x75, 7], [0x74, 7], [0x75, 6]])).as_deref(),
+            Some("if ((G0100 = 1) and (G0100 = 2)) or (G0100 = 3) then"));
+        assert_eq!(condition(&code([[0x74, 7], [0x75, 13], [0x75, 6]])).as_deref(),
+            Some("if ((G0100 = 1) or (G0100 = 2)) and (G0100 = 3) then"));
+    }
+
+    #[test]
+    fn a_counted_loop_has_a_constant_bound() {
+        // mov ax,[102]; cmp ax,8; jg end; mov [100],ax; jmp +4; inc [100];
+        // mov [200],1; cmp [100],8; jne inc
+        let code = [
+            0xa1, 0, 2, 0x3d, 8, 0, 0x7f, 22, 0xa3, 0, 1, 0xeb, 4, 0xff, 6, 0, 1,
+            0xc7, 6, 0, 2, 1, 0, 0x83, 0x3e, 0, 1, 8, 0x75, 0xef, 0x90,
+        ];
+        let mut e = engine(&code, CompilerProfile::TP50);
+        assert_eq!(e.word_statement(0, false), Some(6));
+        assert_eq!(e.found.fors[0].3, "  for G0100 := G0200 to 8 do");
+    }
+
+    #[test]
+    fn tpc_50_compares_a_number_in_ax() {
+        // mov al,[106]; cmp al,1; jne +8; mov [100],1; jmp +0
+        let code = [0xa0, 6, 1, 0x3c, 1, 0x75, 8, 0xc7, 6, 0, 1, 1, 0, 0xeb, 0, 0x90];
+        let header = |profile| {
+            let mut e = engine(&code, profile);
+            e.ctx.variables.insert(0x106, ("B0106".into(), "byte".into()));
+            e.variables_hm.insert(0x106, ("B0106".into(), "byte".into()));
+            e.word_statement(0, false);
+            e.found.cases[0].2.clone()
+        };
+        assert_eq!(header(CompilerProfile::TP50), "  case Boolean(B0106) of");
+        assert_eq!(header(CompilerProfile::TP55), "  case B0106 of");
     }
 
     #[test]

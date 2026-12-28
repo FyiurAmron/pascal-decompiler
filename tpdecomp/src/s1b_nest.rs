@@ -1401,7 +1401,9 @@ impl Engine {
         }
         let in_starts = self.found.flats.contains_key(&top)
             || self.found.conds.contains_key(&top)
-            || self.found.ors.contains_key(&top);
+            || self.found.ors.contains_key(&top)
+            || self.ctx.profile.version != crate::compiler_profile::CompilerVersion::Tp70
+                && (self.found.cases.contains_key(&top) || self.found.fors.contains_key(&top));
         if !in_starts && self.consumed.contains(&top_pos) {
             return false;
         }

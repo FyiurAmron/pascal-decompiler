@@ -59,7 +59,7 @@ pub fn reconstruct_exe_bundle_5x(raw: &[u8], path: &Path, root: &Path) -> Result
         CompilerVersion::Tp50 | CompilerVersion::Tp55 => {
             let mut files = reconstruct_exe_bundle_without_ledger(raw, path, root, None)?;
             for (_, source) in files.sources.iter_mut().filter(|(file, _)| !file.starts_with('_')) {
-                *source = crate::inline_text::inline_assembly(source).replace(crate::main_text::DATA_BASE_NOTE, "\n");
+                *source = crate::s1b_compose::data_scan::typed_files(&crate::inline_text::inline_assembly(source)).replace(crate::main_text::DATA_BASE_NOTE, "\n");
             }
             Ok(files)
         }

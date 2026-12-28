@@ -14,6 +14,9 @@ mod byte_grid;
 mod outer_copy;
 mod frame_bound;
 mod frame_stock_call;
+pub(crate) mod data_scan;
+mod real_scan;
+mod word_for;
 mod word_scan;
 
 #[derive(Clone, Debug, PartialEq)]

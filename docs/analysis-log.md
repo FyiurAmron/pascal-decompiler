@@ -13563,6 +13563,14 @@ at (8, 0) and (25, 0) throughout and are omitted.
   and the full executable. Against a81f41d0 the linked TPD0C6B source
   fell from 4,678 to 4,571 assembly lines. The source plan dropped five
   gotos. The BOMBKI main smoke took 0.482 s.
+- 2026-12-28 The shared pipeline rebuilds BUBBLE.EXE byte for byte with
+  TPC 5.0 and leaves no assembly or inline lines. The CLI still uses the
+  separate 5.x pipeline. A comparison of both on the 29 probe builds for
+  5.0 and 5.5 gave 6 exact, 17 linked and 6 failed projects with the
+  shared one, against 0, 6 and 23. P315 and P318 link only with the
+  separate one: the shared one writes `far` in procedure headers, which
+  5.x rejects. It also leaves fixed segments in far calls inside inline
+  code without a warning.
 - 2026-12-28 The shared pipeline has a compiler profile for TP 5.0, 5.5
   and 7.0: epilogue rule, register forms, string parameter copies, first
   variable offset and `asm` support. `reconstruct_exe_bundle_5x` runs a
