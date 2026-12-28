@@ -425,7 +425,7 @@ fn render_case(ctx: &Context, code: &[MInsn], result: Option<&str>, name: &str, 
         let call = code.first()?;
         if call.reloc && call.far_call.is_some_and(|t| ctx.facts.names.get(&t) == Some(&"ReadKey")) {
             let (arms, end) = crate::tp55_case_arms::byte_arms(code)?;
-            return Some(("Ord(Crt.ReadKey)".into(), arms, end));
+            return Some(("Crt.ReadKey".into(), arms, end));
         }
         let (n, selector) = crate::tp55_random::expression(code, &ctx.facts)
             .or_else(|| crate::tp55_grid::expression(code))

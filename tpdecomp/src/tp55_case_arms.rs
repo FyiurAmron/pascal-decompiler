@@ -39,9 +39,9 @@ pub fn case_arms(code: &[MInsn]) -> Option<(String, Vec<(String, usize, usize)>,
         return None;
     }
     let selector = if let [0xa0, lo, hi] = *load.raw.as_slice() {
-        format!("B{:04X}", u16::from_le_bytes([lo, hi]))
+        format!("Char(B{:04X})", u16::from_le_bytes([lo, hi]))
     } else if let [0x8a, 0x46, d @ 128..=255] = *load.raw.as_slice() {
-        format!("L{:04X}", -i16::from(d as i8))
+        format!("Char(L{:04X})", -i16::from(d as i8))
     } else {
         crate::tp55_context::word(code)?.1
     };
@@ -92,7 +92,9 @@ fn parse(code: &[MInsn], first: usize, byte: bool) -> Option<(Vec<(String, usize
         let miss = loop {
             let label = value(code.get(pos)?, byte)?;
             if !seen.insert(label) { return None; }
-            labels.push(label.to_string());
+            // TPC 5.0 compares a Byte selector in AX and a Char in AL.
+            // TPC 5.5 uses AL for both.
+            labels.push(if byte { format!("#{label}") } else { label.to_string() });
             let branch = code.get(pos + 1)?;
             let &[op @ (0x74 | 0x75), d] = branch.raw.as_slice() else { return None };
             if d > 127 || !(0..=0xffff).contains(&branch.addr) { return None; }
@@ -198,6 +200,16 @@ mod tests {
             assert_eq!(count, end);
             assert_eq!(extended[..2], arms);
             assert_eq!(extended[2], (String::new(), 9, end));
+        }
+    }
+
+    #[test]
+    fn selectors_compared_in_al_are_characters() {
+        for (load, name) in [(&[0xa0, 0x7f, 6][..], "Char(B067F)"), (&[0x8a, 0x46, 0xff], "Char(L0001)")] {
+            let raw = [load, &[0x3c, 0, 0x75, 3, 0x40, 0xeb, 5, 0x3c, 1, 0x75, 1, 0x48]].concat();
+            let (selector, arms, _) = case_arms(&disassemble_rs(&raw, 0x100, &Default::default())).unwrap();
+            assert_eq!(selector, name);
+            assert_eq!(arms, [("#0".into(), 3, 4), ("#1".into(), 7, 8)]);
         }
     }
 

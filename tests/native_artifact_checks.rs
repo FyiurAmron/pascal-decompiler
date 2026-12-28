@@ -956,7 +956,7 @@ fn project_55_reports_unverified_source_and_near_procedures() {
     assert!(source.contains("RA03C4[L0002] := 0.4;"));
     assert!(source.contains("W03AA[L0002] := W03AA[L0002] + Trunc(RA03C4[L0002]);"));
     assert!(source.contains("until (G0292 = 6) or Crt.KeyPressed;"));
-    assert!(source.contains("case Ord(Crt.ReadKey) of"));
+    assert!(source.contains("case Crt.ReadKey of"));
     assert!(source.contains("P0DFC := True;"));
     assert!(source.contains("until G028E > 0;"));
     assert!(source.contains("case L0008 of"));
@@ -976,7 +976,7 @@ fn project_55_reports_unverified_source_and_near_procedures() {
     assert!(unit.contains("L0180: file of T0804;"));
     assert!(!unit.contains("inline("));
     assert!(source.contains("case Random(21) of"));
-    assert!(source.contains("case B067F of"));
+    assert!(source.contains("case Char(B067F) of"));
     assert!(source.contains("Graph.SetViewPort(0, 0, Graph.GetMaxX, Graph.GetMaxY, True);"));
     let map = fs::read_to_string(dir.join("segments.txt")).unwrap();
     assert_eq!(map.matches("body instructions=").count(), 35);
