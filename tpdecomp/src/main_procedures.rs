@@ -517,8 +517,13 @@ pub(crate) fn unreferenced<'a>(lines: &'a [String], main: impl Iterator<Item = &
     let mut named = HashSet::new();
     let uses = lines.iter().map(String::as_str).filter(|line| declared(line).is_none()).chain(main);
     for line in uses {
-        named.extend(line.split(|byte: char| !byte.is_ascii_alphanumeric() && byte != '_')
-            .filter(|word| word.starts_with("TPD_CODE_PREFIX_")));
+        let is_name = |byte: char| byte.is_ascii_alphanumeric() || byte == '_';
+        named.extend(line.match_indices("TPD_CODE_PREFIX_").filter_map(|(at, _)| {
+            let rest = &line[at..];
+            let (name, rest) = rest.split_at(rest.find(|byte| !is_name(byte)).unwrap_or(rest.len()));
+            // An assignment sets the result of a function and does not call it.
+            (!line[..at].ends_with(is_name) && !rest.starts_with(" := ")).then_some(name)
+        }));
     }
     let mut out: Vec<String> = lines.iter().filter_map(|line| declared(line)).collect();
     out.dedup();
@@ -591,7 +596,15 @@ pub(crate) fn unwrap_single_statements(source: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::unwrap_single_statements;
+    use super::{unreferenced, unwrap_single_statements};
+
+    #[test]
+    fn a_function_result_is_no_reference() {
+        let lines = ["function TPD_CODE_PREFIX_00: Word;", "begin", "  TPD_CODE_PREFIX_00 := 1;", "end;",
+            "function TPD_CODE_PREFIX_01: Word;", "begin", "  TPD_CODE_PREFIX_01 := TPD_CODE_PREFIX_02 + 1;", "end;",
+            "function TPD_CODE_PREFIX_02: Word;", "begin", "end;"].map(str::to_owned);
+        assert_eq!(unreferenced(&lines, ["  G := TPD_CODE_PREFIX_01;"].into_iter()), ["TPD_CODE_PREFIX_00"]);
+    }
 
     #[test]
     fn unwraps_only_one_complete_statement() {

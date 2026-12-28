@@ -395,7 +395,6 @@ fn run_args(args: &[OsString]) -> Result<(), String> {
         project_root()?
     };
     let mut settings = config::Config::load(&root, config_path.as_deref().or(installed.as_deref()))?;
-    let comments = settings.comments;
     let system_names = settings.system_names;
     config::install_cli_config(settings.clone());
     let data = std::fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
@@ -425,7 +424,9 @@ fn run_args(args: &[OsString]) -> Result<(), String> {
             if matches!(info.version.as_deref(), Some("5.0" | "5.5")) {
                 // TPC reads Latin-1, so string literals keep their original bytes.
                 return write_exe_bundle(&data, path, &root, directory, no_ledger, source_bytes,
-                    &mut |_, _| tpdecomp_rs::main_text::project_bundle_55(&data, path, comments),
+                    &mut |_, progress| tpdecomp_rs::exe_bundle::reconstruct_exe_bundle_5x(
+                        &data, path, &root, Some(&mut |message| progress.log(message)),
+                    ),
                     &mut Progress::new(path, verbose));
             }
             if info.version.as_deref() != Some("7.0") {
@@ -447,18 +448,14 @@ fn run_args(args: &[OsString]) -> Result<(), String> {
         }
         let mut progress = Progress::new(path, verbose);
         let source = match info.version.as_deref() {
-            Some("5.0" | "5.5") => tpdecomp_rs::main_text::reconstruct_main_55(&data, path, comments),
-            Some("7.0") => {
-                let symbols = system_names.then(|| tpdecomp_rs::toolchain::system_symbols_at(&root)).flatten();
+            Some(known @ ("5.0" | "5.5" | "7.0")) => {
+                let symbols = (system_names && known == "7.0").then(|| tpdecomp_rs::toolchain::system_symbols_at(&root)).flatten();
                 tpdecomp_rs::exe_bundle::reconstruct_exe_main(
                     &data, path, &root, symbols.as_ref(), &mut |message| progress.log(message),
                 )
             }
             _ => Err(format!("unsupported/unknown Turbo Pascal version: {}", info.detail)),
         }?;
-        if matches!(info.version.as_deref(), Some("5.0" | "5.5")) {
-            progress.log(&format!("emit: {} PAS lines", source.lines().count()));
-        }
         write_source(&source, output.as_deref())?;
         progress.source_report(&source, output.as_deref());
         return Ok(());

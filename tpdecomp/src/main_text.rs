@@ -1952,7 +1952,7 @@ fn reconstruct_main_70_once(
             .filter(|&(_, segment, _)| segment == exe.cs)
             .filter_map(|(_, _, offset)| procedures.names.get(&offset).cloned()).collect();
         keepalive.extend(crate::main_procedures::unreferenced(&procedures.lines, main)
-            .into_iter().filter(|name| !pointed.contains(name)).map(|name| {
+            .into_iter().filter(|name| !exe.profile.assembler || !pointed.contains(name)).map(|name| {
                 if exe.profile.assembler { format!("  asm call {name} end;") } else { format!("  if Ofs({name}) = 0 then;") }
             }));
         source.extend(procedures.lines);

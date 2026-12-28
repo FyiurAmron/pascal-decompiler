@@ -27,8 +27,12 @@ pub fn inline_assembly(source: &str) -> String {
             continue;
         };
         if let Some(data) = text.strip_prefix("db ") {
-            let (data, note) = data.split_once('{').map_or((data, ""), |(data, note)| (data, note.trim_end_matches('}').trim()));
-            bytes.push((data.split(',').map(|byte| byte_text(byte.trim())).collect::<Vec<_>>().join("/"), note.to_owned()));
+            let (items, note) = data_items(data);
+            // The note of a longer list goes on its last line.
+            let count = items.len().div_ceil(16);
+            for (index, items) in items.chunks(16).enumerate() {
+                bytes.push((items.join("/"), if index + 1 == count { note.clone() } else { String::new() }));
+            }
         } else if text.starts_with('{') {
             // A note cannot precede the bytes it describes inside `inline`.
             flush(&mut lines, indent, bytes);
@@ -80,6 +84,35 @@ pub fn far_headers(source: &str) -> String {
     lines.join("\n")
 }
 
+/// Split the operands of `db` into bytes and take the note behind them.
+fn data_items(data: &str) -> (Vec<String>, String) {
+    let mut items = Vec::new();
+    let mut rest = data.trim_start();
+    loop {
+        if let Some(mut text) = rest.strip_prefix('\'') {
+            // A doubled quote stands for one. The source is Latin-1.
+            while let Some(char) = text.chars().next() {
+                text = &text[char.len_utf8()..];
+                if char == '\'' {
+                    let Some(quoted) = text.strip_prefix('\'') else { break };
+                    text = quoted;
+                }
+                items.push(format!("${:02X}", char as u32));
+            }
+            rest = text.trim_start();
+        } else {
+            let end = rest.find([',', '{']).unwrap_or(rest.len());
+            items.push(byte_text(rest[..end].trim()));
+            rest = &rest[end..];
+        }
+        match rest.strip_prefix(',') {
+            Some(next) => rest = next.trim_start(),
+            None => break,
+        }
+    }
+    (items, rest.trim_start_matches('{').trim_end_matches('}').trim().to_owned())
+}
+
 /// `$EB` from `$EB` or `0EBh`.
 fn byte_text(byte: &str) -> String {
     match byte.strip_suffix('h') {
@@ -118,6 +151,8 @@ mod tests {
         assert_eq!(inline_assembly(source), "begin\n  G := 1;\n  inline(\n    $3C/$31/ { cmp al, 31h }\n    $EB/$02\n  );\n  \
             L0006:\n  inline(\n    $90\n  );\nend.\n");
         assert_eq!(crate::reindent::code_ratio(&inline_assembly(source)).0, 4);
+        let text = "  asm\n    db 2, 'I''m, {x', 0 { pool }\n  end;";
+        assert_eq!(inline_assembly(text), "  inline(\n    $02/$49/$27/$6D/$2C/$20/$7B/$78/$00 { pool }\n  );");
         let plain = "begin\n  asm_count := 1;\nend.\n";
         assert_eq!(inline_assembly(plain), plain);
     }
