@@ -13,6 +13,15 @@ No explanations, finished items or narration shall be placed here.
 - Make `recompiles_native_pre_entry_wrappers_without_python` find
   `SYSTEMALIAS.TPU`.
 
+### Version split
+
+- Merge `stock_catalog/tp5*` into the stock catalogue and matcher, with
+  5.0 and 5.5 as data.
+- Replace the `CompilerVersion::Tp70` tests outside `compiler_profile.rs`
+  with named profile settings.
+- Fold the 5.x statement scanners (`word_scan`, `data_scan`, `real_scan`,
+  `word_for`) into the shared matchers.
+
 ### 1. DIGIWARR disasm
 
 - Teach the unit conversion gates the {$G+} frame spellings
@@ -37,10 +46,9 @@ No explanations, finished items or narration shall be placed here.
 
 ### 2. OTCHLAN source quality
 
-- Lower the 73 gotos pinned by `otchlan_goto_ratchet`: shared exits out of
+- Lower the 72 gotos pinned by `otchlan_goto_ratchet`: shared exits out of
   nested blocks (23 to one label in TPD13ED.PAS), backward jumps from inside
   a block, and jumps to a shared tail.
-- Declare record fields that hold only 0 and 1 as Boolean.
 - Wrap source lines at about 100 columns.
 - Merge the remaining filler locals into the variables that they belong to.
 - Name main routines by code offset like unit routines, and give labels a

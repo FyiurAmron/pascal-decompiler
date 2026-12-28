@@ -13563,6 +13563,17 @@ at (8, 0) and (25, 0) throughout and are omitted.
   and the full executable. Against a81f41d0 the linked TPD0C6B source
   fell from 4,678 to 4,571 assembly lines. The source plan dropped five
   gotos. The BOMBKI main smoke took 0.482 s.
+- 2026-12-28 All versions use one project entry point and one ledger
+  route. The 5.x wrapper had deleted the library reference copies and
+  passed a separate segment list to the ledger, so BUBBLE.EXE showed its
+  libraries in another form than TP 7.x programs. The ledger now also
+  compares System in OTCHLAN.EXE, BOMBKI.EXE and BUBBLE.EXE: 0 differing
+  bytes and 7, 7 and 3 relocations in each pair.
+- 2026-12-28 OTCHLAN.EXE has 72 gotos. The one removed was an else arm
+  that only continues a loop. The record field T31EA.F0021 is Boolean.
+  Replacements tried with TPC 7.01 for sites of the other gotos did not
+  match, or matched without evidence in the code: a one-pass repeat for
+  the 23 gotos to L28E7 and an empty then arm for L2824.
 - 2026-12-28 The CLI sends TP 5.0 and 5.5 executables through the shared
   pipeline, and the 61 `tp55_*` modules are deleted. BUBBLE.EXE stays
   byte-perfect from `-p`, with 1,540 + 105 Pascal lines and no assembly.

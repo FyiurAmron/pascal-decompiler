@@ -517,11 +517,10 @@ fn ledger_pairs_bundle_files_to_segments() {
         assert_eq!(by_file[file].orig_size, Some(size), "{file}");
     }
     assert_eq!(by_file["BOMBKI.PAS"].linked_para, Some(0));
-    assert_eq!(by_file["_TPD1C71.PAS"].linked_size, None);
-    assert_eq!(by_file["_TPD1C71.PAS"].new_relocs, Some(0));
-    let system = by_file["System"];
-    assert_eq!((system.orig_size, system.linked_size, system.linked_para), (None, Some(3456), Some(0x1c71)));
-    assert_eq!((system.orig_relocs, system.new_relocs), (None, None));
+    let system = by_file["_TPD1C71.PAS"];
+    assert_eq!((system.linked_size, system.linked_para, system.content_diffs), (Some(3456), Some(0x1c71), Some(0)));
+    assert_eq!((system.orig_relocs, system.new_relocs), (Some(7), Some(7)));
+    assert!(!by_file.contains_key("System"));
     assert_eq!(by_file["_TPD1C0F.PAS"].linked_para, Some(0x1c0f));
     assert!(rows.iter().all(|row| row.content_diffs.is_none_or(|diffs| diffs == 0)));
     assert!(rows.iter().all(|row| row.linked_size.zip(row.orig_size).is_none_or(|(linked, orig)| linked == orig)));

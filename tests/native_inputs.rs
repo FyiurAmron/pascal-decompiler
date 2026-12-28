@@ -2463,7 +2463,7 @@ fn links_pascal_bundle_and_repoints_unit_init_without_python() {
         ("NATIVE.PAS".into(), LedgerFile::Source(sources["NATIVE"].clone())),
         ("NUNIT.TPU".into(), LedgerFile::Binary),
     ].into_iter().collect();
-    let verification = linked.verify(&linked.executable, &manifest, &Default::default()).unwrap();
+    let verification = linked.verify(&linked.executable, &manifest).unwrap();
     assert!(verification.byte_exact);
     assert!(verification.rows.iter().any(|row| {
         row.filename == "NATIVE.PAS" && row.content_diffs == Some(0)

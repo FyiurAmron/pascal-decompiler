@@ -4,7 +4,7 @@
 
 use std::path::Path;
 use tpdecomp_rs::compiler_profile::{CompilerProfile, CompilerVersion};
-use tpdecomp_rs::exe_bundle::reconstruct_exe_bundle_5x;
+use tpdecomp_rs::exe_bundle::reconstruct_exe_bundle_without_ledger;
 use tpdecomp_rs::reindent::code_ratio;
 
 const BUBBLE: &[u8] = include_bytes!("../corpus/BUBBLE.EXE");
@@ -18,12 +18,11 @@ fn executables_select_their_profile() {
     assert_eq!(CompilerProfile::detect(BUBBLE).version, CompilerVersion::Tp50);
     assert_eq!(CompilerProfile::detect(DIGIWARR), CompilerProfile::TP70);
     assert_eq!(CompilerProfile::detect(b"MZ"), CompilerProfile::TP70);
-    assert!(reconstruct_exe_bundle_5x(DIGIWARR, Path::new("DIGIWARR.EXE"), Path::new("."), None).is_err());
 }
 
 #[test]
 fn bubble_assembly_does_not_grow() {
-    let files = reconstruct_exe_bundle_5x(BUBBLE, Path::new("BUBBLE.EXE"), Path::new("."), None).unwrap();
+    let files = reconstruct_exe_bundle_without_ledger(BUBBLE, Path::new("BUBBLE.EXE"), Path::new("."), None).unwrap();
     for (name, expected) in ASSEMBLY {
         assert_eq!(code_ratio(&files.sources[name]).1, expected, "{name}");
     }
@@ -44,7 +43,7 @@ fn lifted_expressions_recompile_to_the_same_image() {
         }, "EXPRS").unwrap()["EXPRS.EXE"].clone()
     };
     let control = build(include_str!("fixtures/tp55/EXPRS.PAS").into());
-    let files = reconstruct_exe_bundle_5x(&control, Path::new("EXPRS.EXE"), root, None).unwrap();
+    let files = reconstruct_exe_bundle_without_ledger(&control, Path::new("EXPRS.EXE"), root, None).unwrap();
     let lifted = &files.sources["EXPRS.PAS"];
     assert_eq!(code_ratio(lifted).1, 0, "{lifted}");
     let image = |exe: &[u8]| tpdecomp_rs::mz::parse_mz_bytes(exe).unwrap().image;
@@ -57,7 +56,7 @@ fn bubble_rebuilds_the_input() {
     use tpdecomp_rs::bundle_link::{verify_prepared_bundle, BundleToolchain};
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let compiler = tpdecomp_rs::emu::verified_compiler_at(root, "5.0").unwrap();
-    let files = reconstruct_exe_bundle_5x(BUBBLE, Path::new("BUBBLE.EXE"), root, None).unwrap();
+    let files = reconstruct_exe_bundle_without_ledger(BUBBLE, Path::new("BUBBLE.EXE"), root, None).unwrap();
     let toolchain = BundleToolchain {
         compiler: &compiler, units: None, work_root: &root.join("build/tmp"), timeout: Some(60),
     };

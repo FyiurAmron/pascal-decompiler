@@ -187,7 +187,7 @@ type Reconstruct<'a> = dyn FnMut(
 
 fn write_exe_bundle(
     data: &[u8], path: &Path, root: &Path, directory: &Path, no_ledger: bool,
-    encode: fn(&str) -> Result<Vec<u8>, String>, reconstruct: &mut Reconstruct<'_>, progress: &mut Progress,
+    reconstruct: &mut Reconstruct<'_>, progress: &mut Progress,
 ) -> Result<(), String> {
     use tpdecomp_rs::bundle_link::{verify_reconstruction, BundleToolchain};
     use tpdecomp_rs::emu::{compiler_units_at, verified_exe_compiler_at};
@@ -258,7 +258,7 @@ fn write_exe_bundle(
     remove_exact_record(directory)?;
     for (name, text) in &files.sources {
         let output = directory.join(name);
-        std::fs::write(&output, encode(text)?).map_err(|error| format!("{}: {error}", output.display()))?;
+        std::fs::write(&output, text).map_err(|error| format!("{}: {error}", output.display()))?;
     }
     for (name, bytes) in &files.binaries {
         let output = directory.join(name);
@@ -421,24 +421,17 @@ fn run_args(args: &[OsString]) -> Result<(), String> {
             if only_main {
                 return Err("--only-main and --project-dir cannot be combined".into());
             }
-            if matches!(info.version.as_deref(), Some("5.0" | "5.5")) {
-                // TPC reads Latin-1, so string literals keep their original bytes.
-                return write_exe_bundle(&data, path, &root, directory, no_ledger, source_bytes,
-                    &mut |_, progress| tpdecomp_rs::exe_bundle::reconstruct_exe_bundle_5x(
-                        &data, path, &root, Some(&mut |message| progress.log(message)),
-                    ),
-                    &mut Progress::new(path, verbose));
-            }
-            if info.version.as_deref() != Some("7.0") {
+            let Some(known @ ("5.0" | "5.5" | "7.0")) = info.version.as_deref() else {
                 return Err(format!("unsupported/unknown Turbo Pascal version: {}", info.detail));
-            }
+            };
             let mut progress = Progress::new(path, verbose);
             progress.log("  bundle: scanning for patched units");
             progress.start += offer_stock_patches(&data, &root, (yes || no).then_some(yes));
-            let symbols = system_names.then(|| tpdecomp_rs::toolchain::system_symbols_at(&root)).flatten();
-            // TP 7.0 projects are UTF-8 text files, including the original host
+            // The installed symbols describe the System unit of TP 7.0.
+            let symbols = (system_names && known == "7.0").then(|| tpdecomp_rs::toolchain::system_symbols_at(&root)).flatten();
+            // Projects are UTF-8 text files, including the original host
             // filename in provenance comments. The TPC inputs use Latin-1.
-            return write_exe_bundle(&data, path, &root, directory, no_ledger, |text| Ok(text.as_bytes().to_vec()),
+            return write_exe_bundle(&data, path, &root, directory, no_ledger,
                 &mut |mode, progress| tpdecomp_rs::exe_bundle::reconstruct_exe_project(
                     &data, path, &root, symbols.as_ref(), mode, Some(&mut |message| progress.log(message)),
                 ), &mut progress);

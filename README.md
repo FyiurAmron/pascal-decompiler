@@ -31,20 +31,20 @@ build/target/release/tpdecomp corpus/BOMBKI/BOMBKI.EXE -m -v -o build/BOMBKI.PAS
 
 TP 5.0 and 5.5 executables use the same options and the same pipeline.
 `-p` writes the main program and one `TPDxxxx.PAS` for each of its own
-units. The stock units `System`, `Crt` and `Graph` get no file, because
-the compiler links its own. Machine code without a Pascal form becomes
-`inline` bytes with the instructions in comments. `inline` cannot hold a
-relocated segment word. NOPs replace such an instruction, and its comment
-says `NOT encodable in inline()`. The CLI links the project with the
-matching compiler and prints the same ledger as for TP 7.0. `--no-ledger`
-skips the link.
+units. The stock units `System`, `Crt` and `Graph` get reference copies
+(`_TPDxxxx.PAS` and `.OBJ`) that are never linked. Machine code without a
+Pascal form becomes `inline` bytes with the instructions in comments.
+`inline` cannot hold a relocated segment word. NOPs replace such an
+instruction, and its comment says `NOT encodable in inline()`. The CLI
+links the project with the matching compiler and prints the same ledger as
+for TP 7.0. `--no-ledger` skips the link.
 
 The two versions are told apart by heuristics in the linked System code
 and data. An input without that evidence is reported as 5.5. If TPC 5.0
-is missing, a 5.0 input links with 5.5 and the ledger says so. The rows
-`Graph`, `Crt` and `System` compare the linked library segments with the
-original ones. `differing` lines classify the bytes left in segments of
-unchanged size.
+is missing, a 5.0 input links with 5.5 and the ledger says so. For every
+version, the `_TPDxxxx.PAS` rows compare the linked library segments with
+the original ones. `differing` lines classify the bytes left in source
+units of unchanged size.
 
 For `corpus/BUBBLE.EXE`, run `./de.sh BUBBLE.EXE` from `tests/`.
 The generated `build/BUBBLE.EXE/BUBBLE.PAS` and `TPD0449.PAS` compile

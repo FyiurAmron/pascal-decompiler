@@ -51,43 +51,13 @@ pub fn reconstruct_exe_bundle_with_progress(
     reconstruct_exe_project(raw, path, root, symbols, ProjectMode::Unlinked, Some(progress))
 }
 
-/// Run a TP 5.x executable through the shared pipeline. The linker supplies
-/// System and the other library units, so they need no file here.
-pub fn reconstruct_exe_bundle_5x(
-    raw: &[u8], path: &Path, root: &Path, progress: Option<&mut dyn FnMut(&str)>,
-) -> Result<BundleFiles, String> {
-    use crate::compiler_profile::{CompilerProfile, CompilerVersion};
-    if CompilerProfile::detect(raw).version == CompilerVersion::Tp70 {
-        return Err("not a Turbo Pascal 5.x executable".into());
+/// Write a source in the language of the compiler. Without `asm` statements
+/// there is no `far` directive either.
+fn compiler_source(source: String, profile: crate::compiler_profile::CompilerProfile) -> String {
+    if profile.assembler {
+        return source;
     }
-    let mut files = reconstruct_exe_project(raw, path, root, None, ProjectMode::Unlinked, progress)?;
-    let image = crate::mz::parse_mz_bytes(raw).map_err(|error| format!("invalid MZ executable: {error:?}"))?;
-    let system = crate::exe::decode_main(&image).system_segment;
-    for (start, end) in image.relocation_segment_ranges() {
-        let code = image.image.get(start as usize * 16..(end as usize * 16).min(image.image.len())).unwrap_or_default();
-        let name = if Some(start) == system {
-            "System"
-        } else if let Some(unit) = crate::stock_catalog::linked_unit(code).filter(|_| start != image.cs) {
-            unit.name
-        } else {
-            continue;
-        };
-        files.library_segments.insert(start, name.into());
-        // The audit copy of a library segment is for TPC 7.0.
-        let audit = [format!("_TPD{start:04X}.PAS"), format!("_TPD{start:04X}.OBJ")];
-        files.sources.retain(|file, _| !audit.contains(file));
-        files.binaries.retain(|file, _| !audit.contains(file));
-        files.span_counts.retain(|file, _| !audit.contains(file));
-    }
-    for source in files.sources.values_mut() {
-        *source = older_source(source);
-    }
-    Ok(files)
-}
-
-/// Adapt a source to the language of TPC 5.x.
-fn older_source(source: &str) -> String {
-    let source = crate::inline_text::far_headers(&crate::inline_text::inline_assembly(source));
+    let source = crate::inline_text::far_headers(&crate::inline_text::inline_assembly(&source));
     crate::s1b_compose::data_scan::typed_files(&source).replace(crate::main_text::DATA_BASE_NOTE, "\n")
 }
 
@@ -96,7 +66,6 @@ pub fn reconstruct_exe_main(
     raw: &[u8], path: &Path, root: &Path, symbols: Option<&SystemSymbols>,
     progress: &mut dyn FnMut(&str),
 ) -> Result<String, String> {
-    use crate::compiler_profile::{CompilerProfile, CompilerVersion};
     let plan = reconstruct_bundle_plan(
         raw, path, root, symbols, None, UnitPolicy::MainOnly,
         pre_entry_unit_splice_enabled(), None, Some(&mut *progress),
@@ -107,11 +76,11 @@ pub fn reconstruct_exe_main(
         Ok(source) => source,
         Err(bundle_error) => {
             progress(&format!("  bundle unavailable: {bundle_error}; reconstructing main independently"));
-            crate::main_text::reconstruct_main_70_with_symbols(raw, path, crate::config::active().comments, symbols)
-                .map_err(|error| format!("{error} (bundle: {bundle_error})"))?
+            let source = crate::main_text::reconstruct_main_70_with_symbols(raw, path, crate::config::active().comments, symbols)
+                .map_err(|error| format!("{error} (bundle: {bundle_error})"))?;
+            compiler_source(source, crate::compiler_profile::CompilerProfile::detect(raw))
         }
     };
-    let source = if CompilerProfile::detect(raw).version == CompilerVersion::Tp70 { source } else { older_source(&source) };
     progress(&format!("emit: {} lines", source.lines().count()));
     Ok(source)
 }
@@ -220,7 +189,12 @@ fn reconstruct_bundle_plan(
             files.low_prefix_trial = Some(Box::new(candidate));
         }
     }
-    Ok(present_bundle(files))
+    let mut files = present_bundle(files);
+    let profile = crate::compiler_profile::CompilerProfile::detect(raw);
+    for source in files.sources.values_mut() {
+        *source = compiler_source(std::mem::take(source), profile);
+    }
+    Ok(files)
 }
 
 fn present_bundle(mut files: BundleFiles) -> BundleFiles {
@@ -1583,7 +1557,6 @@ fn reconstruct_bundle_attempt(
         .filter(|(globals, slots)| !globals.is_empty() || !slots.is_empty());
     let mut files = BundleFiles {
         sources, binaries, span_counts, pre_entry_scan, main_group_metrics, low_prefix_trial: None, placed_prefix,
-        library_segments: Default::default(),
         #[cfg(all(test, not(feature = "python")))]
         standard_files: main_symbols.globals.as_ref().map(|globals| globals.standard_files.clone()),
     };

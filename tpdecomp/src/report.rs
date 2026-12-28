@@ -181,17 +181,6 @@ fn marker(files: &IndexMap<String, LedgerFile>, name: &str, source: Option<&str>
     String::new()
 }
 
-/// Mark an original library segment by its comparison with the linked unit.
-fn library_marker(row: &LedgerRow) -> &'static str {
-    if row.linked_size.is_none() {
-        "[library: not linked]"
-    } else if row.content_diffs == Some(0) && row.orig_size == row.linked_size && row.orig_relocs == row.new_relocs {
-        "[library: stock]"
-    } else {
-        "[library: differs]"
-    }
-}
-
 fn value(cell: Option<i64>) -> String {
     cell.map_or_else(|| "-".into(), |number| number.to_string())
 }
@@ -210,12 +199,7 @@ impl TableRow {
         spans: Option<&SpanCount>, pair_widths: [[usize; 2]; 3],
     ) -> Self {
         let source = files.get(name).and_then(LedgerFile::source);
-        // Library rows carry a unit name without an extension.
-        let library = !name.contains('.') && !files.contains_key(name);
-        let marker = match row.filter(|row| library && row.orig_size.is_some()) {
-            Some(row) => library_marker(row).to_owned(),
-            None => marker(files, name, source),
-        };
+        let marker = marker(files, name, source);
         let shim = source.and_then(stdlib_shim);
         let white = shim.as_ref().is_some_and(|(_, demoted)| *demoted)
             || (name.eq_ignore_ascii_case("system") && row.is_some_and(|r| r.orig_size.is_none()));

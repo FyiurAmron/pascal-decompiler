@@ -33,7 +33,7 @@ fn control_rebuilds_the_input_with_tpc_5_0() {
         compiler: &compiler, units: None, sources: &sources, work_root: &work, timeout: Some(30),
         objects: Some(&Default::default()), mtimes: &Default::default(),
     }, "BUBBLE", &Default::default(), &Default::default()).unwrap();
-    let result = linked.verify(ORIGINAL, &Default::default(), &Default::default()).unwrap();
+    let result = linked.verify(ORIGINAL, &Default::default()).unwrap();
     assert!(result.byte_exact);
 }
 
@@ -43,8 +43,8 @@ fn generated_project_rebuilds_the_input() {
     use tpdecomp_rs::bundle_link::{verify_prepared_bundle, BundleToolchain};
 
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let files = tpdecomp_rs::exe_bundle::reconstruct_exe_bundle_5x(ORIGINAL, Path::new("BUBBLE.EXE"), root, None).unwrap();
-    assert_eq!(files.sources.len(), 2);
+    let files = tpdecomp_rs::exe_bundle::reconstruct_exe_bundle_without_ledger(ORIGINAL, Path::new("BUBBLE.EXE"), root, None).unwrap();
+    assert_eq!(files.sources.keys().filter(|name| !name.starts_with('_')).count(), 2);
     let compiler = verified_compiler_at(root, "5.0").unwrap();
     let work = root.join("build/tmp");
     std::fs::create_dir_all(&work).unwrap();

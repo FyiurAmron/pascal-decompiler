@@ -517,7 +517,7 @@ fn project_5x_without_its_compiler_skips_the_ledger() {
         for name in ["BUBBLE.PAS", "TPD0449.PAS"] {
             assert!(project.join(name).is_file(), "{name}");
         }
-        assert!(stderr.contains("BUBBLE.EXE: 2 bundle files in "), "{stderr}");
+        assert!(stderr.contains("BUBBLE.EXE: 8 bundle files in "), "{stderr}");
         assert!(!stderr.contains("linked with") && !stderr.contains("byte-perfect"), "{stderr}");
         assert!(!project.join("byte-perfect.txt").exists());
         stderr
@@ -549,10 +549,13 @@ fn project_5x_ledger_compares_program_and_library_segments() {
         .split_whitespace().map(str::to_owned).collect::<Vec<_>>();
     let report = run(false);
     assert!(report.contains("ledger (linked with 5.0):"), "{report}");
-    for name in ["BUBBLE.PAS", "TPD0449.PAS", "Graph", "Crt", "System"] {
+    for (name, library) in [("BUBBLE.PAS", None), ("TPD0449.PAS", None), ("_TPD0485.PAS", Some("Graph")),
+        ("_TPD07BE.PAS", Some("Crt")), ("_TPD0820.PAS", Some("System"))]
+    {
         let cells = row(&report, name);
         assert_eq!((&cells[4], cells[8].as_str(), &cells[9]), (&cells[6], "0", &cells[11]), "{report}");
-        assert_eq!(cells.join(" ").ends_with("[library: stock]"), !name.ends_with(".PAS"), "{report}");
+        let marker = library.map(|unit| format!("[PAS+OBJ == {unit} equiv]"));
+        assert_eq!(cells.join(" ").split_once('[').map(|(_, text)| format!("[{text}")), marker, "{report}");
     }
     assert!(!report.contains("differing"), "{report}");
     assert!(report.ends_with("Decompiled byte-perfect.\n"), "{report}");
@@ -561,10 +564,10 @@ fn project_5x_ledger_compares_program_and_library_segments() {
     // The other compiler's link must replace the exact verdict.
     let report = run(true);
     assert!(report.contains("ledger (linked with 5.5; the input is from TPC 5.0, which is not installed):"), "{report}");
-    for name in ["Graph", "System"] {
+    for name in ["_TPD0485.PAS", "_TPD0820.PAS"] {
         let cells = row(&report, name);
         assert_ne!(cells[4], cells[6], "{report}");
-        assert!(cells.join(" ").ends_with("[library: differs]"), "{report}");
+        assert_ne!(cells[8], "0", "{report}");
     }
     // The native_bubble control checks these data references individually.
     assert!(report.lines().any(|line| line.starts_with("  differing BUBBLE.PAS: ")
@@ -765,17 +768,13 @@ fn cli_ratio_marks_binary_objects() {
     assert_eq!(&crt[12..], ["[PAS+OBJ", "==", "Crt", "equiv]"]);
     let shim = &rows["_TPD1C71.PAS"];
     assert_eq!(&shim[..3], ["-", "-", "-"]);
-    assert_eq!(&shim[3..6], ["3456", "/", "-"]);
-    assert_eq!(shim[8], "7");
-    assert_eq!(shim[10], "0");
+    assert_eq!(&shim[3..6], ["3456", "/", "3456"]);
+    assert_eq!(&shim[7..11], ["0", "7", "/", "7"]);
     assert_eq!(&shim[12..], ["[PAS+OBJ", "==", "System", "equiv]"]);
     assert_eq!(&rows["BOMBKI.PAS"][..3], ["2269", "0", "100.0"]);
     assert_eq!(rows["BOMBKI.PAS"].len(), 12);
-    let system = &rows["System"];
-    assert_eq!(&system[..3], ["-", "-", "-"]);
-    assert_eq!(&system[3..6], ["-", "/", "3456"]);
-    assert_eq!(system[6], "1C71");
-    assert_eq!(system[8], "-");
+    // The linked System pairs with the original one in the same row.
+    assert!(!rows.contains_key("System"));
 
     let digest = format!("{:x}", Sha256::digest(fs::read(input).unwrap()));
     assert!(report.contains("Decompiled byte-perfect."));
@@ -1026,7 +1025,8 @@ fn project_5x_writes_source_and_units() {
     assert!(report.lines().any(|line| line.trim_start().starts_with("TPD0449.PAS")), "{report}");
     let mut files: Vec<_> = fs::read_dir(&dir).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
     files.sort();
-    assert_eq!(files, ["BUBBLE.PAS", "TPD0449.PAS"]);
+    assert_eq!(files, ["BUBBLE.PAS", "TPD0449.PAS", "_TPD0485.OBJ", "_TPD0485.PAS", "_TPD07BE.OBJ", "_TPD07BE.PAS",
+        "_TPD0820.OBJ", "_TPD0820.PAS"]);
     let source = fs::read_to_string(dir.join("BUBBLE.PAS")).unwrap();
     for text in [
         "uses Crt, Graph, TPD0449;", "TPD_CODE_PREFIX_06: Boolean;", "TPD_CODE_PREFIX_06 := True;",

@@ -641,19 +641,6 @@ pub fn build_ledger(
     mapped_segments: impl IntoIterator<Item = (i64, String)>,
     mapped_empty_segments: impl IntoIterator<Item = (String, i64)>,
 ) -> Result<Vec<LedgerRow>, i64> {
-    build_library_ledger(orig_mz, new_mz, bundle, &BTreeMap::new(), mapped_segments, mapped_empty_segments)
-}
-
-/// Also compare recognized library segments with the units linked under
-/// the same names. Their rows carry the unit name without an extension.
-pub fn build_library_ledger(
-    orig_mz: &Mz,
-    new_mz: &Mz,
-    bundle: &IndexMap<String, LedgerFile>,
-    library: &BTreeMap<i64, String>,
-    mapped_segments: impl IntoIterator<Item = (i64, String)>,
-    mapped_empty_segments: impl IntoIterator<Item = (String, i64)>,
-) -> Result<Vec<LedgerRow>, i64> {
     let orig_ranges: HashMap<i64, i64> = orig_mz
         .relocation_segment_ranges()
         .into_iter()
@@ -701,14 +688,8 @@ pub fn build_library_ledger(
         let caps = unit_file_re().captures(filename).expect("unit file");
         let para = u32::from_str_radix(&caps[1], 16).expect("hex") as i64;
         if filename.starts_with('_') {
-            let doc = doc_only_name(bundle[filename].source().unwrap_or_default());
-            let link = if doc.as_deref() == Some("System") {
-                None
-            } else if let Some(name) = doc {
-                ctx.by_name.get(&name.to_lowercase()).copied()
-            } else {
-                None
-            };
+            let link = doc_only_name(bundle[filename].source().unwrap_or_default())
+                .and_then(|name| ctx.by_name.get(&name.to_lowercase()).copied());
             let orig = if ctx.orig_ranges.contains_key(&para) {
                 Some(para)
             } else {
@@ -761,10 +742,6 @@ pub fn build_library_ledger(
         let link = ctx.by_name.get(&stem.to_lowercase()).copied();
         let orig = para.filter(|p| ctx.orig_ranges.contains_key(p));
         ctx.pair(orig, link, filename);
-    }
-    for (&para, name) in library {
-        let link = ctx.by_name.get(&name.to_lowercase()).copied();
-        ctx.pair(Some(para), link, name);
     }
     let mut paras: Vec<i64> = ctx.by_name.values().copied().collect();
     paras.sort();
@@ -872,22 +849,16 @@ impl SegmentDifferences {
     }
 }
 
-/// Describe the differences left in a source or library row of unchanged size.
+/// Describe the differences left in a source row of unchanged size.
 pub fn row_differences(
-    orig_mz: &Mz, new_mz: &Mz, bundle: &IndexMap<String, LedgerFile>, library: &BTreeMap<i64, String>,
-    row: &LedgerRow,
+    orig_mz: &Mz, new_mz: &Mz, bundle: &IndexMap<String, LedgerFile>, row: &LedgerRow,
 ) -> Option<SegmentDifferences> {
     let size = row.orig_size.filter(|_| row.content_diffs.is_some_and(|diffs| diffs != 0))?;
-    let orig_para = match bundle.get(&row.filename) {
-        None => *library.iter().find(|(_, name)| **name == row.filename)?.0,
-        Some(file) => {
-            let source = file.source()?;
-            if is_program(source) { orig_mz.cs } else {
-                unit_file_re().captures(&row.filename)
-                    .and_then(|caps| i64::from_str_radix(&caps[1], 16).ok())
-                    .or_else(|| origin_paragraph(source))?
-            }
-        }
+    let source = bundle.get(&row.filename)?.source()?;
+    let orig_para = if is_program(source) { orig_mz.cs } else {
+        unit_file_re().captures(&row.filename)
+            .and_then(|caps| i64::from_str_radix(&caps[1], 16).ok())
+            .or_else(|| origin_paragraph(source))?
     };
     let segment = |mz: &Mz, para: i64, size: i64| {
         let base = para.saturating_mul(16);
