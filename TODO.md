@@ -49,6 +49,10 @@ No explanations, finished items or narration shall be placed here.
 
 ### 3. General
 
+- Merge the word scan and the rows into one matcher per statement: collect
+  the candidates of both at a position and prefer the one that covers more
+  code, then the plainer text. Start with the joined conditions that only the
+  scan finds (see the log of 2026-12-29).
 - Make the 36 inexact programs of `corpus/synthetic/probes` link exactly
   (`"exact": false` in `tests/native_corpus/synthetic_link.json`). Resolve
   the two missing builds first (P043, P094).

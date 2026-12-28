@@ -64,3 +64,18 @@ fn bubble_rebuilds_the_input() {
     assert!(linked.verification.byte_exact, "{:?}", linked.verification.differences);
     assert!(linked.link.executable == BUBBLE);
 }
+
+/// Each body takes the order of matchers that leaves less assembly, not the
+/// one that suits most programs of its compiler.
+#[test]
+fn either_order_of_matchers_serves_every_version() {
+    for (raw, name, assembly) in [
+        (&include_bytes!("../corpus/synthetic/probes/5.5/P303.EXE")[..], "P303", 16),
+        (include_bytes!("../corpus/synthetic/probes/7.01/P029.EXE"), "P029", 0),
+    ] {
+        let path = format!("{name}.EXE");
+        let files = reconstruct_exe_bundle_without_ledger(raw, Path::new(&path), Path::new("."), None).unwrap();
+        let source = &files.sources[&format!("{name}.PAS")];
+        assert_eq!(code_ratio(source).1, assembly, "{source}");
+    }
+}

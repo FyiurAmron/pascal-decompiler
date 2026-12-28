@@ -329,7 +329,37 @@ fn captured_row_store(body: &[MInsn], ctx: &SpanCtx, anchor: &str) -> bool {
     })
 }
 
+/// Convert one body, in both orders of matchers if the first leaves assembly.
+///
+/// `CompilerProfile::scan_before_rows` is the order that leaves less in most
+/// bodies of a version, but no order is the better one in all of them. The
+/// other order counts only where it leaves fewer instructions.
 pub(crate) fn convert_span(
+    insns: Vec<MInsn>,
+    context: SpanCtx,
+    returns: &HashMap<i64, i64>,
+    slots: Vec<ParamSlotMirror>,
+    comments: bool,
+    origin: SpanOrigin,
+) -> Result<ConvertedSpan, &'static str> {
+    // A forged TPU has to keep its recorded lines.
+    if origin == SpanOrigin::ForgedTpu {
+        return convert_span_once(insns, context, returns, slots, comments, origin);
+    }
+    let left = |span: &ConvertedSpan| span.source_ids.iter().filter(|line| line.insn.is_some()).count();
+    let mut other = context.clone();
+    other.profile.scan_before_rows ^= true;
+    let first = convert_span_once(insns.clone(), context, returns, slots.clone(), comments, origin);
+    if first.as_ref().is_ok_and(|span| left(span) == 0) {
+        return first;
+    }
+    match (first, convert_span_once(insns, other, returns, slots, comments, origin)) {
+        (Ok(first), Ok(second)) => Ok(if left(&second) < left(&first) { second } else { first }),
+        (first, second) => first.or_else(|reason| second.map_err(|_| reason)),
+    }
+}
+
+fn convert_span_once(
     mut insns: Vec<MInsn>,
     mut context: SpanCtx,
     returns: &HashMap<i64, i64>,
@@ -639,9 +669,24 @@ pub fn chain_temps_land(context: &SpanCtx) -> bool {
 
 /// Recover and structure a prepared linked body without crossing the Python bridge.
 /// Return the engine even on decline so callers retain its context updates.
+///
+/// Like `convert_span`, take the order of matchers that leaves less assembly.
 pub fn recover_span_text(
     insns: Vec<MInsn>, context: SpanCtx,
 ) -> (Engine, Option<SpanText>) {
+    let left = |text: &SpanText| text.operations.iter().map(|operation| match operation {
+        SpanOp::Assembler(indices) => indices.len(),
+        SpanOp::Line(_) => 0,
+    }).sum::<usize>();
+    let mut other = context.clone();
+    other.profile.scan_before_rows ^= true;
+    let first = recover_span_text_once(insns.clone(), context);
+    let Some(rest) = first.1.as_ref().map(left).filter(|&rest| rest > 0) else { return first };
+    let second = recover_span_text_once(insns, other);
+    if second.1.as_ref().is_some_and(|text| left(text) < rest) { second } else { first }
+}
+
+fn recover_span_text_once(insns: Vec<MInsn>, context: SpanCtx) -> (Engine, Option<SpanText>) {
     let standard = context.standard_files.clone().unwrap_or_else(|| [0x06A2, 0x07A2].into_iter().collect());
     let (mut engine, ok) = crate::s1b_drive::linked_shapes(insns, context, standard);
     let text = if ok {

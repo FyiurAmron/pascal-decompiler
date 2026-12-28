@@ -63,8 +63,11 @@ pub struct CompilerProfile {
     pub products_shift_by_cl: bool,
     /// A call can drop the result of its function.
     pub extended_syntax: bool,
-    /// The rows know the statements of TPC 7.0 and take parts of others, so
-    /// the scan of nested word expressions has to run before them.
+    /// Not a property of the compiler but of our matchers: which of them
+    /// tries a body first. The rows know the statements of TPC 7.0 and take
+    /// parts of others, so the scan of nested word expressions mostly does
+    /// better before them for TPC 5.x. `span_text` tries the other order
+    /// where this one leaves assembly.
     pub scan_before_rows: bool,
 }
 

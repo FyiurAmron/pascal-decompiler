@@ -13590,6 +13590,27 @@ at (8, 0) and (25, 0) throughout and are omitted.
   `until`. The probes of an empty `else`, `Break` and `Continue` did not
   give the jump to the next statement at L383B. These read as gotos of the
   author; other spellings are not excluded.
+- 2026-12-28 No order of the rows and the word scan is the better one for all
+  bodies of a compiler version. With the order of `scan_before_rows`
+  reversed, 7 of 1,922 procedures in 441 EXEs of 7.x have less assembly and
+  193 have more; for 5.x it is 1 and 11 of 144 in 30 EXEs. The setting is
+  therefore only the order to try first. `span_text` converts a body again
+  in the other order where assembly is left, and keeps the result with fewer
+  instructions. This gives the better count of both orders in every body:
+  P029 to P032, P101, P211, P221 and P303 have less assembly, no other
+  source changes. DIGIWARR.EXE takes 14.6 s instead of 12.0 s, OTCHLAN.EXE
+  4.2 s instead of 3.7 s.
+- 2026-12-29 Would a merge of the rows and the word scan per statement beat
+  the better order per body? In the 353 bodies of the corpus that convert
+  in both orders and keep assembly, each instruction left by the better
+  order is also left by the other, so taking the best statements of both
+  removes none. Four more bodies fail in at least one order. The Pascal does
+  differ: of 1,922 procedures of 7.x and 144 of 5.x, 121 have the same
+  assembly and other text. Counting lines, casts and gotos, the reversed
+  order is better in 22, worse in 51, even in 46 and mixed in 2. It joins
+  nested conditions (`if (G0084 < 50) and not B0082 then` in A4.EXE, `(wpisz =
+  'CWICZ UCIEKAC') and ...` in BOMBKI.EXE), but writes doubled parentheses,
+  `Length(S) = 0` for `S = ''` and a block instead of an early `Exit`.
 - 2026-12-28 The scan of nested word expressions (`word_scan`, `data_scan`,
   `real_scan`, `word_for`) runs for every version. For TPC 7.0 it takes what
   the rows leave: 60 programs of the link sweep have 785 fewer assembly
