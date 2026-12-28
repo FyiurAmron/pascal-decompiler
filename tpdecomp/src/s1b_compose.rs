@@ -14,6 +14,7 @@ mod byte_grid;
 mod outer_copy;
 mod frame_bound;
 mod frame_stock_call;
+mod word_scan;
 
 #[derive(Clone, Debug, PartialEq)]
 enum Address {

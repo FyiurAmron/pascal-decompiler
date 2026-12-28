@@ -208,6 +208,7 @@ mod const_for;
 pub fn drive_scan(engine: &mut Engine, soft: bool) -> Option<bool> {
     let count = engine.insns.len() as i64;
     let main_compose = main_compose(engine);
+    let older = engine.ctx.profile.version != crate::compiler_profile::CompilerVersion::Tp70;
     let mut pos = 0;
     while pos < count {
         if engine.consumed.contains(&pos) || engine.ctx.unlifted_sites.contains(&engine.insns[pos as usize].addr) {
@@ -215,6 +216,14 @@ pub fn drive_scan(engine: &mut Engine, soft: bool) -> Option<bool> {
             continue;
         }
         let mut advanced = false;
+        if older {
+            let mark = engine.found.order.len();
+            if let Some(stop) = engine.copied_string(pos).or_else(|| engine.word_statement(pos, true)) {
+                pos = stop;
+                continue;
+            }
+            engine.found.order.truncate(mark);
+        }
         if engine.ctx.allow_for && engine.ctx.g_plus && matches!(engine.insns[pos as usize].raw.as_slice(),
             [0xc6 | 0x8a, 0x46 | 0x86, ..])
         {
@@ -323,7 +332,7 @@ pub fn drive_scan(engine: &mut Engine, soft: bool) -> Option<bool> {
             match verdict {
                 RowVerdict::Next => continue,
                 // A row that only declines here leaves the statement to the scan.
-                RowVerdict::Skip if main_compose => break,
+                RowVerdict::Skip if main_compose || older => break,
                 RowVerdict::Skip => {
                     pos += 1;
                 }
@@ -334,6 +343,14 @@ pub fn drive_scan(engine: &mut Engine, soft: bool) -> Option<bool> {
             }
             advanced = true;
             break;
+        }
+        if !advanced {
+            let mark = engine.found.order.len();
+            if let Some(stop) = engine.word_statement(pos, false) {
+                pos = stop;
+                continue;
+            }
+            engine.found.order.truncate(mark);
         }
         // The main block tries the stack scan only where no row matched,
         // so the statements that the rows already recover stay as they are.

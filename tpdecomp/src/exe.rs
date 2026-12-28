@@ -1173,7 +1173,12 @@ pub fn recover_linked_body_parameters(
         let long_globals = if body.return_bytes >= 4 { &globals } else { &no_globals };
         crate::param_recovery::recover_parameters(
             &body.instructions, body.return_bytes, body.far, &pushes, long_globals, &helpers, &shapes,
-        ).ok().map(|(slots, _)| slots)
+        ).ok().map(|(mut slots, _)| {
+            if plan.profile.copies_strings_by_call {
+                crate::param_recovery::type_copied_strings(&body.instructions, &mut slots);
+            }
+            slots
+        })
             .or_else(|| object_helper_frame(body, &pushes, &helpers))
             .map(|slots| (body.start, slots))
     }).collect()

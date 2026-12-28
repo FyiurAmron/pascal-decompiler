@@ -833,6 +833,38 @@ fn copied_long_pair(body: &[MInsn], off: i64, touched: &Accesses, slots: &[Param
 }
 
 /// Resolve all recovered slots, requiring an exact callee and caller layout.
+/// The instructions of a value string copy by TPC 5.x.
+pub(crate) const STRING_COPY: usize = 9;
+
+/// The parameter, the depth of its copy and the capacity, for the call of
+/// the string store with which TPC 5.x copies a value string on entry.
+pub(crate) fn copied_string(code: &[MInsn]) -> Option<(i64, i64, i64)> {
+    let [load, es, source, local, ss, target, size, push, call, ..] = code else { return None };
+    let &[0xc4, 0x7e, parameter] = load.raw.as_slice() else { return None };
+    let depth = match local.raw.as_slice() {
+        &[0x8d, 0x7e, low] => -i64::from(low as i8),
+        &[0x8d, 0xbe, low, high] => -i64::from(i16::from_le_bytes([low, high])),
+        _ => return None,
+    };
+    let &[0xb8, low, high] = size.raw.as_slice() else { return None };
+    let capacity = i64::from(u16::from_le_bytes([low, high]));
+    (es.raw == [0x06] && source.raw == [0x57] && ss.raw == [0x16] && target.raw == [0x57] && push.raw == [0x50]
+        && call.far_call.is_some() && depth > capacity && (1..=255).contains(&capacity) && (parameter as i8) > 0)
+        .then_some((i64::from(parameter), depth, capacity))
+}
+
+/// Type the value strings that the entry of a TPC 5.x routine copies.
+pub(crate) fn type_copied_strings(body: &[MInsn], slots: &mut [ParamSlotMirror]) {
+    let mut rest = body;
+    while let Some((parameter, _, capacity)) = copied_string(rest) {
+        for slot in slots.iter_mut().filter(|slot| slot.offset == parameter && slot.is_var && slot.typename == "string") {
+            slot.is_var = false;
+            slot.capacity = Some(capacity).filter(|&capacity| capacity < 255);
+        }
+        rest = &rest[STRING_COPY..];
+    }
+}
+
 pub fn recover_parameters(
     body: &[MInsn], ret_bytes: i64, far: bool, pushes: &[i64],
     long_globals: &HashSet<i64>, helpers: &HelperNames, push_shapes: &[PushShape],

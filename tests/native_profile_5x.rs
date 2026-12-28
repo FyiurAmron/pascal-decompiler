@@ -11,7 +11,7 @@ const BUBBLE: &[u8] = include_bytes!("../corpus/BUBBLE.EXE");
 const DIGIWARR: &[u8] = include_bytes!("../corpus/DIGIWARR.EXE");
 
 /// Assembly lines left per source. Lower a value when a matcher improves.
-const ASSEMBLY: [(&str, usize); 2] = [("BUBBLE.PAS", 4724), ("TPD0449.PAS", 235)];
+const ASSEMBLY: [(&str, usize); 2] = [("BUBBLE.PAS", 1235), ("TPD0449.PAS", 223)];
 
 #[test]
 fn executables_select_their_profile() {

@@ -95,7 +95,7 @@ impl Engine {
 
     /// The position of the jump back to `top` that ends the body, if the
     /// body between `header_stop` and `exit` belongs to the loop alone.
-    fn loop_back(&self, top: i64, header_stop: i64, exit: i64) -> Option<i64> {
+    pub(crate) fn loop_back(&self, top: i64, header_stop: i64, exit: i64) -> Option<i64> {
         self.checked_loop_back(top, header_stop, exit, None)
     }
 
