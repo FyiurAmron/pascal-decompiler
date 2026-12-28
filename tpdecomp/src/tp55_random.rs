@@ -1,42 +1,8 @@
-//! TP 5.5 System random-number helpers and direct result stores.
+//! TP 5.5 random-number calls and direct result stores.
 
 use crate::s6::MInsn;
 use crate::tp55_context::Facts;
 use std::collections::BTreeMap;
-
-fn seed_pair(lo: u8, hi: u8, next_lo: u8, next_hi: u8) -> bool {
-    let first = u16::from_le_bytes([lo, hi]);
-    first <= 0xfffc && u16::from_le_bytes([next_lo, next_hi]) == first + 2
-}
-
-fn helper(system: &[u8], at: usize) -> Option<&'static str> {
-    match system[at..] {
-        // DOS time, then store CX:DX in adjacent RandSeed words.
-        [0xb4, 0x2c, 0xcd, 0x21, 0x89, 0x0e, a, b, 0x89, 0x16, c, d, 0xcb, ..]
-            if seed_pair(a, b, c, d) => Some("randomize"),
-        // Unlike the multiply-high variant, this wrapper divides by
-        // SS:[SP+4] unless zero, returns the remainder and pops one word.
-        [0xe8, lo, hi, 0x33, 0xc0, 0x8b, 0xdc, 0x36, 0x8b, 0x5f, 4,
-            0x0b, 0xdb, 0x74, 4, 0x92, 0xf7, 0xf3, 0x92, 0xca, 2, 0, ..] => {
-            let core = (at + 3).checked_add_signed(i16::from_le_bytes([lo, hi]) as isize)?;
-            let &[0xa1, a, b, 0x8b, 0x1e, c, d, 0x8b, 0xc8, 0x2e, 0xf7, 0x26, ..] =
-                system.get(core..)? else { return None };
-            seed_pair(a, b, c, d).then_some("random_limit")
-        }
-        _ => None,
-    }
-}
-
-/// Keep only unambiguous entry points within a known System segment.
-pub fn random_names(system: &[u8]) -> BTreeMap<i64, &'static str> {
-    let mut found = BTreeMap::new();
-    for at in 0..system.len().min(0x10000) {
-        if let Some(name) = helper(system, at) {
-            found.entry(name).and_modify(|slot| *slot = None).or_insert(Some(at as i64));
-        }
-    }
-    found.into_iter().filter_map(|(name, at)| Some((at?, name))).collect()
-}
 
 fn destination(store: &MInsn) -> Option<String> {
     if store.reloc || store.branch_target.is_some() || store.far_call.is_some() {
@@ -148,27 +114,6 @@ mod tests {
         code[5].reloc = false;
         code[5].raw[1] = 0x45;
         assert_eq!(statement(&code, &ctx), None);
-    }
-
-    #[test]
-    fn clock_seed_requires_adjacent_words_and_unique_entry() {
-        let mut clock = [0xb4, 0x2c, 0xcd, 0x21, 0x89, 0x0e, 0xfe, 1, 0x89, 0x16, 0, 2, 0xcb];
-        assert_eq!(random_names(&clock), BTreeMap::from([(0, "randomize")]));
-        assert!(random_names(&clock.repeat(2)).is_empty());
-        clock[10] = 2;
-        assert!(random_names(&clock).is_empty());
-    }
-
-    #[test]
-    fn limit_requires_seed_generator() {
-        let mut data = [
-            0xe8, 19, 0, 0x33, 0xc0, 0x8b, 0xdc, 0x36, 0x8b, 0x5f, 4, 0x0b, 0xdb,
-            0x74, 4, 0x92, 0xf7, 0xf3, 0x92, 0xca, 2, 0,
-            0xa1, 8, 0, 0x8b, 0x1e, 10, 0, 0x8b, 0xc8, 0x2e, 0xf7, 0x26,
-        ];
-        assert_eq!(random_names(&data), BTreeMap::from([(0, "random_limit")]));
-        data[1] += 1;
-        assert!(random_names(&data).is_empty());
     }
 
     #[test]

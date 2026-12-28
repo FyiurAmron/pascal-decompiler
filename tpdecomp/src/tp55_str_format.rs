@@ -2,26 +2,6 @@
 
 use crate::s6::MInsn;
 use crate::tp55_context::{word, Facts};
-use std::collections::BTreeMap;
-
-/// This System variant formats DX:AX in a 32-byte buffer at BP-32.
-/// Check the destination, capacity and width loads after the conversion
-/// call, and the final string copy with twelve bytes of argument cleanup.
-pub fn format_names(system: &[u8]) -> BTreeMap<i64, &'static str> {
-    const ENTRY: &[u8] = b"\x55\x8b\xec\x83\xec\x20\x8b\x46\x0e\x8b\x56\x10\x8d\x7e\xe0\x16\x07\xe8";
-    const COPY: &[u8] = b"\x1e\x8b\xf7\x16\x1f\xc4\x7e\x08\x8b\x56\x06\x8b\x46\x0c\
-        \x3b\xc2\x7e\x02\x8b\xc2\x3b\xca\x7e\x02\x8b\xca\x3b\xc1\x7d\x02\x8b\xc1\
-        \xfc\xaa\x2b\xc1\x74\x08\x51\x8b\xc8\xb0\x20\xf3\xaa\x59\xf3\xa4\x1f\x8b\xe5\x5d\xca\x0c\x00";
-    // Only the relative call displacement depends on link order.
-    let len = ENTRY.len() + 2 + COPY.len();
-    let mut hits = system.windows(len).enumerate().filter(|(_, bytes)| {
-        bytes.starts_with(ENTRY) && bytes.ends_with(COPY)
-    });
-    match (hits.next(), hits.next()) {
-        (Some((at, _)), None) => BTreeMap::from([(at as i64, "str_of_long")]),
-        _ => BTreeMap::new(),
-    }
-}
 
 pub fn statement(code: &[MInsn], ctx: &Facts) -> Option<(usize, String)> {
     let (n, value) = match code.first()?.raw.first()? {

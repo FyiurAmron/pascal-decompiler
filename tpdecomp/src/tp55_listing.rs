@@ -60,32 +60,12 @@ impl Context {
             }
             let bytes = &exe.image[start as usize * 16..(end as usize * 16).min(exe.image.len())];
             if Some(start) == main.system_segment {
-                ctx.facts.helpers = crate::tp55_helpers::helper_names(bytes);
-                for (off, shape) in crate::helpers::runtime_shape_offsets(bytes) {
-                    if shape.name == "real_mul" && matches!(bytes.get(off as usize + 16..),
-                        Some([0xe8, _, _, 0xcb, 0xe8, _, _, 0xcb, ..])) {
-                        ctx.facts.helpers.insert(off + 16, "real_compare");
-                    }
-                    if let Some(name) = ["real_add", "real_sub", "real_mul", "real_div", "real_trunc", "text_write_close",
-                        "random_limit", "randomize", "halt", "str_of_long", "str_of_char", "str_copy", "str_append", "str_delete"]
-                        .into_iter().find(|&n| n == shape.name)
-                    {
-                        ctx.facts.helpers.entry(off).or_insert(name);
-                    }
-                }
-                ctx.facts.helpers.extend(crate::tp55_heap::heap_names(bytes));
-                ctx.facts.helpers.extend(crate::tp55_char_set::set_names(bytes));
-                ctx.facts.helpers.extend(crate::tp55_random::random_names(bytes));
-                ctx.facts.helpers.extend(crate::tp55_str_store::string_names(bytes));
-                ctx.facts.helpers.extend(crate::tp55_str_format::format_names(bytes));
+                ctx.facts.helpers = crate::tp55_helpers::system_names(bytes);
                 continue;
             }
-            let mut names = crate::tp55_crt::crt_names(bytes);
-            if names.is_empty() {
-                names = crate::tp55_graph::graph_names(bytes);
-                if !names.is_empty() {
-                    ctx.graph.insert(start);
-                }
+            let (graph, names) = crate::tp55_helpers::unit_names(bytes).unwrap_or_default();
+            if graph {
+                ctx.graph.insert(start);
             }
             ctx.facts.names.extend(names.iter().map(|(&off, &name)| ((start, off), name)));
             for &(seg, off) in targets.range((start, 0)..=(start, 0xffff)) {

@@ -5,23 +5,6 @@ use std::collections::BTreeMap;
 use crate::s6::MInsn;
 use crate::tp55_context::Facts;
 
-// Load the far set pointer and ordinal from the stack, test bit (AL and 7)
-// of byte (AL shr 3), and return with the test flags intact, popping 6.
-const MEMBER: &[u8] = &[
-    0x8b, 0xdc, 0x36, 0xc4, 0x7f, 4, 0x36, 0x8a, 0x47, 8,
-    0x8a, 0xd8, 0x32, 0xff, 0xb1, 3, 0xd3, 0xeb, 0x8a, 0xc8,
-    0x80, 0xe1, 7, 0xb0, 1, 0xd2, 0xe0, 0x26, 0x84, 1, 0xca, 6, 0,
-];
-
-pub fn set_names(system: &[u8]) -> BTreeMap<i64, &'static str> {
-    let mut hits = system.windows(MEMBER.len()).enumerate()
-        .filter_map(|(i, bytes)| (bytes == MEMBER).then_some(i as i64));
-    match (hits.next(), hits.next()) {
-        (Some(at), None) => BTreeMap::from([(at, "set_member")]),
-        _ => BTreeMap::new(),
-    }
-}
-
 fn literal(bits: &[u8]) -> Option<String> {
     let contains = |i: usize| bits[i / 8] & (1 << (i % 8)) != 0;
     let mut items = Vec::new();
@@ -129,7 +112,7 @@ mod tests {
         bits[0] = 0x81;
         bits[1] = 3;
         bits[31] = 128;
-        let helpers = set_names(MEMBER);
+        let helpers = BTreeMap::from([(0, "set_member")]);
         let expr = "Char(L0002) in [#0, #7..#9, #255]";
         for (tail, n, expected) in [
             (&[0x74, 5][..], 7, expr.to_owned()),
@@ -142,9 +125,8 @@ mod tests {
     }
 
     #[test]
-    fn requires_unique_helper_valid_pool_and_forward_branch() {
-        assert!(set_names(&[MEMBER, MEMBER].concat()).is_empty());
-        let helpers = set_names(MEMBER);
+    fn requires_helper_valid_pool_and_forward_branch() {
+        let helpers = BTreeMap::from([(0, "set_member")]);
         let mut code = sample(&[0x74, 5]);
         assert!(membership(&code, &[1; 31], 1, &helpers).is_none());
         assert!(membership(&code, &[0x55; 32], 1, &helpers).is_none());

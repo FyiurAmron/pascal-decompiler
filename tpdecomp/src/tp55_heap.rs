@@ -1,4 +1,4 @@
-//! Heap helpers that take a pointer variable by reference and a Word size.
+//! TP 5.0 heap calls: a pointer variable by reference and a Word size.
 
 use std::collections::BTreeMap;
 
@@ -7,49 +7,6 @@ use crate::tp55_context::Facts;
 
 const GET: &str = "heap_getmem_var";
 const FREE: &str = "heap_freemem_var";
-
-/// Identify the paired wrappers by their pointer stores/loads, RETF 6 and
-/// shared error handler. Stock TP 5.5 GetMem returns DX:AX instead.
-pub fn heap_names(system: &[u8]) -> BTreeMap<i64, &'static str> {
-    let mut found = None;
-    for (pos, pair) in system.windows(91).enumerate() {
-        let (get, free) = pair.split_at(59);
-        if !get.starts_with(b"\x55\x8b\xec\x8b\x46\x06\xe8")
-            || get[9..12] != [0x73, 0x1b, 0xa1]
-            || get[14..16] != [0x0b, 0x06]
-            || get[18..25] != [0x74, 0x20, 0xff, 0x76, 6, 0xff, 0x1e]
-            || get[12..14] != get[25..27]
-            || u16::from_le_bytes([get[12], get[13]]).checked_add(2)
-                != Some(u16::from_le_bytes([get[16], get[17]]))
-        {
-            continue;
-        }
-        // HeapError retry, nil result, then store the offset and segment.
-        if &get[27..57] != b"\x0b\xc0\x74\x15\x48\x75\xe1\x33\xc9\x33\xdb\
-            \xc4\x7e\x08\x26\x89\x0d\x26\x89\x5d\x02\x5d\xca\x06\x00\x5d\xb8\xcb\x00\xe9"
-            || !free.starts_with(b"\x55\x8b\xec\x8b\x46\x06\xc4\x7e\x08\x26\x8b\x0d\x26\x8b\x5d\x02\xe8")
-            || &free[19..30] != b"\x72\x04\x5d\xca\x06\x00\x5d\xb8\xcc\x00\xe9"
-        {
-            continue;
-        }
-        let target = |end: usize| {
-            let disp = i16::from_le_bytes([pair[end - 2], pair[end - 1]]);
-            (pos + end).wrapping_add_signed(disp as isize) & 0xffff
-        };
-        if target(59) != target(91) || target(59) >= system.len()
-            || target(9) >= system.len() || target(78) >= system.len()
-        {
-            continue;
-        }
-        if found.replace(pos as i64).is_some() {
-            return BTreeMap::new();
-        }
-    }
-    match found {
-        Some(at) => BTreeMap::from([(at, GET), (at + 59, FREE)]),
-        None => BTreeMap::new(),
-    }
-}
 
 /// Match a leading var pointer address, one scalar size and a System call.
 pub fn statement(code: &[MInsn], ctx: &Facts) -> Option<(usize, String)> {
@@ -105,27 +62,6 @@ fn heap_call(
 mod tests {
     use super::*;
     use crate::s6::disassemble_rs;
-
-    #[test]
-    fn recognizes_only_an_unambiguous_pair_with_shared_error_target() {
-        let pair = b"\x55\x8b\xec\x8b\x46\x06\xe8\x52\x00\x73\x1b\xa1\x20\x00\x0b\x06\
-            \x22\x00\x74\x20\xff\x76\x06\xff\x1e\x20\x00\x0b\xc0\x74\x15\x48\
-            \x75\xe1\x33\xc9\x33\xdb\xc4\x7e\x08\x26\x89\x0d\x26\x89\x5d\x02\
-            \x5d\xca\x06\x00\x5d\xb8\xcb\x00\xe9\xc4\xff\
-            \x55\x8b\xec\x8b\x46\x06\xc4\x7e\x08\x26\x8b\x0d\x26\x8b\x5d\x02\
-            \xe8\x0e\x00\x72\x04\x5d\xca\x06\x00\x5d\xb8\xcc\x00\xe9\xa4\xff";
-        let mut bytes = vec![0xcb];
-        bytes.extend(pair);
-        bytes.extend([0xc3, 0xc3]);
-        assert_eq!(heap_names(&bytes), BTreeMap::from([(1, GET), (60, FREE)]));
-        assert!(heap_names(&bytes[..91]).is_empty());
-        for i in [12, 16, 25, 50, 59 + 8, 59 + 23, 89] {
-            let mut changed = bytes.clone();
-            changed[i + 1] ^= 1;
-            assert!(heap_names(&changed).is_empty());
-        }
-        assert!(heap_names(&bytes.repeat(2)).is_empty());
-    }
 
     fn decode(bytes: &[u8]) -> Vec<MInsn> {
         disassemble_rs(bytes, 0, &[(bytes.len() - 2) as i64].into())

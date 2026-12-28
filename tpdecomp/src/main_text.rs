@@ -111,10 +111,8 @@ pub fn project_bundle_55(raw: &[u8], path: &Path, comments: bool)
             let code = exe.image.get(base..(end as usize * 16).min(exe.image.len())).unwrap_or_default();
             let library = if Some(start) == system {
                 "System"
-            } else if !crate::tp55_crt::crt_names(code).is_empty() {
-                "Crt"
-            } else if !crate::tp55_graph::graph_names(code).is_empty() {
-                "Graph"
+            } else if let Some(unit) = crate::stock_catalog::linked_unit(code) {
+                unit.name
             } else {
                 continue;
             };

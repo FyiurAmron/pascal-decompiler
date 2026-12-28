@@ -265,6 +265,33 @@ mod tests {
     }
 
     #[test]
+    fn tp55_calls_take_their_names() {
+        // In the order of the statements of RUNTIME.PAS, without I/O checks.
+        let found: Vec<_> = called(include_bytes!("../../../tests/fixtures/tp55/RUNTIME.EXE")).into_iter()
+            .filter(|name| name != "io_check").collect();
+        assert_eq!(found.join(" "), RUNTIME_CALLS);
+    }
+
+    const RUNTIME_CALLS: &str = "startup ioresult ch_dir long_mul long_div long_div long_shl long_shr long_sqr long_abs \
+        getmem freemem mark release mem_avail max_avail str_insert str_copy str_append str_insert \
+        str_of_char str_insert str_of_chars str_insert str_pos str_copy_fn str_insert \
+        str_insert_stmt str_delete str_eq set_load set_union set_copy set_load set_difference \
+        set_copy set_load set_intersect set_copy set_equal set_subset set_subset set_member \
+        set_empty set_add set_copy set_empty set_range set_copy set_copy randomize random_limit \
+        real_random str_of_long str_of_real val_core val_real file_assign text_set_buffer \
+        file_open_reset file_open_rewrite file_open_append text_flush file_close text_write_char \
+        text_write_close text_write_str text_write_close text_write_long text_write_close \
+        text_write_bool text_write_close text_write_real text_write_close text_writeln \
+        text_read_char text_write_close text_read_str text_write_close text_read_int \
+        text_write_close text_read_real text_write_close text_readln eof eoln seek_eof seek_eoln \
+        file_assign_untyped file_open_reset_untyped file_open_rewrite_untyped file_close_untyped \
+        file_truncate file_read_typed file_write_typed file_block_read file_block_write file_seek \
+        file_pos file_size file_eof file_erase file_rename move fill_char param_str str_insert \
+        param_count get_dir mk_dir rm_dir upcase real_sin real_round range_check set_empty set_add \
+        set_copy obj_assign obj_vmt_check str_copy str_append real_compare run_error halt real_int \
+        halt";
+
+    #[test]
     fn patterns_need_every_fixed_byte() {
         for &(text, name, pops, framed, _) in SHAPES {
             let mut code: Vec<_> = Pattern::parse(text).0.iter().map(|token| match *token {

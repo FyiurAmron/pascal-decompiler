@@ -2,47 +2,6 @@
 
 use crate::s6::MInsn;
 use crate::tp55_context::Facts;
-use std::collections::BTreeMap;
-
-/// The shared catalog calls the bounded assignment worker `str_insert`.
-/// Verify its length clamp and callee cleanup as well as the pointer loads.
-pub fn string_names(system: &[u8]) -> BTreeMap<i64, &'static str> {
-    let mut names = BTreeMap::new();
-    for (at, shape) in crate::helpers::shape_offsets(system) {
-        let tail = &system[at as usize + 16..];
-        let name = match shape.name.as_str() {
-            "str_insert" if tail.starts_with(
-                b"\x04\xac\x3a\xc1\x76\x02\x8a\xc1\xaa\x8a\xc8\x32\xed\xf3\xa4\x8e\xda\xca\x0a\x00",
-            ) => "str_insert",
-            "str_append" if tail.starts_with(
-                b"\x32\xed\xac\x26\x00\x05\x73\x08\x26\xc6\x05\xff\x8a\xc1\xf6\xd0\
-                  \x03\xf9\x47\x8a\xc8\xf3\xa4\x8e\xda\xca\x04\x00",
-            ) => "str_append",
-            "str_copy" if tail.starts_with(b"\xc8\x32\xed\xf3\xa4\x8e\xda\xca\x04\x00") => "str_copy",
-            _ => continue,
-        };
-        names.insert(at, name);
-    }
-
-    // Delete uses two string temporaries. Nonpositive counts skip to the
-    // epilogue. Its last two near calls append and copy back to the caller.
-    for (at, body) in system.windows(0x56).enumerate() {
-        if !body.starts_with(b"\x55\x8b\xec\x81\xec\x00\x02\x83\x7e\x06\x00\x7e\x43")
-            || !body.ends_with(b"\x8b\xe5\x5d\xca\x08\x00")
-        {
-            continue;
-        }
-        let callee = |pos: usize| {
-            let &[0x0e, 0xe8, lo, hi] = body.get(pos..pos + 4)? else { return None };
-            let target = (at + pos + 4) as i64 + i64::from(i16::from_le_bytes([lo, hi]));
-            names.get(&target).copied()
-        };
-        if callee(0x3f) == Some("str_append") && callee(0x4c) == Some("str_insert") {
-            names.insert(at as i64, "str_delete");
-        }
-    }
-    names
-}
 
 /// Address of a packed short string. Its stride includes the length byte.
 pub fn indexed(code: &[MInsn]) -> Option<(usize, String, u16)> {
@@ -131,17 +90,6 @@ pub fn statement(code: &[MInsn], ctx: &Facts) -> Option<(usize, String)> {
 mod tests {
     use super::*;
     use crate::s6::disassemble_rs;
-
-    #[test]
-    fn copy_requires_the_correct_stack_cleanup() {
-        let mut code = vec![
-            0x90, 0xfc, 0x8b, 0xdc, 0x8c, 0xda, 0x36, 0xc4, 0x7f, 8, 0x36, 0xc5, 0x77, 4,
-            0xac, 0xaa, 0x8a, 0xc8, 0x32, 0xed, 0xf3, 0xa4, 0x8e, 0xda, 0xca, 4, 0,
-        ];
-        assert_eq!(string_names(&code), BTreeMap::from([(1, "str_copy")]));
-        code[25] = 10;
-        assert!(string_names(&code).is_empty());
-    }
 
     fn example(dest: &[u8]) -> (Vec<MInsn>, Facts) {
         let mut bytes = vec![0xbf, 5, 0, 0x0e, 0x57];
