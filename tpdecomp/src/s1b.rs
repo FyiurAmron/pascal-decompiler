@@ -279,6 +279,8 @@ impl VsinkVote {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SpanCtx {
     pub profile: crate::compiler_profile::CompilerProfile,
+    /// Words that the code does not treat as unsigned are Integers.
+    pub prefer_integers: bool,
     pub helpers: IndexMap<i64, HelperMirror>,
     pub variables: IndexMap<i64, (String, String)>,
     /// Named program gaps, or visible unit array gaps and the unit's own Integer gaps.

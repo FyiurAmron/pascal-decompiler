@@ -602,8 +602,8 @@ pub(crate) fn unsigned_word(body: &[MInsn], offset: i64) -> bool {
     })
 }
 
-/// Most words of TPC 5.x programs are Integers. Keep Word only where the
-/// code treats a parameter as unsigned.
+/// For a program of Integers, keep Word only where the code treats a
+/// parameter as unsigned.
 pub(crate) fn prefer_integers(body: &[MInsn], slots: &mut [ParamSlotMirror]) {
     for slot in slots {
         if slot.typename == "Word" && slot.size == 2 && !slot.is_var && !slot.is_link && !slot.is_result

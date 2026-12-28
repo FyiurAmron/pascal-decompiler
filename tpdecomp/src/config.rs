@@ -72,6 +72,16 @@ pub enum Elide {
     SameLine,
 }
 
+/// The type of a word whose uses do not show whether it is signed.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum WordType {
+    /// The type that prevails in the rest of the program.
+    #[default]
+    Auto,
+    Integer,
+    Word,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Config {
     pub comments: bool,
@@ -79,6 +89,7 @@ pub struct Config {
     pub scalar_bytes: bool,
     pub conservative_bytes: bool,
     pub unused_byte_type: &'static str,
+    pub word_type: WordType,
     pub drop_padding: bool,
     pub elide_begin_end: Elide,
     pub solve_checksums: bool,
@@ -89,7 +100,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             comments: true, system_names: true, scalar_bytes: true, conservative_bytes: false,
-            unused_byte_type: "shortint", drop_padding: true, elide_begin_end: Elide::SameLine,
+            unused_byte_type: "shortint", word_type: WordType::Auto, drop_padding: true, elide_begin_end: Elide::SameLine,
             solve_checksums: false, toolchains: DEFAULT_TOOLCHAINS.to_vec(),
         }
     }
@@ -190,6 +201,12 @@ impl Config {
                         "shortint" => "shortint",
                         "byte" => "byte",
                         _ => return Err(error("[output] unused_byte_type must be one of shortint (ShortInt), byte (Byte)")),
+                    },
+                    "word_type" => config.word_type = match value()?.trim() {
+                        "auto" => WordType::Auto,
+                        "integer" => WordType::Integer,
+                        "word" => WordType::Word,
+                        _ => return Err(error("[output] word_type must be one of auto, integer, word")),
                     },
                     "elide_begin_end" => config.elide_begin_end = match value()?.trim() {
                         "none" => Elide::None,

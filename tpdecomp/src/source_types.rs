@@ -15,6 +15,8 @@ use regex::Regex;
 pub(crate) const LINE_CAP: usize = 126;
 
 pub(crate) mod array_copy;
+mod words;
+pub use words::WordRules;
 
 pub(crate) fn regex(pattern: &str) -> Regex {
     Regex::new(pattern).unwrap()
@@ -760,7 +762,7 @@ fn flags(model: &Model) -> Vec<Vec<Edit>> {
 /// value is evidence for the declared type, because the bytes depend on it.
 /// A store and a test for equality with a small constant say nothing. The
 /// type changes only if all evidence agrees. A byte without any evidence is
-/// a Byte; a word without any keeps its type.
+/// a Byte; `words::prefer` decides about a word without any.
 fn signedness(model: &Model) -> Vec<Vec<Edit>> {
     static STORE: LazyLock<Regex> = LazyLock::new(|| regex(r"^ := (?:(-?\d+)(?:;|\s+(?:else|end|until)\b))?"));
     static STATEMENT: LazyLock<Regex> = LazyLock::new(|| regex(r"(?:^|;|:|\b(?:then|else|do|begin|repeat))\s*$"));
@@ -835,7 +837,7 @@ pub(crate) fn apply(sources: &mut IndexMap<String, String>, groups: Vec<Vec<Edit
 }
 
 /// Refine the declared types of a program until nothing changes.
-pub(crate) fn refine_types(sources: &mut IndexMap<String, String>) {
+pub(crate) fn refine_types(sources: &mut IndexMap<String, String>, rules: WordRules) {
     // Range checks depend on the declared type.
     if sources.values().any(|source| source.contains("{$R+}") || source.contains(",R+")) { return }
     for _ in 0..8 {
@@ -845,6 +847,9 @@ pub(crate) fn refine_types(sources: &mut IndexMap<String, String>) {
             groups.sort_by_key(|group| group.iter().map(|edit| (edit.file, edit.span.start)).min());
             changed |= apply(sources, groups);
         }
+        let mut groups = words::prefer(&Model::new(sources), rules);
+        groups.sort_by_key(|group| group.iter().map(|edit| (edit.file, edit.span.start)).min());
+        changed |= apply(sources, groups);
         if !changed { break }
     }
 }
@@ -859,7 +864,7 @@ mod tests {
     fn refined(body: &str) -> IndexMap<String, String> {
         let main = format!("program M;\nuses U1;\nprocedure P0000(var A0: T1);\nvar\n  L1: Byte;\n  L2: Integer;\nbegin\n{body}end;\nbegin\nend.\n");
         let mut sources = IndexMap::from([("U1.PAS".to_owned(), UNIT.to_owned()), ("M.PAS".to_owned(), main)]);
-        refine_types(&mut sources);
+        refine_types(&mut sources, WordRules::default());
         sources
     }
 

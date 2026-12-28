@@ -173,7 +173,7 @@ pub(crate) fn recover(
     };
     let streams = [("main".to_owned(), body.to_vec())];
     let ends: IndexMap<_, _> = plan.code.spans.iter().copied().collect();
-    let prefer_integers = exe.profile.prefer_integers;
+    let prefer_integers = context.prefer_integers;
     let mut signed = signed_results(body, &bodies(&plan)?, &plan.starts);
     if prefer_integers {
         signed.extend(plan.starts.iter().copied());

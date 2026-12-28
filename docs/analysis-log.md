@@ -13563,6 +13563,33 @@ at (8, 0) and (25, 0) throughout and are omitted.
   and the full executable. Against a81f41d0 the linked TPD0C6B source
   fell from 4,678 to 4,571 assembly lines. The source plan dropped five
   gotos. The BOMBKI main smoke took 0.482 s.
+- 2026-12-28 Integer or Word is no longer a setting of the compiler version.
+  `word_signs` counts the signed and unsigned uses of words in the code of
+  the program (`jl` against `jb` after a word comparison, `cwd` against
+  `xor dx, dx`): BUBBLE.EXE 207 to 72, OTCHLAN.EXE 460 to 142, DIGIWARR.EXE
+  264 to 107, BOMBKI.EXE 921 to 38. One side needs 10 uses and twice as many
+  as the other to decide. `[output] word_type` is `auto`, `integer` or
+  `word`. `source_types::words` then changes the finished declarations,
+  together for all variables that share an expression, and never where the
+  code shows the sign. TPC 7.01 and 5.5 output shows where it does: `div`,
+  `mod`, a negation, an order comparison, a variable bound of `for`, a range
+  in `case`, an extension to LongInt or Real and, in 5.5, a product. In
+  OTCHLAN.EXE the Integer parameters went from 53 to 99 and the locals from
+  42 to 85; `A6 := Integer(A2) + Trunc(Integer(A2) * 0.4)` lost its casts.
+  All four programs are byte-perfect with each of the three values.
+- 2026-12-28 `source_types::words` drops a cast together with the type that
+  needed it, also in a `var` argument, and a cast of an expression to the
+  type that it has. TPC 7.01 and 5.5 emit the same code for both spellings,
+  for `Val`, `ReadLn` and the Crt calls with either type, and for 65535 in a
+  Word and -1 in an Integer. OTCHLAN.EXE has 13 casts instead of 52, 132
+  Integer locals instead of 85 and 119 Integer parameters instead of 99.
+  The four programs stay byte-perfect with each value of `word_type`.
+- 2026-12-28 OTCHLAN.EXE gotos: the 23 jumps to L28E7 in P16CF stand beside
+  the jump that TPC emits for `end else` or the end of the `case` arm, and
+  the pairs like `goto L15D6; end else goto L16DE` emit one jump more than
+  `until`. The probes of an empty `else`, `Break` and `Continue` did not
+  give the jump to the next statement at L383B. These read as gotos of the
+  author; other spellings are not excluded.
 - 2026-12-28 The scan of nested word expressions (`word_scan`, `data_scan`,
   `real_scan`, `word_for`) runs for every version. For TPC 7.0 it takes what
   the rows leave: 60 programs of the link sweep have 785 fewer assembly

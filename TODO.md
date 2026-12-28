@@ -38,7 +38,10 @@ No explanations, finished items or narration shall be placed here.
 
 - Lower the 72 gotos pinned by `otchlan_goto_ratchet`: shared exits out of
   nested blocks (23 to one label in TPD13ED.PAS), backward jumps from inside
-  a block, and jumps to a shared tail.
+  a block, and jumps to a shared tail. Most of those checked so far read as
+  gotos of the author (see the log of 2026-12-28).
+- Retype the arguments that still need a cast: fields of indexed records
+  (`Word(G46D0[A0].F0000)`) and the elements of G3F82.
 - Wrap source lines at about 100 columns.
 - Merge the remaining filler locals into the variables that they belong to.
 - Name main routines by code offset like unit routines, and give labels a

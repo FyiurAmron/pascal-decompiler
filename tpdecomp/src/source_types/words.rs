@@ -1,0 +1,558 @@
+//! Choose Word or Integer for the variables whose code fits both.
+//!
+//! TPC emits the same code for a Word and an Integer except where the sign
+//! counts: `div`, `mod`, a negation, an order comparison, the variable bound
+//! of a `for`, a range of a `case`, an extension to more than a word and, in
+//! TPC 5.x, a product (see `tests/native_word_types.rs`). An operation on
+//! both types is done in LongInt, so the operands of one expression change
+//! together or not at all.
+
+use super::*;
+
+/// What the pass knows about the program.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct WordRules {
+    /// `Integer` or `Word`, or None to keep what the matchers chose.
+    pub preferred: Option<&'static str>,
+    /// The code of `*` depends on the sign.
+    pub signed_products: bool,
+}
+
+/// What has to change with a variable.
+#[derive(Default)]
+struct Needs {
+    links: Vec<usize>,
+    edits: Vec<Edit>,
+    /// Only look whether every word of an expression has this type.
+    fixed: Option<&'static str>,
+}
+
+impl Needs {
+    /// Drop the cast whose name starts at `at` and whose argument is `inner`.
+    fn uncast(&mut self, file: usize, at: usize, inner: Range<usize>) {
+        self.edits.push(Edit::new(file, at..inner.start, String::new()));
+        self.edits.push(Edit::new(file, inner.end..inner.end + 1, String::new()));
+    }
+}
+
+struct Nodes<'m, 'a> {
+    model: &'m Model<'a>,
+    rules: WordRules,
+    kind: &'static str,
+    other: &'static str,
+    places: HashMap<(usize, usize), usize>,
+    results: HashMap<String, String>,
+    /// The spans of assembler statements in each file.
+    assembly: Vec<Vec<Range<usize>>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Edge {
+    End,
+    Assign,
+    Equal,
+    Order,
+    Comma,
+    Open,
+    Index,
+    /// `then`, `do`, `of` and the like, with the word itself in the text.
+    Word,
+}
+
+const OPERATORS: [&str; 10] = ["div", "mod", "shl", "shr", "and", "or", "xor", "not", "in", "nil"];
+
+fn is_word(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_'
+}
+
+/// The next token at or behind `at`, as its span.
+fn token(code: &str, mut at: usize) -> Option<Range<usize>> {
+    let bytes = code.as_bytes();
+    while bytes.get(at)?.is_ascii_whitespace() { at += 1 }
+    let len = if is_word(bytes[at]) || bytes[at] == b'$' {
+        1 + bytes[at + 1..].iter().take_while(|&&byte| is_word(byte)).count()
+    } else {
+        usize::from(matches!(code.get(at..at + 2), Some(":=" | "<>" | "<=" | ">=" | ".."))) + 1
+    };
+    Some(at..at + len)
+}
+
+/// The last token before `end`.
+fn token_before(code: &str, mut end: usize) -> Option<Range<usize>> {
+    let bytes = code.as_bytes();
+    while end > 0 && bytes[end - 1].is_ascii_whitespace() { end -= 1 }
+    let last = *bytes.get(end.checked_sub(1)?)?;
+    let len = if is_word(last) {
+        let word = bytes[..end].iter().rev().take_while(|&&byte| is_word(byte)).count();
+        word + usize::from(end > word && bytes[end - word - 1] == b'$')
+    } else {
+        usize::from(end > 1 && matches!(code.get(end - 2..end), Some(":=" | "<>" | "<=" | ">=" | ".."))) + 1
+    };
+    Some(end - len..end)
+}
+
+/// What ends an expression, or None for a token inside it.
+fn edge(text: &str) -> Option<Edge> {
+    Some(match text {
+        ":=" => Edge::Assign,
+        "=" | "<>" => Edge::Equal,
+        "<" | ">" | "<=" | ">=" | ".." => Edge::Order,
+        "," => Edge::Comma,
+        ";" | ":" => Edge::End,
+        "then" | "do" | "of" | "to" | "downto" | "until" | "if" | "while" | "else" | "end" | "begin" | "repeat" | "case"
+            | "for" | "with" | "in" => Edge::Word,
+        _ => return None,
+    })
+}
+
+/// The span of the expression around `span`, up to a delimiter on each side.
+fn expression(code: &str, span: &Range<usize>) -> Option<(Range<usize>, (Edge, Range<usize>), (Edge, Range<usize>))> {
+    let (mut start, mut end) = (span.start, span.end);
+    let mut depth = 0;
+    let left = loop {
+        let token = token_before(code, start)?;
+        let text = &code[token.clone()];
+        match text {
+            ")" | "]" => depth += 1,
+            "(" | "[" if depth > 0 => depth -= 1,
+            "(" => break (Edge::Open, token),
+            "[" => break (Edge::Index, token),
+            _ if depth == 0 => if let Some(edge) = edge(text) { break (edge, token) },
+            ";" => return None,
+            _ => {}
+        }
+        start = token.start;
+    };
+    depth = 0;
+    let right = loop {
+        let token = token(code, end)?;
+        let text = &code[token.clone()];
+        match text {
+            "(" | "[" => depth += 1,
+            ")" | "]" if depth > 0 => depth -= 1,
+            ")" => break (Edge::Open, token),
+            "]" => break (Edge::Index, token),
+            _ if depth == 0 => if let Some(edge) = edge(text) { break (edge, token) },
+            ";" => return None,
+            _ => {}
+        }
+        end = token.end;
+    };
+    Some((start..end, left, right))
+}
+
+/// The `(` or `[` that encloses `at` and the number of commas before it.
+fn enclosing(code: &str, mut at: usize) -> Option<(usize, usize)> {
+    let (mut depth, mut commas) = (0, 0);
+    loop {
+        let token = token_before(code, at)?;
+        match &code[token.clone()] {
+            ")" | "]" => depth += 1,
+            "(" | "[" if depth == 0 => return Some((token.start, commas)),
+            "(" | "[" => depth -= 1,
+            "," if depth == 0 => commas += 1,
+            ";" => return None,
+            _ => {}
+        }
+        at = token.start;
+    }
+}
+
+fn small(text: &str) -> Option<bool> {
+    let value = match text.strip_prefix('$') {
+        Some(digits) => i64::from_str_radix(digits, 16).ok()?,
+        None => text.parse::<i64>().ok()?,
+    };
+    Some((0..0x8000).contains(&value))
+}
+
+impl<'m, 'a> Nodes<'m, 'a> {
+    fn code(&self, file: usize) -> &'m str {
+        &self.model.blanks[file]
+    }
+
+    /// The type of `A.B[I]` with at most one index.
+    fn kind_of(&self, file: usize, at: usize, text: &str) -> Option<String> {
+        let (base, index) = text.split_once('[').map_or((text, None), |(base, index)| (base, Some(index)));
+        let kind = &self.model.lookup(file, at, base)?.kind;
+        let kind = kind.split(" absolute ").next()?;
+        match index {
+            None => Some(kind.to_owned()),
+            Some(index) if index.ends_with(']') && !index.contains("][") => {
+                let (bounds, element) = kind.strip_prefix("array[")?.split_once("] of ")?;
+                let commas = |text: &str| {
+                    let mut depth = 0;
+                    text.bytes().filter(|byte| {
+                        depth += i32::from(matches!(byte, b'(' | b'[')) - i32::from(matches!(byte, b')' | b']'));
+                        *byte == b',' && depth == 0
+                    }).count()
+                };
+                (commas(bounds) == commas(&index[..index.len() - 1])).then(|| element.to_owned())
+            }
+            _ => None,
+        }
+    }
+
+    /// The variables among the operands of an expression.
+    fn operands(&self, file: usize, span: Range<usize>, needs: &mut Needs) -> Option<()> {
+        let code = self.code(file);
+        let mut at = span.start;
+        let mut first = true;
+        while let Some(next) = token(code, at).filter(|next| next.end <= span.end) {
+            let text = &code[next.clone()];
+            at = next.end;
+            match text {
+                "div" | "mod" | "/" | "@" | "^" | "in" | "nil" => return None,
+                "-" if first => return None,
+                "*" if self.rules.signed_products => return None,
+                "+" | "-" | "*" | "shl" | "shr" | "and" | "or" | "xor" | "not" => { first = false; continue }
+                "(" => {
+                    let close = self.close(file, next.start)?;
+                    self.operands(file, at..close - 1, needs)?;
+                    at = close;
+                }
+                _ if small(text).is_some() => if small(text) != Some(true) { return None },
+                _ if is_word(text.as_bytes()[0]) => {
+                    // The whole designator with its selectors.
+                    let mut end = at;
+                    let mut call = false;
+                    loop {
+                        match code.as_bytes().get(end) {
+                            Some(b'.') if code.as_bytes().get(end + 1).is_some_and(|&byte| is_word(byte)) => {
+                                end = token(code, end + 1)?.end;
+                            }
+                            Some(b'(') => { call = true; end = self.close(file, end)? }
+                            Some(b'[') => end = bracket_end(code, end)?,
+                            Some(b'^') => return None,
+                            _ => break,
+                        }
+                    }
+                    let whole = &code[next.start..end];
+                    if let (None, Some(inner)) = (needs.fixed, self.cast(file, next.start..end)) {
+                        needs.uncast(file, next.start, inner);
+                    } else if call {
+                        // These are Integers or bytes.
+                        if needs.fixed == Some("Word") { return None }
+                        if !matches!(text, "Length" | "Ord" | "Lo" | "Hi" | "Byte" | "SizeOf" | "Pos") && (needs.fixed.is_some() || text != self.kind) { return None }
+                        // `Ord` of an ordinal keeps its type.
+                        if matches!(text, "Ord" | "Lo" | "Hi") && !whole.ends_with(')') { return None }
+                    } else {
+                        match self.kind_of(file, next.start, whole)?.as_str() {
+                            "Byte" => {}
+                            kind if needs.fixed.is_some() => {
+                                if needs.fixed != Some(kind) { return None }
+                                needs.links.push(0);
+                            }
+                            "Word" | "Integer" => {
+                                let declared = self.model.lookup(file, next.start, whole)?;
+                                needs.links.push(*self.places.get(&(declared.file, declared.span.start))?);
+                            }
+                            _ => return None,
+                        }
+                    }
+                    at = end;
+                }
+                _ => return None,
+            }
+            first = false;
+        }
+        Some(())
+    }
+
+    /// The variable of the preferred type in a cast to the other type.
+    fn cast(&self, file: usize, span: Range<usize>) -> Option<Range<usize>> {
+        let code = self.code(file);
+        let inner = code[span.clone()].strip_prefix(self.other)?.strip_prefix('(')?.strip_suffix(')')?;
+        let start = span.end - 1 - inner.len();
+        (self.kind_of(file, start, inner)? == self.kind).then_some(start..span.end - 1)
+    }
+
+    /// The end of the parentheses that open at `open`.
+    fn close(&self, file: usize, open: usize) -> Option<usize> {
+        let code = self.code(file);
+        let (mut depth, mut at) = (0, open);
+        loop {
+            let token = token(code, at)?;
+            match &code[token.clone()] {
+                "(" => depth += 1,
+                ")" if depth == 1 => return Some(token.end),
+                ")" => depth -= 1,
+                ";" => return None,
+                _ => {}
+            }
+            at = token.end;
+        }
+    }
+
+    /// What one use of a variable demands.
+    fn demands(&self, file: usize, span: Range<usize>) -> Option<Needs> {
+        let code = self.code(file);
+        let mut needs = Needs::default();
+        if self.assembly[file].iter().any(|range| range.contains(&span.start)) { return Some(needs) }
+        if code[..span.start].ends_with("absolute ") { return Some(needs) }
+        let mut span = span;
+        if token(code, span.end).is_some_and(|next| &code[next] == ":=") {
+            return self.assigned(file, span, &mut needs).then_some(needs);
+        }
+        loop {
+            let (whole, left, right) = expression(code, &span)?;
+            let alone = whole == span;
+            self.operands(file, whole.clone(), &mut needs)?;
+            if left.0 == Edge::Order || right.0 == Edge::Order { return None }
+            if left.0 == Edge::Equal || right.0 == Edge::Equal {
+                let other = if left.0 == Edge::Equal { left.1.start - 1..left.1.start } else { right.1.end..right.1.end + 1 };
+                let other = expression(code, &other)?.0;
+                self.operands(file, other, &mut needs)?;
+                return Some(needs);
+            }
+            return match (left.0, right.0) {
+                // Only a grouped operand goes on in the expression around it.
+                (Edge::Open, Edge::Open) if !token_before(code, left.1.start).is_some_and(|before| {
+                    let text = &code[before];
+                    is_word(*text.as_bytes().last().unwrap()) && edge(text).is_none() && !OPERATORS.contains(&text)
+                }) => {
+                    span = left.1.start..right.1.end;
+                    // A condition can stand in parentheses as well, but not an operand alone.
+                    continue;
+                }
+                (Edge::Open | Edge::Comma, Edge::Open | Edge::Comma) => {
+                    let (open, index) = enclosing(code, whole.start)?;
+                    if &code[open..open + 1] == "[" { return Some(needs) }
+                    self.argument(file, open, index, alone.then_some(span), &mut needs)?;
+                    Some(needs)
+                }
+                (Edge::Index | Edge::Comma, Edge::Index | Edge::Comma) => Some(needs),
+                (Edge::Assign, Edge::End | Edge::Word) => {
+                    if right.0 == Edge::Word && matches!(&code[right.1], "to" | "downto") { return None }
+                    self.stored(file, left.1.start)?;
+                    Some(needs)
+                }
+                (Edge::Word, Edge::Word) if &code[left.1.clone()] == "case" => {
+                    self.labels(file, left.1.start).then_some(needs)
+                }
+                (Edge::Word, Edge::Word) if &code[right.1.clone()] == "in" => Some(needs),
+                (Edge::Open, Edge::Word) if &code[right.1] == "in" => Some(needs),
+                _ => None,
+            };
+        }
+    }
+
+    /// Whether `V := X` and `for V := X to Y do` suit both types.
+    fn assigned(&self, file: usize, span: Range<usize>, needs: &mut Needs) -> bool {
+        let code = self.code(file);
+        let Some(assign) = token(code, span.end) else { return false };
+        let Some((value, _, right)) = expression(code, &(assign.end..assign.end + 1)) else { return false };
+        let constant = |span: Range<usize>| small(code[span].trim());
+        let first = constant(value.clone());
+        if token_before(code, span.start).is_some_and(|before| &code[before] == "for") {
+            let Some((last, _, _)) = expression(code, &(right.1.end..right.1.end + 1)) else { return false };
+            return first == Some(true) && constant(last) == Some(true);
+        }
+        // The same bytes as a number of the other type.
+        let text = code[value.clone()].trim();
+        let start = value.end - code[value.clone()].trim_start().len();
+        let same = match text.parse::<i64>() {
+            Ok(number @ 0x8000..0x10000) if self.kind == "Integer" => number - 0x10000,
+            Ok(number @ -0x8000..0) if self.kind == "Word" => number + 0x10000,
+            _ => return first != Some(false) && !text.starts_with('-'),
+        };
+        needs.edits.push(Edit::new(file, start..start + text.len(), same.to_string()));
+        true
+    }
+
+    /// Whether the target of the assignment at `assign` takes a word as it is.
+    fn stored(&self, file: usize, assign: usize) -> Option<()> {
+        let code = self.code(file);
+        let line = code[..assign].rfind([';', '\n']).map_or(0, |index| index + 1);
+        let text = code[line..assign].trim_end();
+        // The target is the last designator of the line.
+        let mut depth = 0;
+        let start = text.char_indices().rev().find(|&(_, letter)| {
+            depth += i32::from(matches!(letter, ']' | ')')) - i32::from(matches!(letter, '[' | '('));
+            depth == 0 && letter == ' '
+        }).map_or(0, |(index, _)| index + 1);
+        let target = text[start..].trim();
+        let kind = self.kind_of(file, line + start, target).or_else(|| self.results.get(target).cloned())?;
+        matches!(kind.as_str(), "Word" | "Integer" | "Byte" | "ShortInt").then_some(())
+    }
+
+    /// Whether the labels of the `case` at `at` are small single numbers.
+    fn labels(&self, file: usize, at: usize) -> bool {
+        static LABELS: LazyLock<Regex> = LazyLock::new(|| regex(r"^(\d+(?:, \d+)*):"));
+        let code = self.code(file);
+        let line = code[..at].rfind('\n').map_or(0, |index| index + 1);
+        let indent = |text: &str| text.len() - text.trim_start().len();
+        let depth = indent(&code[line..]);
+        for text in code[line..].lines().skip(1) {
+            let body = text.trim_start();
+            if body.is_empty() { continue }
+            if indent(text) <= depth { return body.starts_with("end") || body.starts_with("else") }
+            if indent(text) == depth + 2 && body.starts_with(|letter: char| letter.is_ascii_digit() || letter == '-') {
+                let Some(found) = LABELS.captures(body) else { return false };
+                if !found[1].split(", ").all(|label| small(label) == Some(true)) { return false }
+            }
+        }
+        false
+    }
+
+    /// Whether argument `index` of the call that opens at `open` takes a word
+    /// of either type.
+    fn argument(&self, file: usize, open: usize, index: usize, alone: Option<Range<usize>>, needs: &mut Needs) -> Option<()> {
+        let code = self.code(file);
+        let name = &code[token_before(code, open)?];
+        if matches!(name, "Inc" | "Dec" | "Byte" | "ShortInt" | "Char" | "Boolean" | "Chr" | "Lo" | "Hi" | "Swap" | "Odd"
+            | "Val" | "Read" | "ReadLn" | "GotoXY" | "Delay" | "Sound" | "TextColor" | "TextBackground" | "Copy" | "Delete" | "Insert" | "GetMem" | "FreeMem" | "FillChar" | "Move" | "Random" | "Word" | "Integer" | "Exit")
+        {
+            return Some(());
+        }
+        let routine = self.model.routines.iter().find(|routine| routine.name == name)?;
+        let (of, list) = routine.headers.first()?;
+        let (parameter, span, reference) = parameters(self.code(*of), list)?.into_iter().nth(index)?;
+        if reference {
+            alone?;
+            needs.links.push(*self.places.get(&(self.scope_file(name, &parameter)?, self.slot_place(name, &parameter)?))?);
+            return Some(());
+        }
+        matches!(&self.code(*of)[span], "Word" | "Integer" | "Byte" | "ShortInt").then_some(())
+    }
+
+    fn slot(&self, routine: &str, parameter: &str) -> Option<&Declared> {
+        self.model.scopes.iter().filter_map(|scope| scope.names.get(parameter)).find(|declared| {
+            declared.slot.as_ref().is_some_and(|slot| self.model.routines[slot.routine].name == routine)
+        })
+    }
+
+    fn scope_file(&self, routine: &str, parameter: &str) -> Option<usize> {
+        Some(self.slot(routine, parameter)?.file)
+    }
+
+    fn slot_place(&self, routine: &str, parameter: &str) -> Option<usize> {
+        Some(self.slot(routine, parameter)?.span.start)
+    }
+}
+
+/// Whether the variables of a program change to the preferred type.
+pub(super) fn prefer(model: &Model, rules: WordRules) -> Vec<Vec<Edit>> {
+    static ASM: LazyLock<Regex> = LazyLock::new(|| regex(r"(?m)^( *)(?:.* )?asm\n(?:.*\n)*? *end;?$|^ *asm .* end;?$"));
+    static RESULT: LazyLock<Regex> = LazyLock::new(|| regex(r"(?m)^function (\w+)(?:\([^()]*\))?: (\w+);"));
+    let Some(kind) = rules.preferred else { return Vec::new() };
+    let other = if kind == "Integer" { "Word" } else { "Integer" };
+    let mut rows: Vec<_> = model.variables().filter(|(_, declared, _)| declared.kind == other).collect();
+    rows.sort_by_key(|(_, declared, _)| (declared.file, declared.span.start));
+    let nodes = Nodes {
+        model, rules, kind, other,
+        places: rows.iter().enumerate().map(|(node, (_, declared, _))| ((declared.file, declared.span.start), node)).collect(),
+        results: model.blanks.iter().flat_map(|code| RESULT.captures_iter(code))
+            .map(|found| (found[1].to_owned(), found[2].to_owned())).collect(),
+        assembly: model.blanks.iter().map(|code| ASM.find_iter(code).map(|found| found.range()).collect()).collect(),
+    };
+    let mut parents: Vec<_> = (0..rows.len()).collect();
+    let mut groups = Vec::new();
+    for (node, &(name, declared, scope)) in rows.iter().enumerate() {
+        let mut links = Vec::new();
+        let edits: Option<Vec<Edit>> = (|| {
+            let mut edits = Vec::new();
+            for (file, at) in model.uses(name, scope) {
+                let code = &model.blanks[file];
+                let (start, end) = (model.start(file, at), at + name.len());
+                // A cast to the other type says it all.
+                let cast = code[..start].strip_suffix('(').and_then(|before| before.strip_suffix(kind))
+                    .filter(|before| code[end..].starts_with(')') && !before.ends_with(|letter: char| is_word(letter as u8)));
+                if let Some(before) = cast {
+                    edits.push(Edit::new(file, before.len()..end + 1, model.texts[file][start..end].into()));
+                } else {
+                    let needs = nodes.demands(file, start..end)?;
+                    links.extend(needs.links);
+                    edits.extend(needs.edits);
+                }
+            }
+            if let Some(slot) = &declared.slot {
+                for (file, span) in model.arguments(slot)? {
+                    if let Some(inner) = nodes.cast(file, span.clone()) {
+                        let mut needs = Needs::default();
+                        needs.uncast(file, span.start, inner);
+                        edits.extend(needs.edits);
+                    } else if slot.by_reference {
+                        let argument = model.lookup(file, span.start, &model.blanks[file][span])?;
+                        links.push(*nodes.places.get(&(argument.file, argument.span.start))?);
+                    } else if !fits(&model.texts[file][span], kind) {
+                        return None;
+                    }
+                }
+            }
+            edits.extend(model.retype(declared, kind, false)?);
+            Some(edits)
+        })();
+        for link in links {
+            let (left, right) = (root(&mut parents, node), root(&mut parents, link));
+            parents[left] = right;
+        }
+        groups.push(edits);
+    }
+    let mut joined: IndexMap<usize, Option<Vec<Edit>>> = IndexMap::new();
+    for (node, edits) in groups.into_iter().enumerate() {
+        let group = joined.entry(root(&mut parents, node)).or_insert_with(|| Some(Vec::new()));
+        match (group.as_mut(), edits) {
+            (Some(group), Some(edits)) => group.extend(edits),
+            _ => *group = None,
+        }
+    }
+    joined.into_values().flatten().map(|mut group| {
+        // Every variable of an expression asks for the same changes.
+        group.sort_by_key(|edit| (edit.file, edit.span.start));
+        group.dedup_by_key(|edit| (edit.file, edit.span.clone()));
+        group
+    }).chain(idle_expressions(&nodes)).collect()
+}
+
+/// Casts of an expression to the type that it has anyway.
+fn idle_expressions(nodes: &Nodes) -> Vec<Vec<Edit>> {
+    static CAST: LazyLock<Regex> = LazyLock::new(|| regex(r"\b(Integer|Word)\("));
+    let mut out = Vec::new();
+    for (file, code) in nodes.model.blanks.iter().enumerate() {
+        for found in CAST.captures_iter(code) {
+            let (at, open) = (found.get(0).unwrap().start(), found.get(0).unwrap().end() - 1);
+            let kind = if &found[1] == "Word" { "Word" } else { "Integer" };
+            let mut needs = Needs { fixed: Some(kind), ..Needs::default() };
+            let Some(close) = nodes.close(file, open) else { continue };
+            let inner = open + 1..close - 1;
+            // A number alone keeps its cast, which may be all that types it.
+            if nodes.operands(file, inner.clone(), &mut needs).is_none() || needs.links.is_empty() { continue }
+            if bare(code, at, inner.clone()) {
+                needs.uncast(file, at, inner);
+            } else {
+                needs.edits.push(Edit::new(file, at..open, String::new()));
+            }
+            out.push(needs.edits);
+        }
+    }
+    out
+}
+
+/// Whether the cast at `at` can lose its parentheses with its name.
+fn bare(code: &str, at: usize, inner: Range<usize>) -> bool {
+    let (Some(left), Some(right)) = (token_before(code, at), token(code, inner.end + 1)) else { return false };
+    let (left, right) = (&code[left], &code[right]);
+    let mut depth = 0;
+    let (mut sum, mut product) = (false, false);
+    let mut from = inner.start;
+    while let Some(next) = token(code, from).filter(|next| next.end <= inner.end) {
+        match &code[next.clone()] {
+            "(" | "[" => depth += 1,
+            ")" | "]" => depth -= 1,
+            "+" | "-" | "or" | "xor" if depth == 0 => sum = true,
+            "*" | "shl" | "shr" | "and" | "not" if depth == 0 => product = true,
+            _ => {}
+        }
+        from = next.end;
+    }
+    let outside = |text: &str| edge(text).is_some() || matches!(text, "(" | ")" | "[" | "]");
+    let adds = |text: &str| matches!(text, "+" | "-");
+    if sum {
+        outside(left) && (outside(right) || adds(right))
+    } else if product {
+        (outside(left) || adds(left)) && (outside(right) || adds(right))
+    } else {
+        true
+    }
+}

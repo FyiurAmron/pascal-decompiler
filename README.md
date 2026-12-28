@@ -204,6 +204,7 @@ system_names = yes
 scalar_bytes = yes
 conservative_bytes = no
 unused_byte_type = shortint
+word_type = auto
 drop_padding = yes
 elide_begin_end = same-line
 solve_checksums = no
@@ -215,6 +216,11 @@ toolchains = 7.01, 7.0
 - `comments` and `system_names` control notes and System routine names.
 - `scalar_bytes`, `conservative_bytes` and `unused_byte_type` control how
   byte runs and unused cells are declared.
+- `word_type` declares a word whose own uses do not show whether it is
+  signed. `auto` takes the type that prevails in the code of the program;
+  with too few uses to tell, each word keeps the type it was recovered with.
+  `integer` and `word` force one. A use that depends on the sign always
+  decides for its variable.
 - `drop_padding` omits alignment fillers that TPC can regenerate in
   fully Pascal source.
 - `elide_begin_end` controls single-statement blocks: `none`, `next-line`

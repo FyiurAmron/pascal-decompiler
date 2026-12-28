@@ -1029,7 +1029,7 @@ fn reconstruct_main_70_once(
         IndexMap::new()
     };
     let mut context = SpanCtx {
-        profile: exe.profile,
+        profile: exe.profile, prefer_integers: crate::word_signs::decide_early(&exe),
         helpers, variables, arrays, paragraph: exe.cs, system_seg: system, data_bases: data_bases.clone(),
         linked_prefix_end: bundle.linked_prefix_end,
         code_units: bundle.code_units.clone(),

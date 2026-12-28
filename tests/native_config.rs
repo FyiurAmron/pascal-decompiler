@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use tpdecomp_rs::config::Config;
+use tpdecomp_rs::config::{Config, WordType};
 
 const ROOT: &str = env!("CARGO_MANIFEST_DIR");
 
@@ -35,6 +35,18 @@ fn config_override_file_replaces_the_default() {
         drop_padding: false, toolchains: vec!["7.0", "5.5"], ..Config::default()
     };
     assert_eq!(Config::load(Path::new(ROOT), Some(&path)).unwrap(), expected);
+}
+
+#[test]
+fn config_word_type_is_automatic_unless_forced() {
+    let path = scratch("words").join("custom.ini");
+    assert_eq!(Config::default().word_type, WordType::Auto);
+    for (text, expected) in [("auto", WordType::Auto), ("Integer", WordType::Integer), ("word", WordType::Word)] {
+        std::fs::write(&path, format!("[output]\nword_type = {text}\n")).unwrap();
+        assert_eq!(Config::load(Path::new(ROOT), Some(&path)).unwrap().word_type, expected);
+    }
+    std::fs::write(&path, "[output]\nword_type = longint\n").unwrap();
+    assert!(Config::load(Path::new(ROOT), Some(&path)).unwrap_err().contains("word_type must be one of"));
 }
 
 #[test]

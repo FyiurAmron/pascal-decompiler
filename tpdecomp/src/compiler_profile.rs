@@ -57,8 +57,6 @@ pub struct CompilerProfile {
     /// `case` of a Byte compares AL. TPC 5.0 widens it to a word and
     /// compares only a Char or a Boolean in AL.
     pub byte_case: bool,
-    /// Words without evidence of their sign are Integer, not Word.
-    pub prefer_integers: bool,
     /// A power of two in `*` and `div` shifts by a count in CL, `shl` and
     /// `shr` by one in CX. TPC 5.x multiplies with the code of `shl` and
     /// divides with `div`.
@@ -74,12 +72,12 @@ impl CompilerProfile {
     pub const TP70: Self = Self {
         version: CompilerVersion::Tp70, stack_restore: StackRestore::WithLocals,
         load_direction_add: false, copies_strings_by_call: false, data_base: None, stock_builds: &["7.01", "7.0"], assembler: true,
-        names_system: true, byte_case: true, prefer_integers: false, products_shift_by_cl: true, extended_syntax: true, scan_before_rows: false,
+        names_system: true, byte_case: true, products_shift_by_cl: true, extended_syntax: true, scan_before_rows: false,
     };
     pub const TP55: Self = Self {
         version: CompilerVersion::Tp55, stack_restore: StackRestore::Always,
         load_direction_add: true, copies_strings_by_call: true, data_base: Some(0x3E), stock_builds: &["5.5", "5.0"], assembler: false,
-        names_system: false, byte_case: true, prefer_integers: true, products_shift_by_cl: false, extended_syntax: false, scan_before_rows: true,
+        names_system: false, byte_case: true, products_shift_by_cl: false, extended_syntax: false, scan_before_rows: true,
     };
     pub const TP50: Self = Self {
         version: CompilerVersion::Tp50, data_base: Some(0x3C), stock_builds: &["5.0", "5.5"], byte_case: false, ..Self::TP55

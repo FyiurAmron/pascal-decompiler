@@ -104,6 +104,7 @@ pub(crate) fn prepare_unit_candidates(
         pre_rets: pre_entry_return_map(&main.pre_entry).into_iter().collect(),
         helper_pops: Default::default(),
     };
+    let prefer_integers = crate::word_signs::decide_early(image);
     let mut prepared = IndexMap::new();
     for &paragraph in candidates {
         let result = (|| {
@@ -129,7 +130,7 @@ pub(crate) fn prepare_unit_candidates(
                 pops.helper_pops = plan.helpers.iter().map(|(&offset, shape)| (offset, shape.pops)).collect();
             }
             let mut slots = recover_linked_body_parameters(&plan, &bodies, &pops, &streams, variables);
-            if image.profile.prefer_integers {
+            if prefer_integers {
                 for body in &bodies.procedures {
                     if let Some(slots) = slots.get_mut(&body.start) {
                         crate::param_recovery::prefer_integers(&body.instructions, slots);

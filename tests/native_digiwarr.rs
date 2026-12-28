@@ -23,7 +23,7 @@ fn digiwarr_main_shell_procedures_keep_headers() {
         // 02 through 05 are nested in 06 and take its frame as their link.
         "procedure TPD_CODE_PREFIX_06;",
         "procedure TPD_CODE_PREFIX_02(A0: Word; A1: Word; A2: Byte);",
-        "procedure TPD_CODE_PREFIX_03(A0: Word; A1: Word; A2: string);",
+        "procedure TPD_CODE_PREFIX_03(A0: Integer; A1: Integer; A2: string);",
         "function TPD_CODE_PREFIX_04: Byte;",
         "procedure TPD_CODE_PREFIX_05;",
         "procedure TPD_CODE_PREFIX_07;",
@@ -327,7 +327,7 @@ fn nested_matrix_dispatch_is_pascal() {
 fn nested_calls_keep_hidden_links_out_of_argument_lists() {
     let unit = &digiwarr_source_plan().sources["TPD0C6B.PAS"];
     for line in [
-        "procedure P7C73(A0: Word; A1: Word; A2: string);",
+        "procedure P7C73(A0: Integer; A1: Integer; A2: string);",
         "P7C73(A0, A1 + 1, #198#199);",
         "P7D68(A0 + 6, A1, 'F' + L4, 254, 0);",
         "P9B98(L1 * 10, 0, 147);",
@@ -435,8 +435,8 @@ fn weighted_buffer_bytes_use_one_based_indices() {
     let unit = &digiwarr_source_plan().sources["TPD0BB0.PAS"];
     let body = unit.split("procedure P0015(").nth(2).unwrap().split("procedure P00DB;").next().unwrap();
     assert!(!body.lines().any(|line| line.trim() == "asm"));
-    assert!(body.starts_with("A0: ShortInt; A1: Word);"));
-    assert!(body.contains("while (Limits03BE[A0].N >= Integer(L2)) and (Integer(L6) < 4092) do"));
+    assert!(body.starts_with("A0: ShortInt; A1: Integer);"));
+    assert!(body.contains("while (Limits03BE[A0].N >= L2) and (L6 < 4092) do"));
     assert_eq!(unit.matches("L6 := L2 + A1;").count(), 2);
     assert!(body.contains("PByteBlock(Buffers03B6[A0].Buf)^[L2] - 256)"));
     assert!(unit.contains("PByteBlock(G03BC)^[L6] := L4 + 128;"));
@@ -458,7 +458,7 @@ fn nested_buffer_pairs_pass_captured_fields_by_reference() {
 #[test]
 fn keyboard_buffer_unit_is_pascal() {
     let unit = &digiwarr_source_plan().sources["TPD19FF.PAS"];
-    assert!(unit.contains("if Abs(Integer(L6 - L4)) > 2 then begin"));
+    assert!(unit.contains("if Abs(L6 - L4) > 2 then begin"));
     assert!(unit.contains("repeat until P0000_U19FF;"));
     assert!(unit.contains("if Mem[$0000:MemW[$0000:1050] + 1024] in [0, 224] then begin"));
     assert!(!unit.lines().any(|line| line.trim().eq_ignore_ascii_case("asm")));

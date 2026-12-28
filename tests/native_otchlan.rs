@@ -344,7 +344,7 @@ mod splice_source {
         #[test]
         fn gap_tail_and_table_head_keep_distinct_owners() {
             let unit = super::host();
-            assert!(unit.contains("  G3F7E: Word; { ds:3F7Eh }\n  G3F80: Word; { ds:3F80h }\n  G3F82: array"));
+            assert!(unit.contains("  G3F7E: Integer; { ds:3F7Eh }\n  G3F80: Integer; { ds:3F80h }\n  G3F82: array"));
             assert!(unit.contains("  G3F7E := 0;\n  G3F80 := 0;\n  G3F82[0] := 0;"));
         }
     }
@@ -503,7 +503,7 @@ fn one_sided_boolean_result_on_both_native_routes() {
         assert!(source.contains("procedure P16CF(A0: Char;"));
         let header = source.split_once("procedure P16CF(").unwrap().1.split_once(");").unwrap().0;
         assert!(header.contains("var A20: LongInt; var A21: Byte;"));
-        assert!(header.contains("var A28: Boolean; var A29: string"));
+        assert!(header.contains("var A28: Boolean;") && header.ends_with("var A29: string"));
         assert!(source.contains("P0573(L1044, A13, A29);"));
         let uses_host = |line: &str| {
             line.trim().to_ascii_lowercase().starts_with("uses") && line.contains("TPD0D57")
@@ -917,7 +917,7 @@ fn one_sided_boolean_result_on_both_native_routes() {
     #[test]
     fn recovered_ret_n_spans_cut_their_own_headered_pieces() {
         let text = main_source();
-        let header = text.find("(A0: string; A1: string; A2: string; var A3: Word; var A4: Word; var A5: Word);").unwrap();
+        let header = text.find("(A0: string; A1: string; A2: string; var A3: Integer; var A4: Integer; var A5: Integer);").unwrap();
         let start = text[..header].rfind("\nprocedure ").map_or(0, |start| start + 1);
         let end = header + text[header..].find("\nend;\n").unwrap() + 6;
         let block = &text[start..end];
@@ -926,7 +926,7 @@ fn one_sided_boolean_result_on_both_native_routes() {
             assert!(!block.contains(line), "{line}");
         }
         let thirteen = procedure_holding(text, "{ code at 13E0h..148Eh }");
-        assert_eq!(thirteen.lines().next(), Some("procedure TPD_CODE_PREFIX_08(A0: string; var A1: Word);"));
+        assert_eq!(thirteen.lines().next(), Some("procedure TPD_CODE_PREFIX_08(A0: string; var A1: Integer);"));
         for (value, literal) in ["dd;", "d;", ";", "u;", "uu;"].into_iter().enumerate() {
             let line = format!("  if A0 = '{literal}' then A1 := {};", value + 1);
             assert!(thirteen.contains(&line), "{line}");
@@ -1036,7 +1036,7 @@ fn one_sided_boolean_result_on_both_native_routes() {
         assert!(main.contains(concat!("          G02FA := L2828;\n          G02FC := L2830;\n",
             "          G02FE := L2832;\n          G0300 := L2834;\n")));
         let unit = &plan().sources["TPD17C6.PAS"];
-        assert!(unit.contains("  for Integer(L514) := L516 to L518 do begin\n"));
+        assert!(unit.contains("  for L514 := L516 to L518 do begin\n"));
         assert!(!unit.contains("L1640: Word;"));
         assert_eq!(unit.matches("G587C := L514;\n").count(), 2);
         assert!(unit.contains("  goto L290B;\n"));
@@ -1340,7 +1340,7 @@ fn one_sided_boolean_result_on_both_native_routes() {
             "  F37AC: ShortInt; { unreferenced gap at ds:37ACh }\n",
             "  F37AD: ShortInt; { unreferenced gap at ds:37ADh }\n",
             "  G37AE: array[1..2000] of Boolean; { ds:37AEh }\n",
-            "  G3F7E: Word; { ds:3F7Eh }\n")));
+            "  G3F7E: Integer; { ds:3F7Eh }\n")));
     }
 
     #[test]
@@ -1931,14 +1931,14 @@ fn chain_combine_rows() {
     let text = &source_plan().sources["TPD13ED.PAS"];
     let procedure = text.rsplit_once("procedure P16CF(").unwrap().1;
     let (header, body) = procedure.split_once(");").unwrap();
-    assert!(header.contains("A3: LongInt; A4: Integer; A5: Word;"));
+    assert!(header.contains("A3: LongInt; A4: Integer; A5: Integer;"));
     assert!(header.contains("var A17: Word;"));
     let body = body.split_once("\nend;").unwrap().0;
     for needle in [
-        "  A17 := Integer(A5) - (Random(20) + 20);",
-        "  A17 := Integer(A5) - (Random(10) + 10);",
-        "  A17 := Integer(A5 - 40) - Random(10);",
-        "  A17 := Integer(A5) - (Random(10) + 15);",
+        "  A17 := A5 - (Random(20) + 20);",
+        "  A17 := A5 - (Random(10) + 10);",
+        "  A17 := A5 - 40 - Random(10);",
+        "  A17 := A5 - (Random(10) + 15);",
     ] {
         assert!(body.contains(needle), "{needle}");
     }
@@ -1947,10 +1947,7 @@ fn chain_combine_rows() {
 #[test]
 fn random_pushed_trunc_rows() {
     let text = &source_plan().sources["TPD13ED.PAS"];
-    assert!(text.contains(concat!(
-        "  A6 := Integer(A2) + Trunc(Integer(A2) * 0.4) + ",
-        "Random(Trunc(Integer(A2) * 0.2));",
-    )));
+    assert!(text.contains("  A6 := A2 + Trunc(A2 * 0.4) + Random(Trunc(A2 * 0.2));"));
     assert_eq!(text.matches("Random(Trunc(").count(), 4);
 }
 

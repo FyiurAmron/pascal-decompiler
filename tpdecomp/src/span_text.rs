@@ -366,7 +366,7 @@ pub(crate) fn convert_span(
         &insns, &helpers, &starts, returns, context.paragraph, cross_bytes.as_ref(), context.g_plus,
     );
     crate::s1b_rows::frame_readln::collect(&insns, &context, &mut evidence);
-    evidence.signed_words |= context.profile.prefer_integers;
+    evidence.signed_words |= context.prefer_integers;
     evidence.collect_indexed(&insns);
     if !own_procedure {
         evidence.arguments.extend(shared_string_args(&insns, &context));

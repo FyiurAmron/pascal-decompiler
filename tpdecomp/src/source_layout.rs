@@ -5,6 +5,7 @@
 //! use in view, the low bound and the variables beside it can be told apart.
 //! The addresses of all declarations stay the same.
 
+pub use crate::source_types::WordRules;
 use std::sync::LazyLock;
 
 use indexmap::IndexMap;
@@ -393,10 +394,10 @@ fn wrap_headers(sources: &mut IndexMap<String, String>) {
 }
 
 /// Refine the declarations of one program after all its sources are planned.
-pub fn refine(sources: &mut IndexMap<String, String>) {
+pub fn refine(sources: &mut IndexMap<String, String>, rules: WordRules) {
     place_overlays(sources);
     extend_arrays(sources);
-    crate::source_types::refine_types(sources);
+    crate::source_types::refine_types(sources, rules);
     drop_local_padding(sources);
     drop_qualifiers(sources);
     wrap_headers(sources);

@@ -43,7 +43,7 @@ fn unit(globals: &str, parameters: &str, locals: &str, body: &str) -> String {
 
 fn refined(source: String, main: &str) -> (String, String) {
     let mut sources = files(&[("TPD0001.PAS", &source), ("M.PAS", main)]);
-    refine(&mut sources);
+    refine(&mut sources, Default::default());
     let main = sources.swap_remove("M.PAS").unwrap();
     (sources.swap_remove("TPD0001.PAS").unwrap(), main)
 }
@@ -210,7 +210,7 @@ begin\n  A0 := 'x';\nend;\nbegin\n  TPD_CODE_PREFIX_00(G0050);\nEXTRAend.\n";
 
 fn string_program(kind: &str, extra: &str) -> String {
     let mut sources = files(&[("P.PAS", &STRING_PROGRAM.replace("KIND", kind).replace("EXTRA", extra))]);
-    refine(&mut sources);
+    refine(&mut sources, Default::default());
     sources.swap_remove("P.PAS").unwrap()
 }
 
@@ -231,6 +231,6 @@ fn byte_constants_take_the_type_that_receives_them() {
     let mut sources = files(&[("P.PAS", "program P;\nvar\n  B0050: ShortInt;\n\
 procedure TPD_CODE_PREFIX_00(A0: Char);\nbegin\n  if A0 = 'a' then Halt;\nend;\n\
 begin\n  B0050 := 249;\n  TPD_CODE_PREFIX_00(122);\nend.\n")]);
-    refine(&mut sources);
+    refine(&mut sources, Default::default());
     assert!(sources["P.PAS"].ends_with("begin\n  B0050 := -7;\n  TPD_CODE_PREFIX_00('z');\nend.\n"), "{}", sources["P.PAS"]);
 }

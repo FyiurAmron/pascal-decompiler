@@ -189,7 +189,11 @@ fn reconstruct_bundle_plan(
             files.low_prefix_trial = Some(Box::new(candidate));
         }
     }
-    let mut files = present_bundle(files);
+    let rules = crate::mz::parse_mz_bytes(raw).map(|mut image| {
+        image.profile = crate::compiler_profile::CompilerProfile::detect(raw);
+        crate::word_signs::rules(&image)
+    }).unwrap_or_default();
+    let mut files = present_bundle(files, rules);
     let profile = crate::compiler_profile::CompilerProfile::detect(raw);
     for source in files.sources.values_mut() {
         *source = compiler_source(std::mem::take(source), profile);
@@ -197,12 +201,12 @@ fn reconstruct_bundle_plan(
     Ok(files)
 }
 
-fn present_bundle(mut files: BundleFiles) -> BundleFiles {
+fn present_bundle(mut files: BundleFiles, rules: crate::source_types::WordRules) -> BundleFiles {
     crate::bundle_data::name_random_seed(&mut files.sources);
-    crate::source_layout::refine(&mut files.sources);
+    crate::source_layout::refine(&mut files.sources, rules);
     if let Some(trial) = &mut files.low_prefix_trial {
         crate::bundle_data::name_random_seed(&mut trial.sources);
-        crate::source_layout::refine(&mut trial.sources);
+        crate::source_layout::refine(&mut trial.sources, rules);
     }
     if crate::config::active().comments {
         files
@@ -972,6 +976,7 @@ fn reconstruct_bundle_attempt(
         }
         let mut jobs = Vec::new();
         let filename = path.file_name().unwrap_or_default().to_string_lossy();
+        let prefer_integers = crate::word_signs::decide_early(&image);
         let origin = filename.as_ref();
         for (group, interface, implementation) in &unit_plans {
             for paragraph in group {
@@ -985,7 +990,7 @@ fn reconstruct_bundle_attempt(
                     count.total += unit.layout.starts.len();
                     let mut audit = census.remove(paragraph).unwrap();
                     let mut context = crate::s1b::SpanCtx {
-                        profile: image.profile,
+                        profile: image.profile, prefer_integers,
                         paragraph: *paragraph, code_units: main_symbols.code_units.clone(),
                         rtl_safe: !matches!(policy, UnitPolicy::NoHelpers(units) if units.contains(paragraph)),
                         entries: main_symbols.entries.clone(), own_entries: main_symbols.entries.clone(),
