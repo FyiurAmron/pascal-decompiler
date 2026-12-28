@@ -635,7 +635,7 @@ pub fn render_inline(insns: &[MInsn], indent: &str) -> Vec<String> {
         if insn.reloc {
             lines.push(format!("{indent}  {{ {} -- segment reloc, NOT encodable in inline() }}", insn.text()));
         } else {
-            let bytes = insn.raw.iter().map(|byte| format!("${byte:02X}")).collect::<Vec<_>>().join("/");
+            let bytes = insn.encoded().iter().map(|byte| format!("${byte:02X}")).collect::<Vec<_>>().join("/");
             let separator = if Some(index) == last { "" } else { "/" };
             lines.push(format!("{indent}  {bytes}{separator} {{ {} }}", insn.text()));
         }
@@ -707,7 +707,7 @@ impl TpuBodyItems {
                         _ => None,
                     };
                     if let Some(note) = note {
-                        let bytes = insn.raw.iter().map(|byte| format!("${byte:02X}")).collect::<Vec<_>>().join(", ");
+                        let bytes = insn.encoded().iter().map(|byte| format!("${byte:02X}")).collect::<Vec<_>>().join(", ");
                         format!("db {bytes} {{ {note} }}")
                     } else {
                         crate::s1a::basm(insn, &labels, None, None, None, None, None, None)

@@ -47,7 +47,7 @@ fn checked_file_open_survives_skipdata_in_another_span() {
     image.extend_from_slice(b"\x55\x89\xe5\xf0\x90\x5d\xcb");
     image.extend_from_slice(b"\x55\x89\xe5\xbf\x60\x00\x1e\x57\
                              \x9a\x10\x00\x03\x00\x9a\x20\x00\x03\x00\x5d\xcb");
-    let image = Mz { image, relocs: vec![(0, 0)], cs: 0, ip: 0, ss: 0, sp: 0 };
+    let image = Mz { image, relocs: vec![(0, 0)], cs: 0, ip: 0, ss: 0, sp: 0, profile: Default::default() };
     let main = MainCode {
         instructions: vec![], pre_entry: vec![], pre_entry_relocs: Default::default(), system_segment: None,
     };
@@ -119,7 +119,7 @@ fn demoted_write_unblocks_the_filler_an_application_reads() {
     let mut image = vec![0; 0x20];
     image[0] = 2;
     image.extend_from_slice(b"\xa3\x62\x00");
-    let image = Mz { image, relocs: vec![(0, 0)], cs: 0, ip: 0, ss: 0, sp: 0 };
+    let image = Mz { image, relocs: vec![(0, 0)], cs: 0, ip: 0, ss: 0, sp: 0, profile: Default::default() };
     let main = MainCode {
         instructions: disassemble_rs(b"\xa1\x62\x00", 0, &Default::default()),
         pre_entry: vec![], pre_entry_relocs: Default::default(), system_segment: None,
@@ -143,7 +143,7 @@ fn same_base_table_strides_follow_evidence_order() {
     // independently provides valid element evidence at a different stride.
     let word = b"\x8b\x3e\x60\x00\xd1\xe7\x81\xc7\x00\x01\x8b\x45\x02\x83\x3e\x60\x00\x03\x75\xec";
     let pointer = b"\x8b\x3e\x60\x00\xd1\xe7\xd1\xe7\xc4\xbd\x00\x01\x83\x3e\x60\x00\x03\x75\xed";
-    let image = Mz { image: vec![], relocs: vec![], cs: 0, ip: 0, ss: 0, sp: 0 };
+    let image = Mz { image: vec![], relocs: vec![], cs: 0, ip: 0, ss: 0, sp: 0, profile: Default::default() };
     for (first, last, expected) in [
         (pointer.as_slice(), word.as_slice(), (4, 2, "word".into(), None)),
         (word.as_slice(), pointer.as_slice(), (4, 4, "pointer".into(), None)),
@@ -168,7 +168,7 @@ fn table_extent_that_overflows_declines() {
         instructions: disassemble_rs(&code, 0, &Default::default()),
         pre_entry: vec![], pre_entry_relocs: Default::default(), system_segment: None,
     };
-    let image = Mz { image: vec![], relocs: vec![], cs: 0, ip: 0, ss: 0, sp: 0 };
+    let image = Mz { image: vec![], relocs: vec![], cs: 0, ip: 0, ss: 0, sp: 0, profile: Default::default() };
     assert!(LayoutEvidence::new(&image, &main, &[], false).data_tables(&Default::default()).is_empty());
 }
 
@@ -176,7 +176,7 @@ fn table_extent_that_overflows_declines() {
 fn system_data_range_split_and_randseed_alias() {
     use tpdecomp_rs::{bundle_data, mz::Mz};
 
-    let mut image = Mz { image: vec![0; 0x200], relocs: vec![], cs: 0, ip: 0, ss: 0x20, sp: 0 };
+    let mut image = Mz { image: vec![0; 0x200], relocs: vec![], cs: 0, ip: 0, ss: 0x20, sp: 0, profile: Default::default() };
     let fingerprint = b"\x00\x10\x40\x00\x00\xa0\x00\xb0\x00\xb8\x00\x00\x02\x00";
     image.image[0xc8..0xc8 + fingerprint.len()].copy_from_slice(fingerprint);
     let range = bundle_data::system_data_range(&image, 0).unwrap();

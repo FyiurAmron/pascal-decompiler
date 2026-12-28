@@ -336,7 +336,7 @@ pub(crate) fn unit_span_bodies(image: &Mz, paragraph: i64, head: i64, tail: i64)
             continue;
         }
         let bytes = image.image.get((base + body_start) as usize..(base + body_end) as usize)?;
-        let body = crate::s6::disassemble_rs(bytes, body_start, &relocations);
+        let body = image.profile.decode(bytes, body_start, &relocations);
         if body.first()?.addr != body_start
             || body.last()?.end() != body_end
             || body.windows(2).any(|pair| pair[0].end() != pair[1].addr)

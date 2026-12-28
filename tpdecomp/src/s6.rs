@@ -27,6 +27,8 @@ pub struct MInsn {
     pub branch_target: Option<i64>,
     pub far_call: Option<(i64, i64)>,
     pub id: i64,
+    /// The bytes of the image, if `raw` holds a rewritten synonym.
+    pub original: Option<Box<[u8]>>,
 }
 
 impl MInsn {
@@ -46,8 +48,20 @@ impl MInsn {
             .unwrap_or_else(|| IDS.get(mnemonic.as_str()).copied().unwrap_or_default());
         Self {
             addr, raw, mnemonic, op_str: op_str.into(), id,
-            reloc: false, branch_target: None, far_call: None,
+            reloc: false, branch_target: None, far_call: None, original: None,
         }
+    }
+
+    /// The bytes to emit. The matchers read `raw`.
+    pub fn encoded(&self) -> &[u8] {
+        self.original.as_deref().unwrap_or(&self.raw)
+    }
+
+    /// Replace `raw` by a synonym of the same length and text.
+    pub(crate) fn rewrite(&mut self, raw: Vec<u8>) {
+        assert_eq!(self.raw.len(), raw.len(), "a rewritten instruction keeps its size");
+        let image = std::mem::replace(&mut self.raw, raw);
+        self.original.get_or_insert(image.into());
     }
 
     pub fn text(&self) -> String {
@@ -211,6 +225,7 @@ pub fn disassemble_rs(
                         branch_target: None,
                         far_call: None,
                         id: 0,
+                        original: None,
                     });
                 }
                 continue;
@@ -259,6 +274,7 @@ pub fn disassemble_rs(
                 branch_target,
                 far_call,
                 id,
+                original: None,
             });
         }
         out

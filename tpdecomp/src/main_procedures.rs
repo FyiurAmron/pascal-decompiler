@@ -136,7 +136,7 @@ pub(crate) fn recover(
     let mut plan = LinkedUnitPlan {
         code: LinkedCode { size, spans, chunks: Vec::new() },
         init: None, startup: None, starts: starts.clone(), entries: names.clone(), records, constants, run_ranges,
-        system, helpers, relocations, bare,
+        system, helpers, relocations, bare, profile: exe.profile,
     };
     // `$G` is global. A frame that differs from the main one, or that TPC
     // does not write, is part of an assembler procedure.
@@ -144,7 +144,7 @@ pub(crate) fn recover(
     let mut odd = HashSet::new();
     for &(start, end) in &plan.code.spans {
         let insns = disassemble_rs(&segment[start as usize..end as usize], start, &plan.relocations);
-        let shell = crate::exe::split_span_shell(&insns, start, end, Some(system));
+        let shell = crate::exe::split_span_shell_for(&insns, start, end, Some(system), exe.profile);
         let near = insns.last().is_some_and(|insn| insn.raw == [0xC3]);
         if near && shell.as_ref().is_some_and(|shell| shell.local_bytes % 2 != 0) {
             odd.insert(start);

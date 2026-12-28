@@ -32,6 +32,7 @@ pub fn insns_from_list(obj: &Bound<PyAny>) -> PyResult<Vec<MInsn>> {
             branch_target: ins.getattr("branch_target")?.extract()?,
             far_call: ins.getattr("far_call")?.extract()?,
             id: ins.getattr("id")?.extract()?,
+            original: None,
         });
     }
     Ok(insns)
@@ -158,6 +159,7 @@ impl SpanView {
                 branch_target: row.get_item(5)?.extract()?,
                 far_call: far,
                 id: row.get_item(7)?.extract()?,
+                original: None,
             });
         }
         Ok(SpanView { insns, source_id })

@@ -844,7 +844,7 @@ fn asm_text(text: impl Into<String>) -> AssemblyLine {
 }
 
 fn raw_assembler(insn: &MInsn, note: Option<&str>, program_listing: bool) -> AssemblyLine {
-    let bytes = insn.raw.iter().map(|&byte| {
+    let bytes = insn.encoded().iter().map(|&byte| {
         if program_listing { crate::s4::data_byte_text(byte) } else { format!("${byte:02X}") }
     }).collect::<Vec<_>>().join(", ");
     let mut text = format!("    db {bytes}");

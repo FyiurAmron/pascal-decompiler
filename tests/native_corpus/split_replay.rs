@@ -64,7 +64,7 @@ fn decoded_line(row: &str) -> CapturedLine<'_> {
         metadata.map(|field| serde_json::from_str(field).unwrap()).unwrap_or_default();
     let instructions = |rows: Option<Vec<InsnRow>>| rows.map(|rows| rows.into_iter()
         .map(|(addr, raw, id, reloc, branch_target, far_call, mnemonic, op_str)| {
-            MInsn { addr, raw: raw_bytes(&raw), id, reloc, branch_target, far_call, mnemonic, op_str }
+            MInsn { addr, raw: raw_bytes(&raw), id, reloc, branch_target, far_call, mnemonic, op_str, original: None }
         }).collect());
     let fields = row.split('\t').collect::<Vec<_>>();
     let flags = fields[0].parse::<u8>().unwrap();
@@ -80,6 +80,7 @@ fn decoded_line(row: &str) -> CapturedLine<'_> {
                 far_call: optional_pair(far_call),
                 mnemonic: source_text(mnemonic),
                 op_str: source_text(op_str),
+                original: None,
             })
         }
         _ => panic!("invalid captured instruction: {row}"),

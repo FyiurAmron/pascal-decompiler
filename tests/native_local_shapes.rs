@@ -27,7 +27,7 @@ fn var_word_slot_unsigned_taint() {
     let body = |rows: &[(i64, &str, &str)]| rows.iter().enumerate().map(|(index, &(id, mnemonic, operands))| {
         MInsn {
             addr: index as i64, raw: vec![0x90], mnemonic: mnemonic.into(), op_str: operands.into(),
-            reloc: false, branch_target: None, far_call: None, id,
+            reloc: false, branch_target: None, far_call: None, id, original: None,
         }
     }).collect::<Vec<_>>();
 

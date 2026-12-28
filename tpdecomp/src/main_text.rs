@@ -995,7 +995,7 @@ fn reconstruct_main_70_once(
         if recovery.decodes_procedures() {
             for &(start, end) in &own_spans {
                 let bytes = &main.pre_entry[start as usize..end as usize];
-                verified_prefix.extend(crate::s6::disassemble_rs(bytes, start, &main.pre_entry_relocs));
+                verified_prefix.extend(exe.profile.decode(bytes, start, &main.pre_entry_relocs));
             }
         } else {
             verified_prefix.extend(pre_layout.verified_instructions().cloned());
@@ -1155,6 +1155,7 @@ fn reconstruct_main_70_once(
         IndexMap::new()
     };
     let mut context = SpanCtx {
+        profile: exe.profile,
         helpers, variables, arrays, paragraph: exe.cs, system_seg: system, data_bases: data_bases.clone(),
         linked_prefix_end: bundle.linked_prefix_end,
         code_units: bundle.code_units.clone(),

@@ -22,5 +22,6 @@ pub fn instruction(row: &str) -> MInsn {
         branch_target: (branch_target != "-").then(|| branch_target.parse().unwrap()),
         far_call,
         id: id.parse().unwrap(),
+        original: None,
     }
 }

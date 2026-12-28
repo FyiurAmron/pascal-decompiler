@@ -210,7 +210,7 @@ mod native_group_metrics {
             MirrorLine {
                 text: format!("    jmp L{target:04X}"), nbytes: raw.len() as i64,
                 insn: Some(MInsn { addr, raw, mnemonic: "jmp".into(), op_str: format!("{target:#x}"),
-                    reloc: false, branch_target: Some(target), far_call: None, id: X86_INS_JMP }),
+                    reloc: false, branch_target: Some(target), far_call: None, id: X86_INS_JMP, original: None }),
                 ..Default::default()
             }
         };
@@ -261,6 +261,7 @@ mod native_group_metrics {
             insn: Some(MInsn {
                 addr: address, raw: vec![0x74, 0], mnemonic: "je".into(), op_str: format!("{target:#x}"),
                 reloc: false, branch_target: Some(target), far_call: None, id: crate::x86_ids::X86_INS_JE,
+                original: None,
             }),
             ..Default::default()
         };
@@ -721,7 +722,7 @@ pub(crate) fn instruction_as_data(line: &MirrorLine, source_comments: Option<boo
         let mut text = "db ".to_string();
         if let (Some(comments), Some(insn)) = (source_comments, &line.insn) {
             let end = offset + nbytes as usize;
-            let bytes = insn.raw[offset..end].iter().copied()
+            let bytes = insn.encoded()[offset..end].iter().copied()
                 .map(data_byte_text).collect::<Vec<_>>().join(", ");
             text = format!("    db {bytes}");
             if comments && offset == 0 {
@@ -1093,6 +1094,7 @@ pub mod probe {
                 branch_target: raw.getattr("branch_target")?.extract()?,
                 far_call: raw.getattr("far_call")?.extract()?,
                 id: raw.getattr("id")?.extract()?,
+                original: None,
             })
         };
         let optional = |name| match obj.getattr(name) {

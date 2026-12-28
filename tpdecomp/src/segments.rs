@@ -1404,7 +1404,7 @@ pub fn unit_routines_rs(
         let far_call = ins.far_call.as_ref().map(|far| far_pair(far.bind(py))).transpose()?;
         Ok((crate::s6::MInsn {
             addr: ins.addr, raw: ins.raw, mnemonic: ins.mnemonic, op_str: String::new(),
-            reloc: false, branch_target: ins.branch_target, far_call, id: ins.id,
+            reloc: false, branch_target: ins.branch_target, far_call, id: ins.id, original: None,
         }, ins.end))
     }).collect::<PyResult<_>>()?;
     let analysis = crate::reachability::routine_coverage(

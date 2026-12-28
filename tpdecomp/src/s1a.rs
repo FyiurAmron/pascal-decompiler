@@ -8471,7 +8471,8 @@ pub fn basm(
 
 /// Twin of `disasm._form_db_reason`.
 pub fn form_db_reason(ins: &MInsn) -> Option<String> {
-    let (raw, op_str, m) = (&ins.raw, &ins.op_str, &ins.mnemonic);
+    // BASM assembles its own form of a rewritten instruction.
+    let (raw, op_str, m) = (ins.encoded(), &ins.op_str, &ins.mnemonic);
     if raw.is_empty() {
         return None;
     }

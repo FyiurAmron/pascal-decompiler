@@ -74,7 +74,7 @@ fn word_const_assign_battery() {
     let assert_case = |raw: Vec<u8>, mnemonic: &str, id, reloc, expected| {
         let insn = MInsn {
             addr: 0, raw, mnemonic: mnemonic.into(), op_str: String::new(),
-            reloc, branch_target: None, far_call: None, id,
+            reloc, branch_target: None, far_call: None, id, original: None,
         };
         assert_eq!(word_const_assign(&insn), expected, "{insn:?}");
     };
@@ -1284,7 +1284,7 @@ fn trivial_call_edges() {
         for case in oracle.cases {
             let insns: Vec<_> = case.rows.into_iter().map(
                 |(addr, raw, mnemonic, op_str, reloc, branch_target, far_call, id)| MInsn {
-                    addr, raw, mnemonic, op_str, reloc, branch_target, far_call, id,
+                    addr, raw, mnemonic, op_str, reloc, branch_target, far_call, id, original: None,
                 },
             ).collect();
             for (position, expected) in case.calls {
@@ -2179,7 +2179,7 @@ fn init_tail_marks_verbatim_wrapper() {
     let end = start + init_offset + 1;
     let mut bytes = vec![0; end as usize];
     bytes[(end - 1) as usize] = 0xCB; // retf at the synthetic init entry
-    let image = Mz { image: bytes, relocs: Vec::new(), cs: 0, ip: 0, ss: 0, sp: 0 };
+    let image = Mz { image: bytes, relocs: Vec::new(), cs: 0, ip: 0, ss: 0, sp: 0, profile: Default::default() };
     let layout = BundleLayout {
         data_paragraph: 0,
         units: [(paragraph, ("TPD0C6B".into(), "TPDR0C6B".into()))].into_iter().collect(),
@@ -2219,7 +2219,7 @@ fn links_native_object_unit_without_python() {
     let code = [0xB8, 0x34, 0x12, 0x40, 0x48, 0x90, 0x40, 0x48, 0x90, 0x40, 0x48, 0xCB];
     let mut bytes = vec![0; 16];
     bytes.extend(code);
-    let image = Mz { image: bytes, relocs: Vec::new(), cs: 0, ip: 0, ss: 2, sp: 0 };
+    let image = Mz { image: bytes, relocs: Vec::new(), cs: 0, ip: 0, ss: 2, sp: 0, profile: Default::default() };
     let layout = BundleLayout {
         data_paragraph: 2,
         units: [(1, ("TPD0001".into(), "TPDR0001".into()))].into_iter().collect(),

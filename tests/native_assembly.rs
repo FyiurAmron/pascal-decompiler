@@ -290,7 +290,7 @@ fn word_const_assign_shape() {
     ] {
         let model = MInsn {
             addr, raw: raw.to_vec(), mnemonic: "mov".into(), op_str: op_str.into(),
-            reloc, branch_target: None, far_call: None, id: X86_INS_MOV,
+            reloc, branch_target: None, far_call: None, id: X86_INS_MOV, original: None,
         };
         assert_eq!(word_const_assign(&model), expected);
     }

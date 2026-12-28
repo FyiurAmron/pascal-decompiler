@@ -6,6 +6,7 @@ use std::ops::Range;
 use capstone::arch::x86::X86Insn;
 use indexmap::IndexMap;
 
+use crate::compiler_profile::{CompilerProfile, StackRestore};
 use crate::mz::{main_segment, wrap_forged_mz, Mz, WordOutOfRange};
 use crate::s6::{disassemble_rs, sweep_until, MInsn};
 use crate::span::has_pfx;
@@ -498,8 +499,15 @@ pub fn span_uses_gplus(insns: &[MInsn]) -> bool {
         || insns.iter().rev().nth(1).is_some_and(|insn| insn.raw == [0xC9])
 }
 
-/// Recognize the compiler's near or far procedure frame.
+/// `split_span_shell_for` with the frames of TPC 7.0.
 pub fn split_span_shell(insns: &[MInsn], start: i64, end: i64, system: Option<i64>) -> Option<SpanShell> {
+    split_span_shell_for(insns, start, end, system, CompilerProfile::TP70)
+}
+
+/// Recognize the compiler's near or far procedure frame.
+pub fn split_span_shell_for(
+    insns: &[MInsn], start: i64, end: i64, system: Option<i64>, profile: CompilerProfile,
+) -> Option<SpanShell> {
     if insns.len() < 3 || !contiguous(insns, start, end) {
         return None;
     }
@@ -564,10 +572,14 @@ pub fn split_span_shell(insns: &[MInsn], start: i64, end: i64, system: Option<i6
             // Without locals, TPC restores SP only if the body moved it, as
             // the copy of an open array does. The body then keeps the MOV.
             let moved = || insns[pos..n - 3].iter().any(|insn| matches!(insn.raw.as_slice(), [0x29, 0xCC] | [0x2B, 0xE1]));
-            if restore != (local_bytes != 0) && !(restore && moved()) {
+            let framed = match profile.stack_restore {
+                StackRestore::Always => true,
+                StackRestore::WithLocals => local_bytes != 0,
+            };
+            if restore != framed && !(restore && moved()) {
                 return None;
             }
-            insns[n - 2 - usize::from(restore && local_bytes != 0)].addr
+            insns[n - 2 - usize::from(restore && framed)].addr
         }
         _ => return None,
     };
@@ -1104,6 +1116,7 @@ pub struct LinkedUnitPlan {
     pub relocations: HashSet<i64>,
     /// Assembler procedures without any shell but the return.
     pub bare: HashSet<i64>,
+    pub profile: CompilerProfile,
 }
 
 #[derive(Clone)]
@@ -1250,11 +1263,11 @@ pub(crate) fn plan_unit_spans(
     let mut decoded = Vec::with_capacity(plan.code.spans.len());
     for &(start, end) in &plan.code.spans {
         let bytes = segment.get(start as usize..end as usize).ok_or((start, "shell"))?;
-        let insns = disassemble_rs(bytes, start, &plan.relocations);
+        let insns = plan.profile.decode(bytes, start, &plan.relocations);
         let gplus = span_uses_gplus(&insns);
         let shell = if plan.bare.contains(&start) {
             UnitBodyShell::Special("assembler", 0..insns.len() - 1)
-        } else if let Some(shell) = split_span_shell(&insns, start, end, Some(plan.system)) {
+        } else if let Some(shell) = split_span_shell_for(&insns, start, end, Some(plan.system), plan.profile) {
             checks.extend(shell.check_offset);
             UnitBodyShell::Frame(shell)
         } else if let Some((kind, body)) = special_span_shell(&insns, start, end, data_paragraph) {
@@ -1374,7 +1387,7 @@ pub(crate) fn plan_linked_candidate(
     let startup = init;
     let init = init.filter(|_| !referenced_init);
     Ok((LinkedUnitPlan { code, init, startup, starts, entries, records, constants, run_ranges, system, helpers, relocations,
-        bare: HashSet::new() },
+        bare: HashSet::new(), profile: exe.profile },
         referenced_init))
 }
 
@@ -1769,7 +1782,8 @@ pub fn qualify_segments(
 pub fn analyse_main(
     raw: &[u8], progress: Option<&mut dyn FnMut(&str)>,
 ) -> Result<(Mz, MainCode), String> {
-    let exe = crate::mz::parse_mz_bytes(raw).map_err(|error| format!("invalid MZ executable: {error:?}"))?;
+    let mut exe = crate::mz::parse_mz_bytes(raw).map_err(|error| format!("invalid MZ executable: {error:?}"))?;
+    exe.profile = CompilerProfile::detect(raw);
     if let Some(progress) = progress {
         progress("analyse: disassembling main code segment");
     }
@@ -1790,7 +1804,7 @@ pub fn decode_main(exe: &Mz) -> MainCode {
     let reloc_end = relocs.iter().max().map_or(0, |&offset| offset as usize + 2);
     let entry = (exe.ip as usize).min(segment.len());
     let used = nonzero_end.max(reloc_end).min(segment.len()).max(entry);
-    let instructions = disassemble_rs(&segment[entry..used], exe.ip, &relocs);
+    let instructions = exe.profile.decode(&segment[entry..used], exe.ip, &relocs);
     let system_segment = instructions.first().and_then(|insn| insn.far_call)
         .map(|(segment, _)| segment);
     MainCode {

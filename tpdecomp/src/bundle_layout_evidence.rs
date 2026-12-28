@@ -11,7 +11,7 @@ use crate::exe::MainCode;
 use crate::m1::{self, AsgArm, TailDst};
 use crate::mz::Mz;
 use crate::s1a;
-use crate::s6::{disassemble_rs, MInsn};
+use crate::s6::MInsn;
 use crate::span::ProbeCtx;
 use crate::x86_ids::{X86_INS_LES, X86_INS_MOV};
 
@@ -30,7 +30,7 @@ impl<'a> LayoutEvidence<'a> {
         }).flatten().collect();
         let pre_entry = if include_pre_entry {
             crate::exe::procedure_spans(&main.pre_entry, 0x10000).into_iter().map(|(start, end)| {
-                disassemble_rs(&main.pre_entry[start as usize..end as usize], start, &main.pre_entry_relocs)
+                image.profile.decode(&main.pre_entry[start as usize..end as usize], start, &main.pre_entry_relocs)
             }).collect()
         } else {
             Vec::new()

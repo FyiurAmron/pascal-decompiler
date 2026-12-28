@@ -89,6 +89,7 @@ pub mod stock_patch;
 pub mod sysentries;
 pub mod system_recovery;
 pub mod toolchain;
+pub mod compiler_profile;
 mod tp55_arg_math;
 mod tp55_bind;
 mod tp55_bool_result;

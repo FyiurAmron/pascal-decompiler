@@ -32,7 +32,7 @@ const L29: &str = "b80500509a8005090031d25250b8050050e892ff0306500099595b03c113d
 fn longexpr_funccall_edges() {
     let insn = |raw: &[u8], mnemonic: &str, id, branch_target| MInsn {
         addr: 0, raw: raw.to_vec(), mnemonic: mnemonic.into(), op_str: String::new(),
-        reloc: false, branch_target, far_call: None, id,
+        reloc: false, branch_target, far_call: None, id, original: None,
     };
     let call = insn(b"\xe8\x00\x10", "call", 62, Some(0x100));
     let bare = [call.clone(), insn(b"\x31\xd2", "xor", 1503, None)];

@@ -51,6 +51,16 @@ pub fn reconstruct_exe_bundle_with_progress(
     reconstruct_exe_project(raw, path, root, symbols, ProjectMode::Unlinked, Some(progress))
 }
 
+/// Run a TP 5.x executable through the shared pipeline. The command line
+/// still uses `main_text::project_files_55` for it.
+pub fn reconstruct_exe_bundle_5x(raw: &[u8], path: &Path, root: &Path) -> Result<BundleFiles, String> {
+    use crate::compiler_profile::{CompilerProfile, CompilerVersion};
+    match CompilerProfile::detect(raw).version {
+        CompilerVersion::Tp50 | CompilerVersion::Tp55 => reconstruct_exe_bundle_without_ledger(raw, path, root, None),
+        CompilerVersion::Tp70 => Err("not a Turbo Pascal 5.x executable".into()),
+    }
+}
+
 /// Build the bundle and emit only its main file, without sibling TPU names.
 pub fn reconstruct_exe_main(
     raw: &[u8], path: &Path, root: &Path, symbols: Option<&SystemSymbols>,
@@ -962,6 +972,7 @@ fn reconstruct_bundle_attempt(
                     count.total += unit.layout.starts.len();
                     let mut audit = census.remove(paragraph).unwrap();
                     let mut context = crate::s1b::SpanCtx {
+                        profile: image.profile,
                         paragraph: *paragraph, code_units: main_symbols.code_units.clone(),
                         rtl_safe: !matches!(policy, UnitPolicy::NoHelpers(units) if units.contains(paragraph)),
                         entries: main_symbols.entries.clone(), own_entries: main_symbols.entries.clone(),

@@ -42,6 +42,8 @@ pub struct Mz {
     pub ip: i64,
     pub ss: i64,
     pub sp: i64,
+    #[cfg_attr(feature = "python", pyo3(skip))]
+    pub profile: crate::compiler_profile::CompilerProfile,
 }
 
 #[cfg(feature = "python")]
@@ -221,6 +223,7 @@ pub fn parse_mz_bytes(data: &[u8]) -> Result<Mz, MzError> {
         ip,
         ss,
         sp,
+        profile: Default::default(),
     })
 }
 

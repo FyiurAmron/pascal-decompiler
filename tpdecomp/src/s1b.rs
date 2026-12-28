@@ -278,6 +278,7 @@ impl VsinkVote {
 /// `param_temps`, and `variables` in definition order.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SpanCtx {
+    pub profile: crate::compiler_profile::CompilerProfile,
     pub helpers: IndexMap<i64, HelperMirror>,
     pub variables: IndexMap<i64, (String, String)>,
     /// Named program gaps, or visible unit array gaps and the unit's own Integer gaps.
@@ -1678,6 +1679,7 @@ pub fn insns_from_rows(rows: &Bound<PyAny>) -> PyResult<Vec<MInsn>> {
             branch_target: row.get_item(5)?.extract()?,
             far_call: far,
             id: row.get_item(7)?.extract()?,
+            original: None,
         });
     }
     Ok(insns)
