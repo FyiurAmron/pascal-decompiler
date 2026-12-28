@@ -57,6 +57,38 @@ def test_link_ranking_puts_binaries_first():
     assert verdict(state({}, {}), state({}, {})) is None
 
 
+def test_tp5_ranking():
+    """A project must decompile, then rebuild exactly, then compile, then lose assembly."""
+    def state(asm=0, compiles=True, exact=False, dropped=0, pascal=9):
+        return {"status": 0, "main": [pascal, asm], "units": [0, 0], "dropped": dropped,
+                "compiles": compiles, "exact": exact}
+
+    def verdict(old, new):
+        lines = synthetic.changes_tp5({"P.EXE": old}, {"P.EXE": new})
+        return lines[0].split(": ")[1] if lines else None
+
+    assert verdict(state(asm=5), state(asm=4)) == "better"
+    assert verdict(state(asm=4), state(asm=5)) == "WORSE"
+    assert verdict(state(asm=4), state(compiles=False)) == "WORSE"
+    assert verdict(state(asm=4), state(dropped=1)) == "WORSE"
+    assert verdict(state(), state(asm=9, exact=True)) == "better"
+    assert verdict(state(), {**state(), "main": None}) == "WORSE"
+    assert verdict(state(), state(pascal=8)) == "changed"
+    assert verdict(state(), state()) is None
+
+
+def test_tp5_inputs_have_sources_and_a_baseline():
+    names = synthetic.inputs_tp5()
+    assert len(names) == 29
+    assert all((SYNTHETIC / name).with_suffix(".PAS").exists() for name in names)
+    assert names == list(json.loads(synthetic.TP5_BASELINE.read_text()))
+
+
+def test_tp5_line_counts_treat_inline_as_assembly():
+    text = "begin\n inline($90/\n  $91);\n asm\n  nop\n end;\n X := 1; { inline(1) }\nend.\n"
+    assert synthetic.line_counts(text) == [3, 5]
+
+
 def test_object_bytes_totals_segments():
     from tpdecomp.omf import make_binary_object
     assert synthetic.object_bytes(make_binary_object(bytes(300), "TPDR0019")) == 300
@@ -87,6 +119,23 @@ def test_synthetic_projects_link_no_worse(tmp_path, monkeypatch):
     live_cli.capture_directory().rmdir()
     expected = json.loads(synthetic.LINK_BASELINE.read_text())
     assert not synthetic.link_changes(expected, synthetic.link_sweep(tmp_path))
+
+
+@pytest.mark.extra
+@pytest.mark.slow
+@pytest.mark.dosbox
+def test_tp5_sources_build_the_binaries():
+    for version in ("50", "55"):
+        try:
+            synthetic.tpc_command(synthetic.ROOT / f"tools/tp{version}", version)
+        except FileNotFoundError as error:
+            pytest.skip(str(error))
+    for name in synthetic.inputs_tp5():
+        path = SYNTHETIC / name
+        files = [path.with_suffix(".PAS"), *path.with_suffix("").glob("*.PAS")]
+        built, log = synthetic.compile_tp5(
+            path.parent.name, {file.stem: file.read_text() for file in files}, path.stem, {})
+        assert built == path.read_bytes(), f"{name}: {log}"
 
 
 @pytest.mark.extra

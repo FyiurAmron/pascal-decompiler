@@ -14,6 +14,10 @@ fn programs() -> Vec<PathBuf> {
     while let Some(directory) = pending.pop() {
         for entry in fs::read_dir(directory).unwrap() {
             let path = entry.unwrap().path();
+            if path.ends_with("probes/5.0") || path.ends_with("probes/5.5") {
+                // `synthetic.py --tp5` tracks the open gaps of these programs.
+                continue;
+            }
             if path.is_dir() {
                 pending.push(path);
             } else if path.extension().is_some_and(|extension| extension == "EXE") {
