@@ -152,6 +152,10 @@ pub fn reconstruct_main_55(raw: &[u8], path: &Path, comments: bool) -> Result<St
     Ok(crate::reindent::plan(&(lines.join("\n") + "\n"), 127).0)
 }
 
+/// The part of `GLOBAL_NOTES` that only holds for TPC 7.0.
+pub(crate) const DATA_BASE_NOTE: &str =
+    " TPC 7.0 starts\n    data at ds:0052h with file I/O and ds:0050h otherwise.\n";
+
 pub(crate) const GLOBAL_NOTES: [&str; 5] = [
     "  { Synthetic globals reproduce the original data-segment layout;",
     "    names encode original ds offsets. TPC 7.0 starts",
@@ -1321,6 +1325,7 @@ fn reconstruct_main_70_once(
         far_names: symbols.map(|symbols| &symbols.offsets),
         labels: &prefix_labels, procedure_starts: &procedure_starts, paragraph: Some(exe.cs),
         data_symbols: &data_symbols, data_names: &bundle.data_names, comments,
+        assembler: exe.profile.assembler,
     };
     let mut prefix_placement = None;
     let mut prefix_object = None;
@@ -1819,7 +1824,7 @@ fn reconstruct_main_70_once(
     let mut source = Vec::new();
     if comments {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
-        source.push(format!("{{ tpdecomp: reconstructed from {name} (Turbo Pascal 7.0) }}"));
+        source.push(format!("{{ tpdecomp: reconstructed from {name} (Turbo Pascal {}) }}", exe.profile.version.name()));
         if let Some(symbols) = symbols.filter(|symbols| {
             !symbols.offsets.is_empty() && !symbols.filename.is_empty() && !symbols.sha256.is_empty()
         }) {

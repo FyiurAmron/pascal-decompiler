@@ -16,6 +16,16 @@ pub enum CompilerVersion {
     Tp70,
 }
 
+impl CompilerVersion {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Tp50 => "5.0",
+            Self::Tp55 => "5.5",
+            Self::Tp70 => "7.0",
+        }
+    }
+}
+
 /// When the epilogue contains `mov sp, bp`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum StackRestore {

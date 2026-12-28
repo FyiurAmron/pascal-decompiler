@@ -23,7 +23,7 @@ fn block(insn: MInsn) -> Vec<String> {
         code_units: &HashMap::new(), entries: &HashMap::new(), system: None,
         far_names: None, labels: &HashMap::new(), procedure_starts: &Default::default(),
         paragraph: None, data_symbols: &HashMap::new(), data_names: &HashMap::new(),
-        comments: true,
+        comments: true, assembler: true,
     }).into_iter().map(|line| line.text).collect()
 }
 
@@ -33,7 +33,7 @@ fn unit_asm_block_names_same_unit_near_calls() {
         assembler_lines(insns, AssemblyContext {
             code_units: &HashMap::new(), entries: &HashMap::new(), system: None,
             far_names: None, labels: &HashMap::new(), procedure_starts: &starts.iter().copied().collect(),
-            paragraph: None, data_symbols: &HashMap::new(), data_names: &HashMap::new(), comments: true,
+            paragraph: None, data_symbols: &HashMap::new(), data_names: &HashMap::new(), comments: true, assembler: true,
         }).into_iter().map(|line| line.text).collect::<Vec<_>>()
     };
     let mut pair = disassemble_rs(b"\x0e\xe8\x20\x12", 0x10, &Default::default());

@@ -1483,7 +1483,7 @@ fn one_sided_boolean_result_on_both_native_routes() {
             AssemblyContext {
                 code_units: &Default::default(), entries: &Default::default(), system: Some(system),
                 far_names: None, labels: &Default::default(), procedure_starts: &Default::default(),
-                paragraph: None, data_symbols: &Default::default(), data_names: &Default::default(), comments: true,
+                paragraph: None, data_symbols: &Default::default(), data_names: &Default::default(), comments: true, assembler: true,
             });
         assert_eq!(split_pre_entry_pieces(&main.pre_entry, &layout, items.clone(), &Default::default()).unwrap().len(), 19);
         let bounds: std::collections::HashMap<_, _> = image.relocation_segment_ranges().into_iter().collect();

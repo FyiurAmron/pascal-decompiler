@@ -625,7 +625,7 @@ fn splice_finds_span_inside_piece() {
         code_units: &Default::default(), entries: &Default::default(), system: None,
         far_names: None, labels: &Default::default(), procedure_starts: &Default::default(),
         paragraph: None, data_symbols: &Default::default(), data_names: &Default::default(),
-        comments: true,
+        comments: true, assembler: true,
     });
     assert_eq!(group[0].text, "{ code-referenced Pascal short string at 0000h }");
     group.extend([

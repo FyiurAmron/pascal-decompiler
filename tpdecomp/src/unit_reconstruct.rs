@@ -23501,7 +23501,7 @@ pub mod bridge {
             code_units: &code_units, entries: &entries, system, labels: &labels,
             far_names: None,
             procedure_starts: &starts, paragraph, data_symbols: &data_symbols,
-            data_names: &data_names, comments,
+            data_names: &data_names, comments, assembler: true,
         };
         Ok(crate::span_text::assembler_lines(&insns, context).into_iter().map(|line| {
             (line.text, line.bytes, line.instruction, line.reference)

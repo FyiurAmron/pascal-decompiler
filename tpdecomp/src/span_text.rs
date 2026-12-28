@@ -155,7 +155,7 @@ mod native_guard_rendering {
                 code_units: &Default::default(), entries: &Default::default(), system: None,
                 far_names: None, labels: &Default::default(), procedure_starts: &Default::default(),
                 paragraph: None, data_symbols: &Default::default(), data_names: &Default::default(),
-                comments: false,
+                comments: false, assembler: true,
             }, join_runs).unwrap().into_iter().map(|line| line.identity.text).collect::<Vec<_>>().join("\n")
         };
         let text = render(0xf9, true);
@@ -178,7 +178,7 @@ mod native_guard_rendering {
             code_units: &Default::default(), entries: &Default::default(), system: None,
             far_names: None, labels: &Default::default(), procedure_starts: &Default::default(),
             paragraph: None, data_symbols: &Default::default(), data_names: &Default::default(),
-            comments: false,
+            comments: false, assembler: true,
         }).unwrap();
         tape.iter_mut().find(|line| line.text.contains("Inc")).unwrap().extra_cost = 36_790.0;
         assert!(matches!(crate::s4::split_main_source(tape, false),
@@ -233,7 +233,7 @@ mod native_guard_rendering {
                 code_units: &HashMap::new(), entries: &HashMap::new(), system: None,
                 far_names: None, labels: &HashMap::new(), procedure_starts: &HashSet::new(),
                 paragraph: None, data_symbols: &HashMap::new(), data_names: &HashMap::new(),
-                comments: false,
+                comments: false, assembler: true,
             };
             render_span_source(&insns, span, &shapes, context, true).unwrap()
         };
@@ -531,6 +531,7 @@ pub(crate) fn convert_span(
         far_names: Some(&ctx.far_names),
         labels: &Default::default(), procedure_starts: &starts, paragraph: Some(ctx.paragraph),
         data_symbols: &data_symbols, data_names: &data_names, comments,
+        assembler: ctx.profile.assembler,
     }, origin != SpanOrigin::ForgedTpu).ok_or("emit")?;
     let mut rendered = rendered;
     if let Some(accumulators) = &ctx.accumulators {
@@ -664,6 +665,9 @@ pub struct AssemblyContext<'a> {
     pub data_symbols: &'a HashMap<i64, i64>,
     pub data_names: &'a HashMap<i64, String>,
     pub comments: bool,
+    /// The compiler has `asm` blocks. Otherwise every instruction is `db`
+    /// data that `inline_text` turns into `inline`.
+    pub assembler: bool,
 }
 
 /// Render a structured body as Pascal source using its resolved labels.
@@ -833,6 +837,7 @@ pub(crate) fn unit_assembler_body(insns: &[MInsn], context: &SpanCtx, comments: 
         far_names: Some(&context.far_names),
         labels: &Default::default(), procedure_starts: &starts, paragraph: Some(context.paragraph),
         data_symbols: &Default::default(), data_names: &Default::default(), comments,
+        assembler: context.profile.assembler,
     }).into_iter().map(|line| line.text).collect()
 }
 
@@ -887,6 +892,18 @@ pub(crate) fn assembler_items(
         }
         let target = insn.branch_target;
         let resolved = target.filter(|target| rendered.contains_key(target));
+        if !context.assembler {
+            let note = crate::s1a::basm(
+                insn, &rendered, context.system, Some(context.code_units), None,
+                Some(context.entries), Some(context.data_symbols), Some(context.data_names),
+            ).replace(['{', '}'], "");
+            let bytes = insn.encoded().iter().map(|byte| format!("${byte:02X}")).collect::<Vec<_>>().join(", ");
+            lines.push(AssemblyLine {
+                text: format!("    db {bytes} {{ {} }}", note.trim()), bytes: insn.raw.len(), instruction: Some(index),
+                reference: resolved, span: Some((insn.addr, insn.end())), ..asm_text("")
+            });
+            continue;
+        }
         if insn.id == X86_INS_CALL && !has_pfx(&insn.raw, b"\xf2")
             && insn.raw.len() == 3 && !insn.reloc && resolved.is_none()
         {

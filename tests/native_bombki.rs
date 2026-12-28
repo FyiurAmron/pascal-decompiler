@@ -737,7 +737,7 @@ fn classifies_bombki_pre_entry_regions() {
             code_units: &Default::default(), entries: &Default::default(),
             system: main.system_segment, labels: &Default::default(),
             procedure_starts: &Default::default(), paragraph: Some(exe.cs),
-            data_symbols: &Default::default(), data_names: &Default::default(), comments: true,
+            data_symbols: &Default::default(), data_names: &Default::default(), comments: true, assembler: true,
         });
     let mut position = 0;
     for line in items.iter().filter(|line| line.nbytes > 0) {

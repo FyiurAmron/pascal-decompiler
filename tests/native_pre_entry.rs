@@ -52,7 +52,7 @@ fn listing(data: &[u8], references: &[i64]) -> Vec<String> {
             code_units: &Default::default(), entries: &Default::default(), system: None,
             far_names: None, labels: &Default::default(), procedure_starts: &Default::default(),
             paragraph: None, data_symbols: &Default::default(), data_names: &Default::default(),
-            comments: true,
+            comments: true, assembler: true,
         },
     ).into_iter().map(|line| line.text).collect()
 }

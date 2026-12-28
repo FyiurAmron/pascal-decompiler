@@ -69,6 +69,7 @@ pub(crate) mod far_record;
 mod far_record_moves;
 mod indexed_byte_guard;
 mod index_expr;
+mod inline_text;
 mod s1b_units;
 mod s1b_while;
 mod object_calls;

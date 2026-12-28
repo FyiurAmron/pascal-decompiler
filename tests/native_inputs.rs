@@ -1918,7 +1918,7 @@ fn preserves_folded_span_line_bytes_for_debug_relay() {
         far_names: None,
         code_units: &Default::default(), entries: &Default::default(), system: None,
         labels: &Default::default(), procedure_starts: &Default::default(), paragraph: None,
-        data_symbols: &Default::default(), data_names: &Default::default(), comments: false,
+        data_symbols: &Default::default(), data_names: &Default::default(), comments: false, assembler: true,
     }).unwrap();
     assert_eq!(lines[0].text, "  if (Ready) and (Set) then begin");
     assert_eq!(lines[0].nbytes, 2);
@@ -1941,7 +1941,7 @@ fn recovers_prepared_span_text_without_python() {
         far_names: None,
         code_units: &Default::default(), entries: &Default::default(), system: None,
         labels: &Default::default(), procedure_starts: &Default::default(), paragraph: None,
-        data_symbols: &Default::default(), data_names: &Default::default(), comments: false,
+        data_symbols: &Default::default(), data_names: &Default::default(), comments: false, assembler: true,
     }).unwrap();
     assert_eq!(lines, ["  asm", "    nop { no known lifting exists }", "  end;"]);
 }
@@ -2502,7 +2502,7 @@ fn renders_assembler_labels_and_transfer_spans_without_python() {
         far_names: None,
         code_units: &Default::default(), entries: &Default::default(), system: None,
         labels: &Default::default(), procedure_starts: &Default::default(), paragraph: None,
-        data_symbols: &Default::default(), data_names: &Default::default(), comments: false,
+        data_symbols: &Default::default(), data_names: &Default::default(), comments: false, assembler: true,
     });
     assert_eq!(lines[1].text, "    jmp @L0002");
     assert_eq!((lines[1].instruction, lines[1].reference, lines[1].bytes), (Some(0), Some(2), 2));
@@ -2552,7 +2552,7 @@ fn pre_entry_listing(data: &[u8]) -> Vec<String> {
         code_units: &Default::default(), entries: &Default::default(), system: None,
         far_names: None, labels: &Default::default(), procedure_starts: &Default::default(),
         paragraph: None, data_symbols: &Default::default(), data_names: &Default::default(),
-        comments: true,
+        comments: true, assembler: true,
     }).into_iter().map(|line| line.text).collect()
 }
 

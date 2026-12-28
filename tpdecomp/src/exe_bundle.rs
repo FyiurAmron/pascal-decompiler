@@ -56,7 +56,13 @@ pub fn reconstruct_exe_bundle_with_progress(
 pub fn reconstruct_exe_bundle_5x(raw: &[u8], path: &Path, root: &Path) -> Result<BundleFiles, String> {
     use crate::compiler_profile::{CompilerProfile, CompilerVersion};
     match CompilerProfile::detect(raw).version {
-        CompilerVersion::Tp50 | CompilerVersion::Tp55 => reconstruct_exe_bundle_without_ledger(raw, path, root, None),
+        CompilerVersion::Tp50 | CompilerVersion::Tp55 => {
+            let mut files = reconstruct_exe_bundle_without_ledger(raw, path, root, None)?;
+            for (_, source) in files.sources.iter_mut().filter(|(file, _)| !file.starts_with('_')) {
+                *source = crate::inline_text::inline_assembly(source).replace(crate::main_text::DATA_BASE_NOTE, "\n");
+            }
+            Ok(files)
+        }
         CompilerVersion::Tp70 => Err("not a Turbo Pascal 5.x executable".into()),
     }
 }
@@ -1091,7 +1097,7 @@ fn reconstruct_bundle_attempt(
                     jobs.push(move || {
                         let total = unit.layout.starts.len();
                         let render = |ctx, report: &mut crate::bundle_render::UnitAudit, memo: &mut UnitCache| emit_independent_unit(
-                            &unit, data_paragraph, name, origin, ctx, block, audit_only, &types, source_interface,
+                            &unit, data_paragraph, name, origin, image.profile.version.name(), ctx, block, audit_only, &types, source_interface,
                             source_implementation, system, aliases, tables, relay_names,
                             report, &absolute_lines, numeric_low, memo,
                         );
@@ -1241,7 +1247,7 @@ fn reconstruct_bundle_attempt(
         }
         if let Some((model, ..)) = &data_plan {
             let partition = model.partition.as_ref().unwrap();
-            if starts_at_52 {
+            if starts_at_52 && image.profile.data_base.is_none() {
                 if main_owner {
                     pad_owner = Some((main_program_file(path), true));
                 } else if let Some(&(0x52, _, owner)) = partition.segments.first() {
@@ -1405,7 +1411,10 @@ fn reconstruct_bundle_attempt(
                 i64::from(u16::from_le_bytes([word[0], word[1]])) == system
             })
         }), alias_evidence.as_deref(), runtime_data_head);
-    if object_calls && placement == SystemPlacement::Documentary {
+    if image.profile.version != crate::compiler_profile::CompilerVersion::Tp70 {
+        // TPC 5.x sources cannot name the System segment. TPC links its own.
+        placement = SystemPlacement::Documentary;
+    } else if object_calls && placement == SystemPlacement::Documentary {
         let base_only = extras.is_empty() || runtime_data_head;
         placement = if base_only && alias_evidence.is_some() { SystemPlacement::Alias } else { SystemPlacement::Linked };
     }
@@ -2010,7 +2019,7 @@ impl SourceCandidate {
 }
 
 fn emit_independent_unit(
-    unit: &PreparedUnitRoutines, data_paragraph: i64, name: &str, origin: &str,
+    unit: &PreparedUnitRoutines, data_paragraph: i64, name: &str, origin: &str, version: &str,
     context: crate::s1b::SpanCtx, block: Option<&GlobalRecord>, audit_only: bool, types: &[String],
     interface: &[String], implementation: &[String],
     system: (&str, &str),
@@ -2059,7 +2068,7 @@ fn emit_independent_unit(
         rendered.publics.contains(&body.start) && !rendered.near_forwards.contains(&body.start)
     }).map(|body| (body.start, body.name.clone())).collect();
     let mut source = rendered.render_with_relay(UnitPreamble {
-        unit_name: name, source: Some((origin, "7.0")), directives: (false, false, false),
+        unit_name: name, source: Some((origin, version)), directives: (false, false, false),
         interface_uses: interface, aliases: &string_alias_lines(aliases), types, fields,
         declares_block: !fields.is_empty(), comments,
     }, UnitDeclarations {

@@ -435,7 +435,7 @@ mod native_otchlan_piece_coverage {
             code_units: &HashMap::new(), entries: &HashMap::new(), system: Some(system),
             far_names: None, labels: &HashMap::new(), procedure_starts: &procedure_starts,
             paragraph: Some(image.cs), data_symbols: &HashMap::new(), data_names: &HashMap::new(),
-            comments: false,
+            comments: false, assembler: true,
         };
         let (direct, anchored) = crate::exe::string_references(body);
         let references = direct.union(&anchored).copied().collect();

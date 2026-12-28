@@ -15,7 +15,7 @@ fn check_shortstring(version: &str) {
             code_units: &Default::default(), entries: &Default::default(),
             system: None, far_names: None, labels: &Default::default(),
             procedure_starts: &Default::default(), paragraph: None,
-            data_symbols: &Default::default(), data_names: &Default::default(), comments: true,
+            data_symbols: &Default::default(), data_names: &Default::default(), comments: true, assembler: true,
         };
         let data = crate::pre_entry_text::pre_entry_asm_items(
             &raw, &layout, &Default::default(), &Default::default(), ctx,

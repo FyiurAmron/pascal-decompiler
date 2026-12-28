@@ -52,7 +52,7 @@ fn assert_flat_emission(engine: &Engine, expected: &[&str], consumed_bytes: i64)
         paragraph: Some(engine.ctx.paragraph),
         data_symbols: &Default::default(),
         data_names: &Default::default(),
-        comments: false,
+        comments: false, assembler: true,
     }).unwrap();
     let text: Vec<_> = lines.iter().map(|line| line.text.as_str()).collect();
     assert_eq!(text, expected);
@@ -96,7 +96,7 @@ fn chunk_bare_write_statements() {
             code_units: &Default::default(), entries: &Default::default(), system: Some(0x90),
             far_names: None, labels: &Default::default(), procedure_starts: &Default::default(),
             paragraph: None, data_symbols: &Default::default(), data_names: &Default::default(),
-            comments: false,
+            comments: false, assembler: true,
         }).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!((rows[0].text.as_str(), rows[0].nbytes, rows[0].refs.as_slice()), (text, 15, &[][..]));
