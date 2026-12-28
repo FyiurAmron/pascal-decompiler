@@ -636,6 +636,19 @@ pub fn wordsub_text(
     Some(format!("  {} := {rhs};", wentry.0))
 }
 
+/// Whether a `jmp` holds a word where a byte is enough. TPC never emits it.
+pub fn needless_jump(jump: &MInsn) -> bool {
+    // The short form ends one byte earlier, which only moves a target ahead.
+    jump.raw.first() == Some(&0xe9)
+        && jump.branch_target.is_some_and(|target| target >= jump.end() && target - jump.end() <= 127
+            || target < jump.end() && target - (jump.addr + 2) >= -128)
+}
+
+/// Whether the inverted jump before `jump` reaches its target alone.
+pub fn needless_far_jump(jump: &MInsn) -> bool {
+    needless_jump(jump) || jump.branch_target.is_some_and(|target| target < jump.end() && target - jump.addr >= -128)
+}
+
 /// Twin of `disasm.shortenable_jump`.
 pub fn shortenable_jump(m: &MInsn) -> bool {
     let target = match m.branch_target {
@@ -19883,4 +19896,17 @@ pub mod probe {
         m.add_function(wrap_pyfunction!(write_stmt, m)?)?;
         Ok(())
     }
+}
+
+#[cfg(all(test, not(feature = "python")))]
+#[test]
+fn a_jump_with_a_word_is_needless_where_a_byte_reaches() {
+    let jump = |distance: i16| {
+        let [low, high] = distance.to_le_bytes();
+        crate::s6::disassemble_rs(&[0xe9, low, high], 0x1000, &Default::default()).remove(0)
+    };
+    assert!(needless_jump(&jump(127)) && !needless_jump(&jump(128)));
+    assert!(needless_jump(&jump(-129)) && !needless_jump(&jump(-130)));
+    // The inverted jump before it ends where this one starts (P266).
+    assert!(needless_far_jump(&jump(-131)) && !needless_far_jump(&jump(-132)));
 }

@@ -1,10 +1,9 @@
-//! Word expressions as TPC 5.x evaluates them.
+//! Nested word expressions.
 //!
-//! The rows match the instruction sequences of TPC 7.0. TPC 5.x multiplies
-//! and divides through CX, adds small constants with `add ax` and stores a
-//! comparison as a Boolean in another way. This scan follows AX, the saved
-//! operands, an array index in DI and the stack instead, so one statement
-//! may nest these in any order. It runs only for a 5.x profile.
+//! The rows match whole instruction sequences of TPC 7.0. This scan follows
+//! AX, the saved operands, an array index in DI and the stack instead, so
+//! one statement may nest these in any order. It takes what the rows leave,
+//! or runs first with `CompilerProfile::scan_before_rows`.
 
 use super::{word, Address, Scalar, Slot, CS, DS, SS};
 use crate::s1b::{Engine, STATEMENT_CAP};
@@ -37,6 +36,11 @@ impl Value {
 
     pub(super) fn constant(&self) -> Option<i64> {
         self.text.parse().ok().filter(|_| self.kind == "number")
+    }
+
+    /// The constant in CL or CX that a shift uses.
+    fn shift_count(&self) -> Option<i64> {
+        self.text.parse().ok().filter(|_| matches!(self.kind.as_str(), "count" | "number"))
     }
 
     /// The text as an operand of an operator of this level.
@@ -117,6 +121,8 @@ pub(super) struct Scan {
     /// Only AL is loaded.
     pub(super) low: bool,
     pub(super) stack: Vec<Slot>,
+    /// The slots of `stack` that got AL without an extension to a word.
+    pub(super) narrow: std::collections::HashSet<usize>,
     pub(super) views: Vec<(String, String)>,
     /// The result of a call is an operand.
     pub(super) function: bool,
@@ -139,6 +145,17 @@ pub(super) struct Scan {
     pub(super) temps: Vec<i64>,
     /// The labels below this address belong to the expression.
     pub(super) inner: i64,
+    /// A division left the result that the statement does not use.
+    pub(super) spare: bool,
+}
+
+impl Scan {
+    /// Whether the code has used every value that it loaded. TPC loads no
+    /// other, so what is left belongs to code that the scan does not know.
+    fn used_up(&self) -> bool {
+        (self.spare || self.ax.is_none() && self.dx.is_none()) && self.bx.is_none() && self.cx.is_none()
+            && self.di.is_none() && self.si.is_none()
+    }
 }
 
 #[derive(Clone)]
@@ -299,7 +316,7 @@ impl Joined {
     fn with(self, next: Self, taken: bool) -> Self {
         let join = |left: (String, &'static str), operator: &'static str, right: (String, &'static str)| {
             let part = |(text, own): (String, &str)| {
-                if own != operator && text.contains(' ') { format!("({text})") } else { text }
+                if own != operator && compound(&text) { format!("({text})") } else { text }
             };
             (format!("{} {operator} {}", part(left), part(right)), operator)
         };
@@ -368,13 +385,10 @@ impl Engine {
         }
     }
 
-    /// Commit one statement or condition at `pos` in a 5.x program. With
-    /// `nested`, it must use the result of a call or a comparison. The rows know only a few
-    /// of these forms and would take the inner call for a statement.
+    /// Commit one statement or condition at `pos`. With `nested`, it
+    /// must use the result of a call or a comparison. The rows know only a
+    /// few of these forms and would take the inner call for a statement.
     pub(crate) fn word_statement(&mut self, pos: i64, nested: bool) -> Option<i64> {
-        if !self.ctx.profile.scan_words {
-            return None;
-        }
         let mut scan = Scan::default();
         let mut at = pos;
         while let Some(insn) = self.insns.get(at as usize) {
@@ -462,7 +476,7 @@ impl Engine {
 
     /// Commit a complete statement.
     fn word_line(&mut self, scan: Scan, line: String, pos: i64, stop: i64, nested: bool) -> Option<i64> {
-        if !scan.stack.is_empty() || nested && !(scan.function || scan.whole) {
+        if !scan.stack.is_empty() || !scan.used_up() || nested && !(scan.function || scan.whole) {
             return None;
         }
         // Only the first instruction may be a branch target.
@@ -495,6 +509,9 @@ impl Engine {
         let far = self.insns.get(at as usize + 1).filter(|next| {
             next.raw.first() == Some(&0xe9) && jump.branch_target == Some(next.end()) && !self.consumed.contains(&(at + 1))
         });
+        if far.is_some_and(|jump| crate::s1a::needless_far_jump(jump)) {
+            return None;
+        }
         Some(match far {
             Some(next) => Term {
                 test, opcode: jump.raw[0] ^ 1, target: next.branch_target?, start: 0, stop: at + 2, end: next.end(),
@@ -541,7 +558,7 @@ impl Engine {
     /// `if C then`, `while C do` or, for a backward jump, `until C`.
     fn word_condition(&mut self, mut scan: Scan, first: Term, pos: i64, several: bool) -> Option<i64> {
         const TERMS: usize = 6;
-        if !scan.stack.is_empty() {
+        if !scan.stack.is_empty() || !scan.used_up() {
             return None;
         }
         let start = self.insns[pos as usize].addr;
@@ -549,7 +566,7 @@ impl Engine {
         while terms.len() < TERMS {
             let views = scan.views.len();
             let next = terms.last()?.stop;
-            let Some(term) = self.next_term(&mut scan, next, start) else {
+            let Some(term) = self.next_term(&mut scan, next, start).filter(|_| scan.used_up()) else {
                 scan.views.truncate(views);
                 break;
             };
@@ -562,6 +579,14 @@ impl Engine {
             terms.pop().filter(|_| !terms.is_empty())?;
         };
         let Term { target, stop, end, .. } = *terms.last()?;
+        // The head of a `for` stores the value that it has compared.
+        if self.insns.get(stop as usize).is_some_and(|next| match next.raw.as_slice() {
+            [0xa2 | 0xa3 | 0x50, ..] => true,
+            [0x88 | 0x89, modrm, ..] => modrm & 0x38 == 0,
+            _ => false,
+        }) {
+            return None;
+        }
         // The rows also take a distant one for a `goto`.
         let near = self.insns[stop as usize - 1].raw.first() != Some(&0xe9);
         if several && terms.len() < 2 && near {
@@ -589,6 +614,14 @@ impl Engine {
         } else {
             let header = ("byte".into(), 0, 0, true, 0, "jne".into(), target, end - start);
             if self.commit_cond(Some(header.clone()), pos, Some(&text)).is_none() {
+                // A body that jumps to the end reads better with `Exit`, which
+                // a later pass finds in what the rows leave.
+                let leaves = self.by_addr.get(&target).is_some_and(|&at| {
+                    self.insns[at as usize - 1].branch_target == Some(self.ctx.body_end)
+                });
+                if leaves && !self.ctx.profile.scan_before_rows {
+                    return None;
+                }
                 self.commit_cond_else(pos, &header, &text)?;
             }
         }
@@ -605,7 +638,7 @@ impl Engine {
             None => return None,
         };
         let back = self.insns.get(end as usize - 1)?;
-        if back.addr < body || back.reloc || !matches!(back.raw.first(), Some(0xeb | 0xe9)) || back.branch_target != Some(top) {
+        if back.addr < body || back.reloc || crate::s1a::needless_jump(back) || !matches!(back.raw.first(), Some(0xeb | 0xe9)) || back.branch_target != Some(top) {
             return None;
         }
         let first = *self.by_addr.get(&top)? as usize;
@@ -651,7 +684,7 @@ impl Engine {
             let (start, body) = (self.insns[at as usize].addr, self.insns.get(test.stop as usize)?.addr);
             let miss = index(test.miss);
             let exit = miss.and_then(|miss| self.insns.get(miss as usize - 1)).filter(|exit| {
-                exit.addr >= body && matches!(exit.raw.first(), Some(0xeb | 0xe9))
+                exit.addr >= body && matches!(exit.raw.first(), Some(0xeb | 0xe9)) && !crate::s1a::needless_jump(exit)
                     && exit.branch_target.is_some_and(|out| out > test.miss && end.is_none_or(|end| end == out))
             });
             let Some(exit) = exit.filter(|_| end != Some(test.miss)) else {
@@ -725,7 +758,7 @@ impl Engine {
                 .then(|| Arm { count: labels.len(), text: labels.join(", "), miss, stop });
             match (jump.raw.as_slice(), self.insns.get(at as usize + 2)) {
                 ([0x75, _], _) => return arm(jump.branch_target?, at + 2, jump.end()),
-                ([0x74, 3], Some(over)) if over.raw.first() == Some(&0xe9) => {
+                ([0x74, 3], Some(over)) if over.raw.first() == Some(&0xe9) && !crate::s1a::needless_far_jump(over) => {
                     return arm(over.branch_target?, at + 3, over.end());
                 }
                 ([0x74, _], _) => hits.push(jump.branch_target?),
@@ -835,6 +868,12 @@ impl Engine {
         let start = known().filter(|&at| at <= base).max()?;
         let pad = base - start;
         let (anchor, own) = declared(start)?;
+        // The base of an array can lie below the data segment, and a name
+        // of a variable says nothing about initialized data.
+        let last = own.is_none() && known().all(|at| at <= start);
+        if base < self.ctx.undeclared_end || last && pad > 0 && displacement >= 0x8000 {
+            return None;
+        }
         let extent = own.unwrap_or_else(|| known().filter(|&at| at > start).min().unwrap_or(0x10000) - start) - pad;
         let bound = |bytes: i64, item: i64| low + (bytes / item).max(1) - 1;
         let subscripts = index.iter().map(|(text, _)| text.as_str()).collect::<Vec<_>>().join(", ");
@@ -927,6 +966,15 @@ impl Engine {
             };
             Some(Some(format!("  {} := {text};", target.text)))
         };
+        // TPC loads no value that it does not use.
+        let loads = match insn.raw.as_slice() {
+            [0xb8 | 0xb0 | 0xa0 | 0xa1, ..] | [0x31 | 0x33, 0xc0] | [0x58] => true,
+            [0x8a | 0x8b, modrm, ..] => *modrm < 0xc0 && modrm & 0x38 == 0,
+            _ => false,
+        };
+        if loads && scan.ax.is_some() {
+            return None;
+        }
         match insn.raw.as_slice() {
             [0xb8, low, high] => {
                 scan.ax = Some(Value::number(i64::from(i16::from_le_bytes([*low, *high]))));
@@ -942,7 +990,9 @@ impl Engine {
             }
             [0xb9, low, high] => scan.cx = Some(Value::number(word(*low, *high))),
             [0xba, low, high] => scan.dx = Some(Value::number(word(*low, *high))),
-            [0xb1, count] => scan.cx = Some(Value::number(i64::from(*count))),
+            [0xb1, count] => {
+                scan.cx = Some(Value { text: count.to_string(), kind: "count".into(), level: ATOM, scale: 1 });
+            }
             [0xa1, low, high] => {
                 scan.ax = Some(self.word_operand(scan, &[6, *low, *high], true)?);
                 (scan.low, scan.wide) = (false, false);
@@ -984,18 +1034,27 @@ impl Engine {
             }
             [0xd1, 0xe7] => scan.di.as_mut()?.iter_mut().for_each(|(_, scale)| *scale *= 2),
             [0xd3, 0xe7] => {
-                let count = scan.cx.take()?.constant().filter(|count| (1..=14).contains(count))?;
+                let count = scan.cx.take()?.shift_count().filter(|count| (1..=14).contains(count))?;
                 scan.di.as_mut()?.iter_mut().for_each(|(_, scale)| *scale <<= count);
             }
             [0xd1, 0xe0] if !scan.low => scan.ax.as_mut()?.scale *= 2,
             [0xd3, 0xe0] if !scan.low => {
-                let count = scan.cx.take()?.constant().filter(|count| (1..=14).contains(count))?;
-                scan.ax.as_mut()?.scale <<= count;
+                let count = scan.cx.take()?;
+                if self.ctx.profile.products_shift_by_cl && count.kind != "count" {
+                    scan.ax = Some(binary(scan.ax.take()?, "shl", count, PRODUCT)?);
+                } else {
+                    scan.ax.as_mut()?.scale <<= count.shift_count().filter(|count| (1..=14).contains(count))?;
+                }
             }
             [0xd1, 0xe8] if !scan.low => scan.ax = Some(binary(scan.ax.take()?, "shr", Value::number(1), PRODUCT)?),
             [0xd3, 0xe8] if !scan.low => {
                 let count = scan.cx.take()?;
-                scan.ax = Some(binary(scan.ax.take()?, "shr", count, PRODUCT)?);
+                let value = scan.ax.take()?;
+                scan.ax = Some(match count.shift_count().filter(|_| count.kind == "count") {
+                    Some(count @ 1..=15) => binary(value.plain().typed(false), "div", Value::number(1 << count), PRODUCT)?,
+                    Some(_) => return None,
+                    None => binary(value, "shr", count, PRODUCT)?,
+                });
             }
             [0x40] | [0x48] if !scan.low => {
                 let op = if insn.raw[0] == 0x40 { "+" } else { "-" };
@@ -1049,7 +1108,7 @@ impl Engine {
                 let left = scan.ax.take()?.plain().typed(signed);
                 scan.dx = Some(binary(left.clone(), "mod", right.clone(), PRODUCT)?);
                 scan.ax = Some(binary(left, "div", right, PRODUCT)?);
-                scan.wide = false;
+                (scan.wide, scan.spare) = (false, true);
             }
             [0x03 | 0x2b, 0xc1..=0xc3] | [0x01 | 0x29, 0xc8 | 0xd0 | 0xd8] if !scan.low => {
                 let register = match insn.raw[1] {
@@ -1075,20 +1134,24 @@ impl Engine {
                 });
             }
             [0x98] if scan.low && scan.ax.as_ref()?.kind == "shortint" => scan.low = false,
-            [0x50] if scan.wide => match scan.stack.pop()? {
-                Slot::High(value) => scan.stack.push(Slot::Long(value)),
-                _ => return None,
-            },
+            [0x50] if scan.wide => {
+                let Slot::High(value) = scan.stack.pop()? else { return None };
+                scan.stack.push(Slot::Long(value));
+                scan.ax = None;
+            }
             [0x50] => {
                 let value = scan.ax.take()?.plain();
                 let kind = if scan.low && value.kind == "number" { "literal".into() } else { value.kind.clone() };
                 // Keep the binding strength in the text of a compound value.
                 let text = if value.level == RELATION { format!("({})", value.text) } else { value.text.clone() };
+                let slot = scan.stack.len();
+                if scan.low { scan.narrow.insert(slot) } else { scan.narrow.remove(&slot) };
                 scan.stack.push(Slot::Word(Scalar { text, kind }));
                 scan.low = false;
             }
             [0x52] if scan.wide => {
-                let value = scan.ax.as_ref()?.clone().plain();
+                // `cwd` extended the sign, which a Word has not.
+                let value = scan.ax.as_ref()?.clone().plain().typed(true);
                 scan.stack.push(Slot::High(Scalar { text: value.text, kind: value.kind }));
             }
             [pop @ 0x58..=0x5b] => {
@@ -1109,6 +1172,7 @@ impl Engine {
                 }
             }
             [0xff, modrm, ..] if modrm & 0x38 == 0x30 && *modrm < 0xc0 => {
+                scan.narrow.remove(&scan.stack.len());
                 let value = self.word_operand(scan, &insn.raw[1..], true)?;
                 scan.stack.push(Slot::Word(Scalar { text: value.text, kind: value.kind }));
             }
@@ -1160,6 +1224,8 @@ impl Engine {
                 };
                 return store(target, value);
             }
+            // A LongInt has a zero in its high word, a Word is cleared from AX.
+            [0xc7, .., 0, 0] => return None,
             [0xc7, modrm, operand @ .., low, high] => {
                 let target = self.word_operand(scan, &[&[*modrm], operand].concat(), true)?;
                 return store(target, Value::number(i64::from(i16::from_le_bytes([*low, *high]))));
@@ -1232,6 +1298,10 @@ impl Engine {
         for slot in slots.iter().rev() {
             let mut value = scan.stack.pop()?;
             if let Slot::Word(word) = &mut value {
+                // TPC extends a byte for a parameter of two bytes.
+                if matches!(slot.typename.as_str(), "Word" | "Integer") && scan.narrow.contains(&scan.stack.len()) {
+                    return None;
+                }
                 if slot.typename == "Word" && word.kind == "number" {
                     word.text = (word.text.parse::<i64>().ok()? & 0xffff).to_string();
                 }
@@ -1371,9 +1441,36 @@ mod tests {
     }
 
     #[test]
-    fn other_code_and_profiles_are_left_alone() {
+    fn the_count_register_separates_shifts_from_quotients() {
+        // mov ax,[102]; mov cl|cx,4; shr|shl ax,cl; mov [102],ax
+        let text = |count: &[u8], shift: u8| {
+            let code = [&[0xa1, 2, 1][..], count, &[0xd3, shift, 0xa3, 2, 1]].concat();
+            let mut e = engine(&code, CompilerProfile::TP70);
+            e.word_statement(0, false).unwrap();
+            e.found.flats[0].1[0].trim().to_owned()
+        };
+        assert_eq!(text(&[0xb1, 4], 0xe8), "G0102 := G0102 div 16;");
+        assert_eq!(text(&[0xb9, 4, 0], 0xe8), "G0102 := G0102 shr 4;");
+        assert_eq!(text(&[0xb1, 4], 0xe0), "G0102 := G0102 * 16;");
+        assert_eq!(text(&[0xb9, 4, 0], 0xe0), "G0102 := G0102 shl 4;");
+    }
+
+    #[test]
+    fn code_that_tpc_does_not_emit_stays() {
+        // A second load of AX, and a word cleared without AX.
+        assert_eq!(line(&[0xa1, 0, 1, 0xa1, 0, 2, 0xa3, 0, 1]), None);
+        assert_eq!(line(&[0xc7, 6, 0, 1, 0, 0]), None);
+        assert_eq!(line(&[0xc7, 6, 0, 1, 1, 0]).as_deref(), Some("G0100 := 1;"));
+        // mov dx,[bp-2] is not a part of the store behind it (A7).
+        assert_eq!(line(&[0x8b, 0x56, 0xfe, 0xc7, 6, 0, 1, 1, 0]), None);
+        // mov ax,1; cmp ax,[200]; jg end; mov [100],ax is the head of a `for`.
+        let head = [0xb8, 1, 0, 0x3b, 6, 0, 2, 0x7f, 3, 0xa3, 0, 1, 0x90];
+        assert!(engine(&head, CompilerProfile::TP70).word_statement(0, false).is_none());
+    }
+
+    #[test]
+    fn other_code_is_left_alone() {
         let code = [0xa1, 0, 1, 0xb9, 3, 0, 0xf7, 0xe9, 0xa3, 0, 1];
-        assert!(engine(&code, CompilerProfile::TP70).word_statement(0, false).is_none());
         // An unknown cell, an unfinished statement and an undeclared local.
         assert_eq!(line(&[0xa1, 6, 1, 0xa3, 0, 1]), None);
         assert_eq!(line(&[0xa1, 0, 1, 0x40]), None);

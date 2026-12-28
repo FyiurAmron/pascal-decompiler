@@ -1103,6 +1103,10 @@ fn reconstruct_main_70_once(
     }
     context.allow_near_long_else = true;
     context.main_body = true;
+    if typed_constants.is_none() {
+        context.undeclared_end = crate::bundle_data::system_data_range(&exe, data_paragraph).map_or(0, |range| range.start)
+            .try_into().unwrap_or(0);
+    }
     if program_route {
         context.program_gaps = if let Some(globals) = &bundle.globals {
             globals.variables.gaps.iter().filter(|(offset, _)| {

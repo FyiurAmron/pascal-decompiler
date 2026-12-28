@@ -13,7 +13,7 @@
  "probes/5.5/P304.EXE": {"status": 0, "main": [26, 10], "units": [0, 0], "dropped": 1, "compiles": true, "exact": false},
  "probes/5.5/P305.EXE": {"status": 0, "main": [24, 13], "units": [0, 0], "dropped": 1, "compiles": true, "exact": false},
  "probes/5.5/P306.EXE": {"status": 0, "main": [33, 111], "units": [0, 0], "dropped": 12, "compiles": true, "exact": false},
- "probes/5.5/P307.EXE": {"status": 0, "main": [51, 104], "units": [0, 0], "dropped": 11, "compiles": true, "exact": false},
+ "probes/5.5/P307.EXE": {"status": 0, "main": [50, 107], "units": [0, 0], "dropped": 11, "compiles": true, "exact": false},
  "probes/5.5/P308.EXE": {"status": 0, "main": [37, 166], "units": [0, 0], "dropped": 24, "compiles": true, "exact": false},
  "probes/5.5/P309.EXE": {"status": 0, "main": [23, 23], "units": [0, 0], "dropped": 2, "compiles": true, "exact": false},
  "probes/5.5/P310.EXE": {"status": 0, "main": [37, 29], "units": [0, 0], "dropped": 0, "compiles": true, "exact": true},

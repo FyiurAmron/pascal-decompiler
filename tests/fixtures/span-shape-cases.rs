@@ -2956,7 +2956,7 @@ fn param_cond_spells_all_idioms() {
             rtl_safe: true,
             ..Default::default()
         }, [1698, 1954].into(), false,
-        "([],[],[],[],[],[],[],[],[],[],[],[],[])",
+        "([],[(256,(265,s27:  if Integer(A0) <= 10 then,262))],[],[],[],[],[],[],[],[],[],[],[])",
         "([0],[],[],[],[],[],true)",
     );
     replay(4, r#"

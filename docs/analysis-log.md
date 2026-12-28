@@ -13563,6 +13563,18 @@ at (8, 0) and (25, 0) throughout and are omitted.
   and the full executable. Against a81f41d0 the linked TPD0C6B source
   fell from 4,678 to 4,571 assembly lines. The source plan dropped five
   gotos. The BOMBKI main smoke took 0.482 s.
+- 2026-12-28 The scan of nested word expressions (`word_scan`, `data_scan`,
+  `real_scan`, `word_for`) runs for every version. For TPC 7.0 it takes what
+  the rows leave: 60 programs of the link sweep have 785 fewer assembly
+  lines, none has more, and the 259 exact probes stay exact. OTCHLAN.EXE and
+  BOMBKI.EXE have the same sources as before. Rules from TPC 7.01 and 5.5
+  output that the scan now follows: 7.01 shifts by CL for `*` and `div`
+  with a power of two and by CX for `shl` and `shr`; both clear a Word
+  through AX, so `mov word ptr [G], 0` is a part of a LongInt; a jump with
+  a word stands only where a byte does not reach (127 ahead, 128 back);
+  `cwd` on a Word needs an Integer cast; a byte is extended for a parameter
+  of two bytes; no register is loaded without a use. The LongInt rule
+  corrects P307, where a high word had been shown as `G0068 := 0`.
 - 2026-12-28 The stock units of TP 5.0, 5.5, 7.0 and 7.01 are records of
   one file, `stock_catalog/units.jsonl`, with one generator and one matcher.
   A linked segment is first compared as a whole sequence of blocks and then

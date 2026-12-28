@@ -208,7 +208,7 @@ mod const_for;
 pub fn drive_scan(engine: &mut Engine, soft: bool) -> Option<bool> {
     let count = engine.insns.len() as i64;
     let main_compose = main_compose(engine);
-    let scan_words = engine.ctx.profile.scan_words;
+    let profile = engine.ctx.profile;
     let mut pos = 0;
     while pos < count {
         if engine.consumed.contains(&pos) || engine.ctx.unlifted_sites.contains(&engine.insns[pos as usize].addr) {
@@ -216,7 +216,7 @@ pub fn drive_scan(engine: &mut Engine, soft: bool) -> Option<bool> {
             continue;
         }
         let mut advanced = false;
-        if scan_words {
+        if profile.scan_before_rows {
             let mark = engine.found.order.len();
             if let Some(stop) = engine.copied_string(pos).or_else(|| engine.word_statement(pos, true)) {
                 pos = stop;
@@ -224,7 +224,7 @@ pub fn drive_scan(engine: &mut Engine, soft: bool) -> Option<bool> {
             }
             engine.found.order.truncate(mark);
             if engine.calls_function(pos) {
-                // TPC 5.x has no extended syntax, so the result is an operand.
+                // The result is an operand of a statement not known here.
                 pos += 1;
                 continue;
             }
@@ -331,8 +331,7 @@ pub fn drive_scan(engine: &mut Engine, soft: bool) -> Option<bool> {
                     verdict = RowVerdict::Next;
                 }
             }
-            if let (RowVerdict::Commit(stop), true) = (&verdict, scan_words) {
-                // TPC 5.x cannot drop the result of a function.
+            if let (RowVerdict::Commit(stop), true) = (&verdict, !profile.extended_syntax) {
                 let first = engine.insns[pos as usize].addr;
                 let call = engine.found.flats.get(&first).is_some_and(|(_, lines)| !lines.iter().any(|line| line.contains(" := ")));
                 if call && engine.calls_function(*stop - 1) {
@@ -349,10 +348,7 @@ pub fn drive_scan(engine: &mut Engine, soft: bool) -> Option<bool> {
             match verdict {
                 RowVerdict::Next => continue,
                 // A row that only declines here leaves the statement to the scan.
-                RowVerdict::Skip if main_compose || scan_words => break,
-                RowVerdict::Skip => {
-                    pos += 1;
-                }
+                RowVerdict::Skip => break,
                 RowVerdict::Abort => return None,
                 RowVerdict::Commit(stop) => {
                     pos = stop;

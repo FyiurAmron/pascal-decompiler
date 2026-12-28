@@ -290,6 +290,8 @@ pub struct SpanCtx {
     pub long_gaps: std::collections::HashSet<i64>,
     /// Exclusive end of a verified DS:0002 prefix in a trial source unit.
     pub linked_prefix_end: Option<i64>,
+    /// The end of initialized program data that has no declaration.
+    pub undeclared_end: i64,
     /// Absolute views of existing storage needed by recovered statements.
     pub index_views: IndexMap<String, String>,
     /// Stock Dos.Intr entry with its Registers layout confirmed by the TPU.
@@ -1431,8 +1433,7 @@ impl Engine {
         let trailing = &self.insns[tail as usize];
         let join = trailing.branch_target?;
         let first = self.insns[pos as usize].addr;
-        // TPC uses `jmp` with a word exactly where a byte is too short.
-        let short = trailing.raw.len() == 3 && (join - trailing.end()).abs() <= 127;
+        let short = s1a::needless_jump(trailing);
         if self.consumed.contains(&tail) || short || self.cond_crossed(first, join) {
             return None;
         }

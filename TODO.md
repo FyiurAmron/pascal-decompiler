@@ -8,17 +8,9 @@ No explanations, finished items or narration shall be placed here.
 - Lift the inline code left in the 5.x probes of `synthetic_tp5.json`,
   first the forms that drop far calls.
 - Recover the procedures of P314, which fall back to a byte listing.
-- Fix the lifted assignment in P307 that compiles one byte shorter.
 - Reduce the 5.5 System calls left inline in `RUNTIME.EXE`.
 - Make `recompiles_native_pre_entry_wrappers_without_python` find
   `SYSTEMALIAS.TPU`.
-
-### Version split
-
-- Fold the 5.x statement scanners (`word_scan`, `data_scan`, `real_scan`,
-  `word_for`) into the shared matchers, and drop the profile setting
-  `scan_words`.
-- Replace the profile setting `prefer_integers` with evidence from the code.
 
 ### 1. DIGIWARR disasm
 

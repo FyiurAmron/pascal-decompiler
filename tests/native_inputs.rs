@@ -1190,7 +1190,7 @@ fn main_call_admission_uses_linked_headers_and_preserves_branch_targets() {
     let long = [ParamSlotMirror { size: 4, typename: "LongInt".into(), ..word.clone() }];
     let wide = b"\xa1\x52\0\x99\x52\x50";
     assert!(render(wide, b"", &long, "integer").contains("Invoke(G0052);"));
-    assert!(render(wide, b"", &long, "word").contains("call Invoke"));
+    assert!(render(wide, b"", &long, "word").contains("Invoke(Integer(G0052));"));
     for slots in [
         vec![ParamSlotMirror { offset: 8, ..word.clone() }, word.clone()],
         vec![ParamSlotMirror { size: 4, is_var: true, ..word.clone() }],

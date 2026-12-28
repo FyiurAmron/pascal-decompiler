@@ -1086,7 +1086,7 @@ mod native_tpu_source {
         let called = printer_init(b"\x55\x89\xe5\x0e\xe8\xf9\xff\x5d\xcb", &[]);
         let text = source(&called).unwrap();
         assert!(text.contains("procedure P0000; far;"));
-        assert!(text.contains("call near ptr P0000"));
+        assert!(text.contains("\n  P0000;\n"), "{text}");
 
         let plain = printer_init(b"\x55\x89\xe5\x40\x5d\xcb", &[]);
         let text = reconstruct_forged_tpu(Path::new(env!("CARGO_MANIFEST_DIR")), &plain,
