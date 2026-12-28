@@ -233,11 +233,15 @@ impl Scan<'_> {
         for (i, mode) in modes.into_iter().enumerate() {
             let disp = base + 2 * i as i64;
             self.take(&[0x36, op, mode, disp as u8])?;
-            if self.engine.outer_local(disp)?.1 != "word" {
-                return None;
-            }
         }
-        self.real_view(&self.engine.outer_local(base)?.0)
+        let (name, kind) = self.engine.outer_storage(base)?;
+        if kind.eq_ignore_ascii_case("real") {
+            return Some(name);
+        }
+        if !(0..3).all(|i| self.engine.outer_local(base + 2 * i).is_some_and(|local| local.1 == "word")) {
+            return None;
+        }
+        self.real_view(&name)
     }
 
     // Three frame words supply CX:SI:DI or receive AX:BX:DX.
@@ -252,11 +256,16 @@ impl Scan<'_> {
         for (i, mode) in modes.into_iter().enumerate() {
             let slot = depth - 2 * i as i64;
             self.take(&[op, mode, (-slot) as u8])?;
-            if ctx.frame_locals.get(&slot)?.1 != "word" {
-                return None;
-            }
         }
-        self.real_view(&ctx.frame_locals.get(&depth)?.0)
+        let locals = &self.engine.ctx.frame_locals;
+        let (name, kind) = locals.get(&depth)?.clone();
+        if kind.eq_ignore_ascii_case("real") {
+            return Some(name);
+        }
+        if !(0..3).all(|i| locals.get(&(depth - 2 * i)).is_some_and(|local| local.1 == "word")) {
+            return None;
+        }
+        self.real_view(&name)
     }
 
     fn real_view(&mut self, anchor: &str) -> Option<String> {
@@ -563,6 +572,13 @@ mod tests {
         let mut e = scan(&code);
         let text = "  R00B4.A[ShortInt(I)].V := R00B4.A[ShortInt(I)].V - ShortInt(I) / RealL8;";
         assert_eq!(e.indexed_real_assignment(0), Some((text.into(), e.insns.len() as i64)));
+        // A local that is declared as Real needs no view.
+        let mut e = scan(&code);
+        e.ctx.frame_locals.retain(|&depth, _| !matches!(depth, 4 | 6));
+        e.ctx.frame_locals.insert(8, ("L8".into(), "real".into()));
+        let text = text.replace("RealL8", "L8");
+        assert_eq!(e.indexed_real_assignment(0), Some((text, e.insns.len() as i64)));
+        assert!(!e.ctx.index_views.contains_key("RealL8"));
         code[6] = 0xad;
         assert!(scan(&code).indexed_real_assignment(0).is_none());
     }

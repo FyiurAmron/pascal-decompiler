@@ -211,10 +211,9 @@ pub(crate) fn render_linked_procedures_with_relay(
     context.spans.clone_from(&plan.starts);
     context.run_ranges.clone_from(&plan.run_ranges);
     context.params = options.slots.clone();
-    let profile = context.profile;
     let compose = context.compose;
     let result_type = |body: &[crate::s6::MInsn], slots: &[crate::model::ParamSlotMirror]| {
-        if compose { crate::exe::profile_result_type(&profile, body, slots) } else { crate::exe::result_type(body, slots) }
+        if compose { crate::exe::word_result_type(body, slots) } else { crate::exe::result_type(body, slots) }
     };
     // The procedures of a program may already know that a word is signed.
     let signed = std::mem::take(&mut context.results);

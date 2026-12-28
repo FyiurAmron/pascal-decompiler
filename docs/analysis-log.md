@@ -13563,6 +13563,20 @@ at (8, 0) and (25, 0) throughout and are omitted.
   and the full executable. Against a81f41d0 the linked TPD0C6B source
   fell from 4,678 to 4,571 assembly lines. The source plan dropped five
   gotos. The BOMBKI main smoke took 0.482 s.
+- 2026-12-28 The stock units of TP 5.0, 5.5, 7.0 and 7.01 are records of
+  one file, `stock_catalog/units.jsonl`, with one generator and one matcher.
+  A linked segment is first compared as a whole sequence of blocks and then
+  block by block, for every version. The Crt and System segments of
+  BOMBKI.EXE match as whole units. In a trial on BOMBKI.EXE, OTCHLAN.EXE,
+  DIGIWARR.EXE and the 7.0 and 7.01 probes, each 5.x-only path was applied
+  to 7.x code. The rules for Word results, short jumps, loops that start
+  with a `case` or a `for`, and System names lost none of the 259 exact
+  probes and are now shared. So is the evidence for Real locals: a local
+  of DIGIWARR.EXE is `L12: Real` instead of three words with an absolute
+  view. The other differences are named settings of `CompilerProfile`. The
+  scanner of nested word expressions lost 10 exact probes in that trial and
+  stays a setting, as does the preference for Integer, which raised the
+  assembly of DIGIWARR.EXE and OTCHLAN.EXE.
 - 2026-12-28 All versions use one project entry point and one ledger
   route. The 5.x wrapper had deleted the library reference copies and
   passed a separate segment list to the ledger, so BUBBLE.EXE showed its

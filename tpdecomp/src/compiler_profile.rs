@@ -52,18 +52,32 @@ pub struct CompilerProfile {
     pub stock_builds: &'static [&'static str],
     /// `asm` statements exist. Without them only `inline` holds raw code.
     pub assembler: bool,
+    /// An OBJ or a unit alias can give a source the segment of System.
+    pub names_system: bool,
+    /// `case` of a Byte compares AL. TPC 5.0 widens it to a word and
+    /// compares only a Char or a Boolean in AL.
+    pub byte_case: bool,
+    /// Words without evidence of their sign are Integer, not Word.
+    pub prefer_integers: bool,
+    /// Compose words, conditions and `case` with the scanner of nested
+    /// expressions before the rows.
+    pub scan_words: bool,
 }
 
 impl CompilerProfile {
     pub const TP70: Self = Self {
         version: CompilerVersion::Tp70, stack_restore: StackRestore::WithLocals,
         load_direction_add: false, copies_strings_by_call: false, data_base: None, stock_builds: &["7.01", "7.0"], assembler: true,
+        names_system: true, byte_case: true, prefer_integers: false, scan_words: false,
     };
     pub const TP55: Self = Self {
         version: CompilerVersion::Tp55, stack_restore: StackRestore::Always,
         load_direction_add: true, copies_strings_by_call: true, data_base: Some(0x3E), stock_builds: &["5.5", "5.0"], assembler: false,
+        names_system: false, byte_case: true, prefer_integers: true, scan_words: true,
     };
-    pub const TP50: Self = Self { version: CompilerVersion::Tp50, data_base: Some(0x3C), stock_builds: &["5.0", "5.5"], ..Self::TP55 };
+    pub const TP50: Self = Self {
+        version: CompilerVersion::Tp50, data_base: Some(0x3C), stock_builds: &["5.0", "5.5"], byte_case: false, ..Self::TP55
+    };
 }
 
 impl Default for CompilerProfile {

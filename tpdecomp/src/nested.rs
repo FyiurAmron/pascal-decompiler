@@ -121,7 +121,7 @@ pub fn frame_of(locals: &[(String, String, i64)]) -> OuterFrame {
             "Integer" => "integer", "Word" => "word", "Byte" => "byte", "ShortInt" => "shortint",
             "string" if *size == 256 => "string",
             _ if (2..=256).contains(size) && typ == &format!("string[{}]", size - 1) => typ.as_str(),
-            "Char" => "char", "Boolean" => "boolean", "Pointer" => "pointer",
+            "Char" => "char", "Boolean" => "boolean", "Pointer" => "pointer", "Real" => "real",
             matrix if matrix.starts_with("array[") && matrix.contains(',') => matrix,
             _ if *size > 1 && typ == &format!("array[0..{}] of Byte", size - 1) => typ.as_str(),
             // An unsupported local can still shadow a more distant declaration.

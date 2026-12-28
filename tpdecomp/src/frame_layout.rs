@@ -33,9 +33,8 @@ pub struct FrameEvidence {
 }
 
 impl FrameEvidence {
-    /// What the code of TPC 5.x shows about its locals.
-    pub(crate) fn collect_older(&mut self, body: &[MInsn]) {
-        self.signed_words = true;
+    /// Reals that are moved as three words, and indexed words.
+    pub(crate) fn collect_indexed(&mut self, body: &[MInsn]) {
         for code in body.windows(3) {
             for op in [0x8b, 0x89] {
                 let fields = [&code[0], &code[1], &code[2]].map(|insn| direct_frame_field(insn, op, &[0, 2, 3], 0));

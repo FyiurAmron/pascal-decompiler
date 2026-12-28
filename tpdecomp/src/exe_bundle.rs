@@ -433,7 +433,7 @@ fn reconstruct_bundle_attempt(
             }]).collect();
             let start = system as usize * 16;
             let end = (start + size as usize).min(image.image.len());
-            let helpers = crate::helpers::data_shape_offsets(&image.image[start..end], &image.profile).into_iter()
+            let helpers = crate::helpers::runtime_shape_offsets(&image.image[start..end]).into_iter()
                 .map(|(offset, shape)| (offset, shape.name)).collect();
             let app_units: Vec<_> = units.iter().copied().filter(|paragraph| !patched.contains(paragraph)).collect();
             let references = ownership_evidence(&image, &main, &app_units, &foreign, &helpers);
@@ -1409,7 +1409,7 @@ fn reconstruct_bundle_attempt(
                 i64::from(u16::from_le_bytes([word[0], word[1]])) == system
             })
         }), alias_evidence.as_deref(), runtime_data_head);
-    if image.profile.version != crate::compiler_profile::CompilerVersion::Tp70 {
+    if !image.profile.names_system {
         // TPC 5.x sources cannot name the System segment. TPC links its own.
         placement = SystemPlacement::Documentary;
     } else if object_calls && placement == SystemPlacement::Documentary {

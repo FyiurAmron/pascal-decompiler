@@ -652,7 +652,7 @@ fn reconstruct_main_using_prefix_policy(
     let mut prefix = PrefixStorage::Pascal;
     // No name in a 5.x source gives an OBJ the System segment.
     let allow_object = allow_object
-        && crate::compiler_profile::CompilerProfile::detect(raw).version == crate::compiler_profile::CompilerVersion::Tp70;
+        && crate::compiler_profile::CompilerProfile::detect(raw).names_system;
     // Without a decoded procedure, the code before the entry stays whole.
     let has_prefix = crate::mz::parse_mz_bytes(raw).is_ok_and(|exe| exe.ip != 0);
     let listed = match (has_prefix, allow_object) {

@@ -101,7 +101,10 @@
   "TPD002A.PAS: p00dd: header 'function P00DD(A0: Word; A1: Integer): Word;' -> 'function P00DD(A0: Integer; A1: Integer): Word;'",
   "TPD002A.PAS: p00b3: header 'procedure P00B3(var A0: Word; var A1: Word);' -> 'procedure P00B3(var A0: Integer; var A1: Integer);'",
   "TPD002A.PAS: p00dd: header 'function P00DD(A0: Word; A1: Integer): Word;' -> 'function P00DD(A0: Integer; A1: Integer): Word;'",
-  "TPD002A.PAS: p00dd: lost statement 'Exit'"
+  "TPD002A.PAS: p00dd: lost statement 'Exit'",
+  "TPD002A.PAS: p0102: declaration L2: Word -> None",
+  "TPD002A.PAS: p0102: declaration L4: Word -> None",
+  "TPD002A.PAS: p0102: declaration L6: Word -> Real"
  ],
  "large/7.01g/A1.EXE": [
   "A1.PAS: routine names or order differ"
@@ -201,7 +204,10 @@
   "TPD0029.PAS: p00cd: header 'function P00CD(A0: Word; A1: Integer): Word;' -> 'function P00CD(A0: Integer; A1: Integer): Word;'",
   "TPD0029.PAS: p00a7: header 'procedure P00A7(var A0: Word; var A1: Word);' -> 'procedure P00A7(var A0: Integer; var A1: Integer);'",
   "TPD0029.PAS: p00cd: header 'function P00CD(A0: Word; A1: Integer): Word;' -> 'function P00CD(A0: Integer; A1: Integer): Word;'",
-  "TPD0029.PAS: p00cd: lost statement 'Exit'"
+  "TPD0029.PAS: p00cd: lost statement 'Exit'",
+  "TPD0029.PAS: p00ee: declaration L2: Word -> None",
+  "TPD0029.PAS: p00ee: declaration L4: Word -> None",
+  "TPD0029.PAS: p00ee: declaration L6: Word -> Real"
  ],
  "large/7.01r/A1.EXE": [
   "A1.PAS: routine names or order differ"
@@ -404,7 +410,10 @@
   "TPD002A.PAS: p00dd: header 'function P00DD(A0: Word; A1: Integer): Word;' -> 'function P00DD(A0: Integer; A1: Integer): Word;'",
   "TPD002A.PAS: p00b3: header 'procedure P00B3(var A0: Word; var A1: Word);' -> 'procedure P00B3(var A0: Integer; var A1: Integer);'",
   "TPD002A.PAS: p00dd: header 'function P00DD(A0: Word; A1: Integer): Word;' -> 'function P00DD(A0: Integer; A1: Integer): Word;'",
-  "TPD002A.PAS: p00dd: lost statement 'Exit'"
+  "TPD002A.PAS: p00dd: lost statement 'Exit'",
+  "TPD002A.PAS: p0102: declaration L2: Word -> None",
+  "TPD002A.PAS: p0102: declaration L4: Word -> None",
+  "TPD002A.PAS: p0102: declaration L6: Word -> Real"
  ],
  "large/7.0d/A1.EXE": [
   "A1.PAS: routine names or order differ"
@@ -508,7 +517,10 @@
   "TPD002A.PAS: p00dd: header 'function P00DD(A0: Word; A1: Integer): Word;' -> 'function P00DD(A0: Integer; A1: Integer): Word;'",
   "TPD002A.PAS: p00b3: header 'procedure P00B3(var A0: Word; var A1: Word);' -> 'procedure P00B3(var A0: Integer; var A1: Integer);'",
   "TPD002A.PAS: p00dd: header 'function P00DD(A0: Word; A1: Integer): Word;' -> 'function P00DD(A0: Integer; A1: Integer): Word;'",
-  "TPD002A.PAS: p00dd: lost statement 'Exit'"
+  "TPD002A.PAS: p00dd: lost statement 'Exit'",
+  "TPD002A.PAS: p0102: declaration L2: Word -> None",
+  "TPD002A.PAS: p0102: declaration L4: Word -> None",
+  "TPD002A.PAS: p0102: declaration L6: Word -> Real"
  ],
  "large/7.0g/A1.EXE": [
   "A1.PAS: routine names or order differ"
@@ -608,7 +620,10 @@
   "TPD0029.PAS: p00cd: header 'function P00CD(A0: Word; A1: Integer): Word;' -> 'function P00CD(A0: Integer; A1: Integer): Word;'",
   "TPD0029.PAS: p00a7: header 'procedure P00A7(var A0: Word; var A1: Word);' -> 'procedure P00A7(var A0: Integer; var A1: Integer);'",
   "TPD0029.PAS: p00cd: header 'function P00CD(A0: Word; A1: Integer): Word;' -> 'function P00CD(A0: Integer; A1: Integer): Word;'",
-  "TPD0029.PAS: p00cd: lost statement 'Exit'"
+  "TPD0029.PAS: p00cd: lost statement 'Exit'",
+  "TPD0029.PAS: p00ee: declaration L2: Word -> None",
+  "TPD0029.PAS: p00ee: declaration L4: Word -> None",
+  "TPD0029.PAS: p00ee: declaration L6: Word -> Real"
  ],
  "large/7.0r/A1.EXE": [
   "A1.PAS: routine names or order differ"
@@ -811,7 +826,10 @@
   "TPD002A.PAS: p00dd: header 'function P00DD(A0: Word; A1: Integer): Word;' -> 'function P00DD(A0: Integer; A1: Integer): Word;'",
   "TPD002A.PAS: p00b3: header 'procedure P00B3(var A0: Word; var A1: Word);' -> 'procedure P00B3(var A0: Integer; var A1: Integer);'",
   "TPD002A.PAS: p00dd: header 'function P00DD(A0: Word; A1: Integer): Word;' -> 'function P00DD(A0: Integer; A1: Integer): Word;'",
-  "TPD002A.PAS: p00dd: lost statement 'Exit'"
+  "TPD002A.PAS: p00dd: lost statement 'Exit'",
+  "TPD002A.PAS: p0102: declaration L2: Word -> None",
+  "TPD002A.PAS: p0102: declaration L4: Word -> None",
+  "TPD002A.PAS: p0102: declaration L6: Word -> Real"
  ],
  "small/M01.EXE": [
   "M01.PAS: <head>: declaration G0150: Text -> string",

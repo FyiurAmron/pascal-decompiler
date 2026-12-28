@@ -151,9 +151,6 @@ pub fn detect_default(data: &[u8]) -> Option<Artifact> {
 /// Find a feature of TP 5.0 links that TP 5.5 does not produce. An input
 /// without any of them can still come from TP 5.0.
 fn tp50_evidence(raw: &[u8]) -> Option<&'static str> {
-    // GetMem stores its result through a var pointer and returns with RETF 6,
-    // followed by run-time error 203. TP 5.5 returns the pointer in DX:AX.
-    const GETMEM: &[u8] = b"\xc4\x7e\x08\x26\x89\x0d\x26\x89\x5d\x02\x5d\xca\x06\x00\x5d\xb8\xcb\x00\xe9";
     let image = crate::mz::parse_mz_bytes(raw).ok()?;
     let code = &image.image;
     let word = |at: usize| Some(usize::from(u16::from_le_bytes([*code.get(at)?, *code.get(at + 1)?])));
@@ -164,8 +161,10 @@ fn tp50_evidence(raw: &[u8]) -> Option<&'static str> {
     let start = word(entry + 3)? * 16 + word(entry + 1)?;
     // mov dx, seg data; mov ds, dx; mov [PrefixSeg], es
     let [0xBA, _, _, 0x8E, 0xDA, 0x8C, 0x06, ..] = code.get(start..)? else { return None };
-    if memchr::memmem::find(&code[start..], GETMEM).is_some() {
-        return Some("GetMem with a var pointer");
+    match crate::helpers::tp5_build(&code[start..]) {
+        Some(crate::helpers::Tp5Build::Tp50) => return Some("System routines of TP 5.0"),
+        Some(crate::helpers::Tp5Build::Tp55) => return None,
+        _ => {}
     }
     // TP 5.5 reserves a zero word before the first typed constant.
     if word(word(start + 1)? * 16).is_some_and(|first| first != 0) {
@@ -190,15 +189,15 @@ mod legacy_version_tests {
             assert_eq!(version(raw).as_deref(), Some("5.5"));
         }
         assert_eq!(version(include_bytes!("../../corpus/DIGIWARR.EXE")).as_deref(), Some("7.0"));
-        // Each feature is enough on its own. Without any, the version stays
-        // at the broader heuristic.
-        let mut other = bubble.to_vec();
-        let getmem = memchr::memmem::find(&other, b"\x5d\xca\x06\x00\x5d\xb8\xcb\x00").unwrap();
-        other[getmem + 6] ^= 1;
-        assert!(detect_default(&other).unwrap().detail.ends_with("DS:0000h"));
+        // Without its System routines, the data of a program still shows it.
         let image = crate::mz::parse_mz_bytes(bubble).unwrap();
         let header = usize::from(u16::from_le_bytes([bubble[8], bubble[9]])) * 16;
         let data = image.reloc_targets().into_iter().max().unwrap() as usize * 16;
+        let system = crate::exe::decode_main(&image).system_segment.unwrap() as usize * 16;
+        let mut other = bubble.to_vec();
+        let message = system + memchr::memmem::find(&image.image[system..], b"Runtime error ").unwrap();
+        other[header + message + 0x20..header + data].fill(0x90);
+        assert!(detect_default(&other).unwrap().detail.ends_with("DS:0000h"));
         other[header + data..header + data + 2].fill(0);
         assert_eq!(version(&other).as_deref(), Some("5.5"));
     }

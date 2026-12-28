@@ -7,7 +7,6 @@
 //! may nest these in any order. It runs only for a 5.x profile.
 
 use super::{word, Address, Scalar, Slot, CS, DS, SS};
-use crate::compiler_profile::CompilerVersion;
 use crate::s1b::{Engine, STATEMENT_CAP};
 use crate::s1b_help;
 use crate::s6::MInsn;
@@ -341,7 +340,7 @@ impl Engine {
     /// Bind the frame copy of a value string to its parameter. TPC 7.0
     /// copies it inline, TPC 5.x calls the string store of System.
     pub(crate) fn copied_string(&mut self, pos: i64) -> Option<i64> {
-        if self.ctx.profile.version == CompilerVersion::Tp70 {
+        if !self.ctx.profile.copies_strings_by_call {
             return None;
         }
         let stop = pos + crate::param_recovery::STRING_COPY as i64;
@@ -373,7 +372,7 @@ impl Engine {
     /// `nested`, it must use the result of a call or a comparison. The rows know only a few
     /// of these forms and would take the inner call for a statement.
     pub(crate) fn word_statement(&mut self, pos: i64, nested: bool) -> Option<i64> {
-        if self.ctx.profile.version == CompilerVersion::Tp70 {
+        if !self.ctx.profile.scan_words {
             return None;
         }
         let mut scan = Scan::default();
@@ -634,7 +633,7 @@ impl Engine {
         }
         let loaded = selector.level == ATOM && !scan.function;
         let mut selector = selector.clone().plain();
-        if self.ctx.profile.version == CompilerVersion::Tp50 && scan.low && matches!(selector.kind.as_str(), "byte" | "shortint") {
+        if !self.ctx.profile.byte_case && scan.low && matches!(selector.kind.as_str(), "byte" | "shortint") {
             // TPC 5.0 compares only a Char or a Boolean in AL.
             let truth = self.insns[first as usize..].iter().find(|insn| insn.raw.first() == Some(&0x3c))
                 .is_some_and(|insn| insn.raw[1] <= 1);

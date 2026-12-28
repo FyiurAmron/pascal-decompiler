@@ -338,7 +338,7 @@ pub(crate) fn convert_span(
     origin: SpanOrigin,
 ) -> Result<ConvertedSpan, &'static str> {
     let result = if context.compose {
-        crate::exe::profile_result_type(&context.profile, &insns, &slots)
+        crate::exe::word_result_type(&insns, &slots)
     } else if origin == SpanOrigin::LinkedUnit && slots.last().is_some_and(|link| link.is_link)
         && context.spans.iter().copied().filter(|&s| s <= context.body_start).max().is_some_and(|start| {
             context.nested_owners.contains_key(&start) && context.results.get(&start).is_some_and(|r| r == "Byte")
@@ -366,9 +366,8 @@ pub(crate) fn convert_span(
         &insns, &helpers, &starts, returns, context.paragraph, cross_bytes.as_ref(), context.g_plus,
     );
     crate::s1b_rows::frame_readln::collect(&insns, &context, &mut evidence);
-    if context.profile.version != crate::compiler_profile::CompilerVersion::Tp70 {
-        evidence.collect_older(&insns);
-    }
+    evidence.signed_words |= context.profile.prefer_integers;
+    evidence.collect_indexed(&insns);
     if !own_procedure {
         evidence.arguments.extend(shared_string_args(&insns, &context));
     }

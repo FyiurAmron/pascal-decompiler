@@ -1431,11 +1431,8 @@ impl Engine {
         let trailing = &self.insns[tail as usize];
         let join = trailing.branch_target?;
         let first = self.insns[pos as usize].addr;
-        // TPC 5.x uses `jmp` with a word exactly where a byte is too short.
-        let short = match self.ctx.profile.version {
-            crate::compiler_profile::CompilerVersion::Tp70 => s1a::shortenable_jump(trailing),
-            _ => trailing.raw.len() == 3 && (join - trailing.end()).abs() <= 127,
-        };
+        // TPC uses `jmp` with a word exactly where a byte is too short.
+        let short = trailing.raw.len() == 3 && (join - trailing.end()).abs() <= 127;
         if self.consumed.contains(&tail) || short || self.cond_crossed(first, join) {
             return None;
         }

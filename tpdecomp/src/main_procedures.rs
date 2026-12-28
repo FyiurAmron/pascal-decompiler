@@ -173,9 +173,9 @@ pub(crate) fn recover(
     };
     let streams = [("main".to_owned(), body.to_vec())];
     let ends: IndexMap<_, _> = plan.code.spans.iter().copied().collect();
-    let older = exe.profile.version != crate::compiler_profile::CompilerVersion::Tp70;
+    let prefer_integers = exe.profile.prefer_integers;
     let mut signed = signed_results(body, &bodies(&plan)?, &plan.starts);
-    if older {
+    if prefer_integers {
         signed.extend(plan.starts.iter().copied());
     }
     // One procedure that does not convert keeps its body in assembly.
@@ -193,7 +193,7 @@ pub(crate) fn recover(
         // Three words that go to a Real routine together are one Real.
         for body in &bodies.procedures {
             let Some(found) = slots.get_mut(&body.start) else { continue };
-            if older {
+            if prefer_integers {
                 crate::param_recovery::prefer_integers(&body.instructions, found);
             }
             let cells = crate::param_recovery::real_parameter_cells(&body.instructions, |insn| {
@@ -264,7 +264,7 @@ pub(crate) fn recover(
         }
         let results: IndexMap<_, _> = bodies.procedures.iter().filter(|body| !assembly.contains(&body.start)).filter_map(|body| {
             let slots = slots.get(&body.start).map(Vec::as_slice).unwrap_or_default();
-            let kind = crate::exe::profile_result_type(&exe.profile, &body.instructions, slots)?;
+            let kind = crate::exe::word_result_type(&body.instructions, slots)?;
             Some((body.start, if kind == "Word" && signed.contains(&body.start) { "Integer" } else { kind }.to_owned()))
         }).collect();
         let aliases: BTreeMap<_, _> = slots.values().flatten().filter(|slot| slot.typename == "string")

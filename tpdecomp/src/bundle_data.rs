@@ -912,7 +912,7 @@ pub fn plan_bundle_variables(
         .find(|&(start, _)| start == system).ok_or("missing System bounds")?;
     let system_code = image.image.get((system * 16) as usize..((system_end * 16) as usize).min(image.image.len()))
         .ok_or("invalid System bounds")?;
-    let helpers = crate::helpers::data_shape_offsets(system_code, &image.profile).into_iter()
+    let helpers = crate::helpers::runtime_shape_offsets(system_code).into_iter()
         .map(|(offset, shape)| (offset, shape.name)).collect();
     let pre_entry = crate::exe::pre_entry_layout(&main.pre_entry, &main.pre_entry_relocs);
     let program: Vec<_> = pre_entry.verified_instructions().chain(body).cloned().collect();

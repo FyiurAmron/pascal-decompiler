@@ -15,12 +15,10 @@ No explanations, finished items or narration shall be placed here.
 
 ### Version split
 
-- Merge `stock_catalog/tp5*` into the stock catalogue and matcher, with
-  5.0 and 5.5 as data.
-- Replace the `CompilerVersion::Tp70` tests outside `compiler_profile.rs`
-  with named profile settings.
 - Fold the 5.x statement scanners (`word_scan`, `data_scan`, `real_scan`,
-  `word_for`) into the shared matchers.
+  `word_for`) into the shared matchers, and drop the profile setting
+  `scan_words`.
+- Replace the profile setting `prefer_integers` with evidence from the code.
 
 ### 1. DIGIWARR disasm
 
