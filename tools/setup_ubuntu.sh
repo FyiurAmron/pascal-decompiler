@@ -49,5 +49,5 @@ if $verify; then
             exit 1
         fi
     done
-    sha256sum -c tools/tp70.sha256 tools/tp701.sha256
+    sha256sum -c tools/tp50.sha256 tools/tp70.sha256 tools/tp701.sha256
 fi
