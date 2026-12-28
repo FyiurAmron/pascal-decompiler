@@ -791,6 +791,9 @@ fn reconstruct_main_using_prefix_policy(
     let mut unlifted_sites = HashSet::new();
     let mut uncut_headers = HashSet::new();
     let mut prefix = PrefixStorage::Pascal;
+    // No name in a 5.x source gives an OBJ the System segment.
+    let allow_object = allow_object
+        && crate::compiler_profile::CompilerProfile::detect(raw).version == crate::compiler_profile::CompilerVersion::Tp70;
     // Without a decoded procedure, the code before the entry stays whole.
     let has_prefix = crate::mz::parse_mz_bytes(raw).is_ok_and(|exe| exe.ip != 0);
     let listed = match (has_prefix, allow_object) {
@@ -1949,7 +1952,9 @@ fn reconstruct_main_70_once(
             .filter(|&(_, segment, _)| segment == exe.cs)
             .filter_map(|(_, _, offset)| procedures.names.get(&offset).cloned()).collect();
         keepalive.extend(crate::main_procedures::unreferenced(&procedures.lines, main)
-            .into_iter().filter(|name| !pointed.contains(name)).map(|name| format!("  asm call {name} end;")));
+            .into_iter().filter(|name| !pointed.contains(name)).map(|name| {
+                if exe.profile.assembler { format!("  asm call {name} end;") } else { format!("  if Ofs({name}) = 0 then;") }
+            }));
         source.extend(procedures.lines);
         checked = procedures.checked;
     }
@@ -1981,6 +1986,8 @@ fn reconstruct_main_70_once(
     if unchecked_io {
         source.push("{$I-}".into());
     }
+    // Behind the body, an anchor without `asm` moves no other code.
+    let last = if exe.profile.assembler { Vec::new() } else { std::mem::take(&mut keepalive) };
     if groups.len() > 1 {
         if checked {
             source.push("{$S-}".into());
@@ -2014,6 +2021,7 @@ fn reconstruct_main_70_once(
         source.extend(pool_note);
         source.extend(lines);
     }
+    source.extend(last);
     source.push("end.".into());
     let mut source = crate::reindent::plan(&(source.join("\n") + "\n"), 127).0;
     if method_prefix > 0 {

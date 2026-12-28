@@ -900,9 +900,19 @@ pub(crate) fn assembler_items(
                 insn, &rendered, context.system, Some(context.code_units), None,
                 Some(context.entries), Some(context.data_symbols), Some(context.data_names),
             ).replace(['{', '}'], "");
+            if insn.reloc {
+                let fill = vec!["$90"; insn.raw.len()].join(", ");
+                let note = note.split("  ").next().unwrap_or_default().trim();
+                lines.push(AssemblyLine {
+                    text: format!("    db {fill} {{ {note} {} }}", crate::inline_text::DROPPED),
+                    bytes: insn.raw.len(), instruction: Some(index), span: Some((insn.addr, insn.end())), ..asm_text("")
+                });
+                continue;
+            }
             let bytes = insn.encoded().iter().map(|byte| format!("${byte:02X}")).collect::<Vec<_>>().join(", ");
             lines.push(AssemblyLine {
-                text: format!("    db {bytes} {{ {} }}", note.trim()), bytes: insn.raw.len(), instruction: Some(index),
+                text: if context.comments { format!("    db {bytes} {{ {} }}", note.trim()) } else { format!("    db {bytes}") },
+                bytes: insn.raw.len(), instruction: Some(index),
                 reference: resolved, span: Some((insn.addr, insn.end())), ..asm_text("")
             });
             continue;

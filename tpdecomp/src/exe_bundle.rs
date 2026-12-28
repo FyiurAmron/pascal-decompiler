@@ -51,20 +51,44 @@ pub fn reconstruct_exe_bundle_with_progress(
     reconstruct_exe_project(raw, path, root, symbols, ProjectMode::Unlinked, Some(progress))
 }
 
-/// Run a TP 5.x executable through the shared pipeline. The command line
-/// still uses `main_text::project_files_55` for it.
-pub fn reconstruct_exe_bundle_5x(raw: &[u8], path: &Path, root: &Path) -> Result<BundleFiles, String> {
+/// Run a TP 5.x executable through the shared pipeline. The linker supplies
+/// System and the other library units, so they need no file here.
+pub fn reconstruct_exe_bundle_5x(
+    raw: &[u8], path: &Path, root: &Path, progress: Option<&mut dyn FnMut(&str)>,
+) -> Result<BundleFiles, String> {
     use crate::compiler_profile::{CompilerProfile, CompilerVersion};
-    match CompilerProfile::detect(raw).version {
-        CompilerVersion::Tp50 | CompilerVersion::Tp55 => {
-            let mut files = reconstruct_exe_bundle_without_ledger(raw, path, root, None)?;
-            for (_, source) in files.sources.iter_mut().filter(|(file, _)| !file.starts_with('_')) {
-                *source = crate::s1b_compose::data_scan::typed_files(&crate::inline_text::inline_assembly(source)).replace(crate::main_text::DATA_BASE_NOTE, "\n");
-            }
-            Ok(files)
-        }
-        CompilerVersion::Tp70 => Err("not a Turbo Pascal 5.x executable".into()),
+    if CompilerProfile::detect(raw).version == CompilerVersion::Tp70 {
+        return Err("not a Turbo Pascal 5.x executable".into());
     }
+    let mut files = reconstruct_exe_project(raw, path, root, None, ProjectMode::Unlinked, progress)?;
+    let image = crate::mz::parse_mz_bytes(raw).map_err(|error| format!("invalid MZ executable: {error:?}"))?;
+    let system = crate::exe::decode_main(&image).system_segment;
+    for (start, end) in image.relocation_segment_ranges() {
+        let code = image.image.get(start as usize * 16..(end as usize * 16).min(image.image.len())).unwrap_or_default();
+        let name = if Some(start) == system {
+            "System"
+        } else if let Some(unit) = crate::stock_catalog::linked_unit(code).filter(|_| start != image.cs) {
+            unit.name
+        } else {
+            continue;
+        };
+        files.library_segments.insert(start, name.into());
+        // The audit copy of a library segment is for TPC 7.0.
+        let audit = [format!("_TPD{start:04X}.PAS"), format!("_TPD{start:04X}.OBJ")];
+        files.sources.retain(|file, _| !audit.contains(file));
+        files.binaries.retain(|file, _| !audit.contains(file));
+        files.span_counts.retain(|file, _| !audit.contains(file));
+    }
+    for source in files.sources.values_mut() {
+        *source = older_source(source);
+    }
+    Ok(files)
+}
+
+/// Adapt a source to the language of TPC 5.x.
+fn older_source(source: &str) -> String {
+    let source = crate::inline_text::far_headers(&crate::inline_text::inline_assembly(source));
+    crate::s1b_compose::data_scan::typed_files(&source).replace(crate::main_text::DATA_BASE_NOTE, "\n")
 }
 
 /// Build the bundle and emit only its main file, without sibling TPU names.
@@ -72,6 +96,7 @@ pub fn reconstruct_exe_main(
     raw: &[u8], path: &Path, root: &Path, symbols: Option<&SystemSymbols>,
     progress: &mut dyn FnMut(&str),
 ) -> Result<String, String> {
+    use crate::compiler_profile::{CompilerProfile, CompilerVersion};
     let plan = reconstruct_bundle_plan(
         raw, path, root, symbols, None, UnitPolicy::MainOnly,
         pre_entry_unit_splice_enabled(), None, Some(&mut *progress),
@@ -86,6 +111,7 @@ pub fn reconstruct_exe_main(
                 .map_err(|error| format!("{error} (bundle: {bundle_error})"))?
         }
     };
+    let source = if CompilerProfile::detect(raw).version == CompilerVersion::Tp70 { source } else { older_source(&source) };
     progress(&format!("emit: {} lines", source.lines().count()));
     Ok(source)
 }

@@ -331,6 +331,18 @@ pub fn drive_scan(engine: &mut Engine, soft: bool) -> Option<bool> {
                     verdict = RowVerdict::Next;
                 }
             }
+            if let (RowVerdict::Commit(stop), true) = (&verdict, older) {
+                // TPC 5.x cannot drop the result of a function.
+                let first = engine.insns[pos as usize].addr;
+                let call = engine.found.flats.get(&first).is_some_and(|(_, lines)| !lines.iter().any(|line| line.contains(" := ")));
+                if call && engine.calls_function(*stop - 1) {
+                    for at in pos..*stop {
+                        engine.consumed.remove(&at);
+                    }
+                    engine.found.flats.shift_remove(&first);
+                    verdict = RowVerdict::Next;
+                }
+            }
             if !matches!(verdict, RowVerdict::Commit(_)) {
                 engine.found.order.truncate(mark);
             }
