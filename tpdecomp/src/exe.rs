@@ -6,7 +6,7 @@ use std::ops::Range;
 use capstone::arch::x86::X86Insn;
 use indexmap::IndexMap;
 
-use crate::compiler_profile::{CompilerProfile, StackRestore};
+use crate::compiler_profile::{CompilerProfile, CompilerVersion, StackRestore};
 use crate::mz::{main_segment, wrap_forged_mz, Mz, WordOutOfRange};
 use crate::s6::{disassemble_rs, sweep_until, MInsn};
 use crate::span::has_pfx;
@@ -241,6 +241,20 @@ pub fn program_result_type(insns: &[MInsn], slots: &[crate::model::ParamSlotMirr
         true => Some("Boolean"),
         false => Some("Byte"),
     }
+}
+
+/// `program_result_type`, or for TPC 5.x any word that the epilogue loads.
+pub fn profile_result_type(
+    profile: &CompilerProfile, insns: &[MInsn], slots: &[crate::model::ParamSlotMirror],
+) -> Option<&'static str> {
+    program_result_type(insns, slots).or_else(|| {
+        let (load, body) = insns.split_last()?;
+        let stored = body.iter().any(|insn| {
+            !insn.reloc && matches!(insn.raw.as_slice(), [0x89, 0x46, 0xfe] | [0xc7, 0x46, 0xfe, ..])
+        });
+        (profile.version != CompilerVersion::Tp70 && load.raw == [0x8b, 0x46, 0xfe] && stored
+            && slots.iter().all(|slot| !slot.is_result)).then_some("Word")
+    })
 }
 
 /// The result type of a procedure of a program. A Boolean result that is

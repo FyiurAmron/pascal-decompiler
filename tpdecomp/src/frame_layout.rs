@@ -26,6 +26,41 @@ pub struct FrameEvidence {
     pub buffers: BTreeMap<i64, i64>,
     pub pointers: BTreeSet<i64>,
     pub chars: BTreeSet<i64>,
+    /// Three words that move through AX, BX and DX together.
+    pub reals: BTreeSet<i64>,
+    /// A word is an Integer unless the code treats it as unsigned.
+    pub signed_words: bool,
+}
+
+impl FrameEvidence {
+    /// What the code of TPC 5.x shows about its locals.
+    pub(crate) fn collect_older(&mut self, body: &[MInsn]) {
+        self.signed_words = true;
+        for code in body.windows(3) {
+            for op in [0x8b, 0x89] {
+                let fields = [&code[0], &code[1], &code[2]].map(|insn| direct_frame_field(insn, op, &[0, 2, 3], 0));
+                let registers = [&code[0], &code[1], &code[2]].map(|insn| insn.raw.get(1).map_or(0, |modrm| modrm >> 3 & 7));
+                if let ([Some(low), Some(middle), Some(high)], [0, 3, 2]) = (fields, registers) {
+                    if low < -5 && middle == low + 2 && high == low + 4 {
+                        self.reals.insert(-low);
+                    }
+                }
+            }
+        }
+        // An indexed word shows where an array with the lower bound 1 is.
+        for code in body.windows(2) {
+            if let ([0xd1, 0xe7], [0x8b | 0x89 | 0x3b | 0xc7 | 0xff, modrm, displacement @ ..]) = (code[0].raw.as_slice(), code[1].raw.as_slice()) {
+                let displacement = match (modrm & 0xc7, displacement) {
+                    (0x43, [low, ..]) => i64::from(*low as i8),
+                    (0x83, [low, high, ..]) => i64::from(i16::from_le_bytes([*low, *high])),
+                    _ => continue,
+                };
+                if displacement < -3 {
+                    self.words.insert(-displacement - 2);
+                }
+            }
+        }
+    }
 }
 
 pub type LocalDeclarations = Vec<(String, String, i64)>;
@@ -78,6 +113,7 @@ pub(crate) fn linked_frame_evidence_for_dialect(
         buffers: buffers.into_iter().collect(),
         pointers: pointers.into_iter().collect(),
         chars: chars.into_iter().collect(),
+        ..Default::default()
     };
     if g_plus {
         // Two adjacent by-value copies can otherwise collapse into one
@@ -436,13 +472,24 @@ pub fn partition_locals(
             }
         }
     }
+    if evidence.signed_words {
+        for (&depth, width) in &mut widths {
+            if *width == 2 && !crate::param_recovery::unsigned_word(body, -depth) {
+                *width = 3;
+            }
+        }
+    }
+    for &depth in &evidence.reals {
+        widths.retain(|&at, _| at > depth || at <= depth - 6);
+        widths.insert(depth, 6);
+    }
     let in_frame = |region: Region| region.lo > temps && region.hi <= sub_sp;
     let clean = |region: Region| word_depths.range(region.lo..=region.hi).next().is_none();
     let overlaps = |region: Region, others: &[Region]| others.iter().any(|&other| region.overlaps(other));
     let mut scalars = Vec::new();
     for (depth, width) in widths {
         let (size, kind) = match width {
-            1 => (1, "byte"), 4 => (1, "char"), 3 => (2, "integer"), _ => (2, "word"),
+            1 => (1, "byte"), 4 => (1, "char"), 3 => (2, "integer"), 6 => (6, "real"), _ => (2, "word"),
         };
         let region = Region::new(depth, size, kind);
         if in_frame(region) && !overlaps(region, &scalars) {
@@ -696,6 +743,7 @@ fn render_locals(
             "byte" => "Byte".into(),
             "word" => "Word".into(),
             "integer" => "Integer".into(),
+            "real" => "Real".into(),
             "char" => "Char".into(),
             _ => return None,
         };

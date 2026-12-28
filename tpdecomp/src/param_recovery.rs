@@ -573,6 +573,47 @@ pub fn real_slot_helpers(helpers: &HelperNames) -> HashSet<i64> {
 }
 
 /// A zero-extended word read through a var slot vetoes changing it to Integer.
+/// Whether an unsigned comparison, product or quotient uses the word at
+/// `[bp+offset]`.
+pub(crate) fn unsigned_word(body: &[MInsn], offset: i64) -> bool {
+    let reads = |insn: &MInsn| {
+        let displacement = match insn.raw.as_slice() {
+            &[0x8b | 0x3b | 0x83, modrm, low, ..] if modrm & 0xc7 == 0x46 => i64::from(low as i8),
+            &[0x8b | 0x3b | 0x81 | 0x83, modrm, low, high, ..] if modrm & 0xc7 == 0x86 => i64::from(i16::from_le_bytes([low, high])),
+            &[0xf7, modrm @ (0x66 | 0x76), low] if modrm != 0 => i64::from(low as i8),
+            _ => return false,
+        };
+        displacement == offset
+    };
+    body.iter().enumerate().filter(|(_, insn)| !insn.reloc && reads(insn)).any(|(at, insn)| {
+        if insn.raw[0] == 0xf7 {
+            return true;
+        }
+        let next = &body[at + 1..];
+        // A loaded value is compared or widened before anything else.
+        let used = if insn.raw[0] == 0x8b { next.iter().take(2).position(|next| {
+            matches!(next.raw.first(), Some(0x3b | 0x3d)) || matches!(next.raw.as_slice(), [0x31 | 0x33, 0xd2])
+        }) } else { None };
+        match used {
+            Some(step) if matches!(next[step].raw.as_slice(), [0x31 | 0x33, 0xd2]) => true,
+            Some(step) => next.get(step + 1).is_some_and(|jump| matches!(jump.raw.first(), Some(0x72 | 0x73 | 0x76 | 0x77))),
+            None => insn.raw[0] != 0x8b && next.first().is_some_and(|jump| matches!(jump.raw.first(), Some(0x72 | 0x73 | 0x76 | 0x77))),
+        }
+    })
+}
+
+/// Most words of TPC 5.x programs are Integers. Keep Word only where the
+/// code treats a parameter as unsigned.
+pub(crate) fn prefer_integers(body: &[MInsn], slots: &mut [ParamSlotMirror]) {
+    for slot in slots {
+        if slot.typename == "Word" && slot.size == 2 && !slot.is_var && !slot.is_link && !slot.is_result
+            && !unsigned_word(body, slot.offset)
+        {
+            slot.typename = "Integer".into();
+        }
+    }
+}
+
 pub fn var_word_slot_unsigned(body: &[MInsn], slot_offset: i64) -> bool {
     static LOAD: LazyLock<Regex> = LazyLock::new(|| Regex::new(
         r"^mov (?:ax|bx|cx|dx|si|di), (?:word ptr )?es:\[(ax|bx|cx|dx|si|di|bp)\]$",

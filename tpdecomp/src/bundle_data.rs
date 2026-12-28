@@ -672,6 +672,8 @@ pub(crate) fn ownership_evidence(
     let mut library_refs = HashSet::new();
     let mut library_writes = HashSet::new();
     let bounds: HashMap<_, _> = image.relocation_segment_ranges().into_iter().collect();
+    // Where the program's own range is known, no library data lies in it.
+    let foreign_units = if image.profile.data_base.is_some() { &[] } else { foreign_units };
     for unit in foreign_units {
         let paragraph = unit.paragraph;
         let Some(&end) = bounds.get(&paragraph) else { continue };
