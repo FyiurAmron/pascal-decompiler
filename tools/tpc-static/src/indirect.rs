@@ -342,6 +342,17 @@ fn register(code: &Code, d: &[u8], incoming: &Edges, cs: usize, i: &Insn, r: &st
                 out.insert(cs + v);
             }
         }
+        // The 5.0 overlay walker takes its callback in DI from the caller.
+        if out.is_empty() {
+            for (_, refs) in incoming.range(i.at.saturating_sub(48)..=i.at) {
+                out.extend(
+                    refs.iter()
+                        .filter(|&at| code[at].mnemonic == "call")
+                        .filter_map(|&at| before(code, at, 3).next().and_then(|j| load(j, r)))
+                        .map(|v| cs + v),
+                );
+            }
+        }
     }
     out
 }
@@ -458,7 +469,7 @@ mod tests {
     #[test]
     #[ignore = "requires installed TPC images"]
     fn installed_dispatch_graphs() {
-        for dir in ["tp55", "tp70", "tp701"] {
+        for dir in ["tp50", "tp55", "tp70", "tp701"] {
             let path = std::env::var_os(format!("{}_DIR", dir.to_uppercase()))
                 .map(std::path::PathBuf::from)
                 .unwrap_or_else(|| {
@@ -481,7 +492,9 @@ mod tests {
             };
             // Near SI heap callbacks and BP linker callbacks have two
             // distinct providers each. Check the sets beyond nonemptiness.
-            if dir == "tp55" {
+            if dir == "tp50" {
+                assert_eq!(consumers(&[0xff, 0xd7]), [2]);
+            } else if dir == "tp55" {
                 assert_eq!(consumers(&[0xff, 0xd6]), [2]);
             } else {
                 assert_eq!(consumers(&[0xff, 0xd5]), [2, 2, 2]);
@@ -528,6 +541,16 @@ mod tests {
         assert_eq!(p.indirect[&5], Set::from([40, 60]));
         assert_eq!(p.indirect[&50], Set::from([70, 80]));
         assert!(!p.code.contains_key(&75));
+    }
+
+    #[test]
+    fn follows_the_di_callback_of_each_caller() {
+        let mut d = vec![0xc3; 64];
+        // MOV DI,40; CALL 20; MOV DI,48; CALL 20; RET, then CALL DI.
+        d[..13].copy_from_slice(&[0xbf, 40, 0, 0xe8, 14, 0, 0xbf, 48, 0, 0xe8, 8, 0, 0xc3]);
+        d[20..22].copy_from_slice(&[0xff, 0xd7]);
+        let p = crate::discover::discover(&image(&d)).unwrap();
+        assert_eq!(p.indirect[&20], Set::from([40, 48]));
     }
 
     #[test]

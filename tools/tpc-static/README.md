@@ -1,7 +1,7 @@
 # Static TPC runner
 
 Build one Linux x86-64 executable per local DOS Turbo Pascal compiler image
-(5.5, 7.0 or 7.01). The Rust generator uses Capstone and shares code with
+(5.0, 5.5, 7.0 or 7.01). The Rust generator uses Capstone and shares code with
 `tools/tpc-aot`. That hybrid runner executes inside emu2 and can fall back to
 its CPU interpreter. Here the executable links only the generated C and the
 native runtime with the host C library. It has no runtime decoder, interpreter
@@ -30,8 +30,8 @@ printf 'program Hello;\r\nbegin WriteLn(42) end.\r\n' > "$work/HELLO.PAS"
 (cd "$work" && "$out" HELLO.PAS)
 ```
 
-For 5.5 or 7.01 use `tools/tp55/TPC.EXE` or `tools/tp701/TPC.EXE` and a
-separate output path. Pass TPC switches and DOS filenames directly, for
+For another version use its image, for example `tools/tp50/TPC.EXE`, and
+a separate output path. Pass TPC switches and DOS filenames directly, for
 example `"$out" /M /GD APP.PAS`. Drive `C:` is the working directory.
 Drive `D:` defaults to the original compiler directory; set `TPC_DIR` to
 an absolute directory containing the matching library to override it.
@@ -104,8 +104,8 @@ CC=gcc TPC_STATIC_OPT=-O2 python3 "$tool/tests/audit.py" \
 known compiler images with the manifest, checking instruction starts and
 required edges. It reports additional candidates separately. Its explicit
 CS write check misses unresolved aliases and DOS writes. The ignored Rust
-test enabled above requires all three installed images under `tools/` or
-in `TP55_DIR`, `TP70_DIR` and `TP701_DIR`. Omit `-- --include-ignored`
+test enabled above requires all four installed images under `tools/` or
+in `TP50_DIR`, `TP55_DIR`, `TP70_DIR` and `TP701_DIR`. Omit `-- --include-ignored`
 to skip that test.
 
 `check.py` compares exit status, compiler logs and output bytes against
