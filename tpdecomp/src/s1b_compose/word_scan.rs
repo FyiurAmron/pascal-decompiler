@@ -106,6 +106,8 @@ struct Scan {
     views: Vec<(String, String)>,
     /// The result of a call is an operand.
     function: bool,
+    /// The value of a comparison is an operand.
+    whole: bool,
     /// Procedures of other units that the statement calls.
     crossed: Vec<(i64, i64)>,
 }
@@ -192,6 +194,19 @@ impl Test {
     }
 }
 
+/// Whether an operator stands outside every pair of parentheses.
+fn compound(text: &str) -> bool {
+    let mut depth = 0;
+    text.bytes().any(|byte| {
+        depth += match byte {
+            b'(' | b'[' => 1,
+            b')' | b']' => -1,
+            _ => 0,
+        };
+        byte == b' ' && depth == 0
+    })
+}
+
 /// Break a statement at its spaces. A line of TPC 5.x holds 127 characters.
 fn wrapped(line: String) -> Option<Vec<String>> {
     const WIDTH: usize = 90;
@@ -260,7 +275,7 @@ impl Engine {
     }
 
     /// Commit one statement or condition at `pos` in a 5.x program. With
-    /// `nested`, it must use the result of a call. The rows know only a few
+    /// `nested`, it must use the result of a call or a comparison. The rows know only a few
     /// of these forms and would take the inner call for a statement.
     pub(crate) fn word_statement(&mut self, pos: i64, nested: bool) -> Option<i64> {
         if self.ctx.profile.version == CompilerVersion::Tp70 {
@@ -305,13 +320,14 @@ impl Engine {
                     if no.raw == [0xb0, 0] && over.raw == [0xeb, 2] && yes.raw == [0xb0, 1] {
                         let text = test.text(jump.raw[0], false)?;
                         scan.ax = Some(Value { level: RELATION, ..Value::atom(text, "boolean") });
-                        scan.low = true;
+                        // The rows would take the arms for an `if`.
+                        (scan.low, scan.whole) = (true, true);
                         inner = yes.end() + 1;
                         at += 5;
                         continue;
                     }
                 }
-                if nested && !scan.function {
+                if nested && !(scan.function || scan.whole) {
                     return None;
                 }
                 let term = self.word_term(test, at + 1)?;
@@ -319,7 +335,7 @@ impl Engine {
             }
             if let Some(line) = self.word_step(&mut scan, at)? {
                 let stop = at + 1;
-                if !scan.stack.is_empty() || nested && !scan.function {
+                if !scan.stack.is_empty() || nested && !(scan.function || scan.whole) {
                     return None;
                 }
                 let free = scan.views.iter().all(|(name, view)| self.ctx.index_views.get(name).is_none_or(|old| old == view));
@@ -438,7 +454,9 @@ impl Engine {
             self.found.conds.insert(start, (target, line, end));
         } else {
             let header = ("byte".into(), 0, 0, true, 0, "jne".into(), target, end - start);
-            self.commit_cond(Some(header), pos, Some(&text))?;
+            if self.commit_cond(Some(header.clone()), pos, Some(&text)).is_none() {
+                self.commit_cond_else(pos, &header, &text)?;
+            }
         }
         self.found.crossed.extend(scan.crossed);
         self.ctx.index_views.extend(scan.views);
@@ -555,8 +573,45 @@ impl Engine {
                 }
                 Some(Value::atom(text, kind))
             }
+            (0x43 | 0x83, displacement) => {
+                let displacement = match *displacement {
+                    [low] => i64::from(low as i8),
+                    [low, high] => i64::from(i16::from_le_bytes([low, high])),
+                    _ => return None,
+                };
+                let index = scan.di.take()?;
+                let (text, view, kind) = self.frame_element(&index, displacement, wide)?;
+                if !scan.views.contains(&view) {
+                    scan.views.push(view);
+                }
+                Some(Value::atom(text, kind))
+            }
             _ => None,
         }
+    }
+
+    /// An element of a local array with the lower bound 1.
+    fn frame_element(&self, index: &Index, displacement: i64, wide: bool) -> Option<(String, (String, String), &'static str)> {
+        let (size, kind, name, prefix) = if wide { (2, "integer", "Integer", "Ints") } else { (1, "byte", "Byte", "Bytes") };
+        let [(subscript, scale)] = index.as_slice() else { return None };
+        let depth = -(displacement + size);
+        if *scale != size || depth < size {
+            return None;
+        }
+        // The nearest declaration that starts at or below the array.
+        let locals = || self.ctx.frame_locals.iter().map(|(&at, (name, _))| (at, name))
+            .chain(self.ctx.frame_buffers.iter().map(|(&at, (name, _))| (at, name)));
+        let (start, anchor) = locals().filter(|&(at, _)| at >= depth).min_by_key(|&(at, _)| at)?;
+        let end = locals().map(|(at, _)| at).filter(|&at| at < depth).max().unwrap_or(0);
+        let array = format!("array[1..{}] of {name}", ((depth - end) / size).max(1));
+        let view = format!("{prefix}L{depth}");
+        let (access, declaration) = if start == depth {
+            (format!("{view}[{subscript}]"), format!("{array} absolute {anchor}"))
+        } else {
+            (format!("{view}.A[{subscript}]"),
+                format!("packed record P: array[1..{}] of Byte;\n    A: {array}\n  end absolute {anchor}", start - depth))
+        };
+        Some((access, (view, declaration), kind))
     }
 
     /// An element of an array of Integer or Byte. The displacement contains
@@ -668,6 +723,10 @@ impl Engine {
                 (Some(number), "byte") => (number & 0xff).to_string(),
                 (Some(number), "char") => crate::s1a::char_literal(number & 0xff),
                 (Some(number @ 0..=1), "boolean") => if number == 1 { "True".into() } else { "False".into() },
+                // A cell that other statements use as a number.
+                (_, kind @ ("byte" | "shortint")) if value.kind == "boolean" => {
+                    format!("{}({})", if kind == "byte" { "Byte" } else { "ShortInt" }, value.text)
+                }
                 (_, kind) if kind == value.kind || numeric(kind) && numeric(&value.kind) => value.text,
                 _ => return None,
             };
@@ -766,6 +825,11 @@ impl Engine {
                 let right = self.word_operand(scan, &insn.raw[1..], true)?.typed(signed);
                 scan.ax = Some(binary(scan.ax.take()?.plain().typed(signed), "*", right, PRODUCT)?);
             }
+            [0x92] if !scan.low && !scan.wide => {
+                // The remainder moves to AX.
+                let (quotient, rest) = (scan.ax.take()?, scan.dx.take()?);
+                (scan.ax, scan.dx) = (Some(rest), Some(quotient));
+            }
             [0x99] if !scan.low => {
                 scan.wide = true;
                 scan.dx = None;
@@ -836,7 +900,7 @@ impl Engine {
                 if value.kind == "literal" {
                     return None;
                 }
-                let level = if value.text.contains(' ') { SUM } else { ATOM };
+                let level = if compound(&value.text) { SUM } else { ATOM };
                 let value = Value { level, ..Value::atom(value.text, &value.kind) };
                 match pop {
                     0x58 => {
@@ -975,5 +1039,76 @@ impl Engine {
         // A call keeps no register but BP and DS.
         (scan.bx, scan.cx, scan.dx, scan.di, scan.si) = (None, None, None, None, None);
         Some(None)
+    }
+}
+
+#[cfg(all(test, not(feature = "python")))]
+mod tests {
+    use super::*;
+    use crate::compiler_profile::CompilerProfile;
+    use crate::s1b::SpanCtx;
+
+    fn engine(code: &[u8], profile: CompilerProfile) -> Engine {
+        let mut ctx = SpanCtx { profile, body_end: code.len() as i64, ..Default::default() };
+        ctx.variables.insert(0x100, ("G0100".into(), "integer".into()));
+        ctx.variables.insert(0x102, ("G0102".into(), "word".into()));
+        ctx.variables.insert(0x104, ("B0104".into(), "boolean".into()));
+        ctx.variables.insert(0x200, ("G0200".into(), "integer".into()));
+        ctx.frame_locals.insert(2, ("L2".into(), "integer".into()));
+        Engine::new(profile.decode(code, 0, &Default::default()), ctx, false)
+    }
+
+    /// The statement at the start of `code`, which it must cover.
+    fn line(code: &[u8]) -> Option<String> {
+        let mut e = engine(code, CompilerProfile::TP55);
+        let stop = e.word_statement(0, false)?;
+        assert_eq!(stop as usize, e.insns.len());
+        Some(e.found.flats[0].1.join("\n").trim().to_owned())
+    }
+
+    #[test]
+    fn products_and_quotients_go_through_cx() {
+        // mov ax,[100]; mov cx,3; imul cx; add ax,10; mov [100],ax
+        let product = [0xa1, 0, 1, 0xb9, 3, 0, 0xf7, 0xe9, 5, 10, 0, 0xa3, 0, 1];
+        assert_eq!(line(&product).as_deref(), Some("G0100 := G0100 * 3 + 10;"));
+        // mov ax,[100]; sub ax,[bp-2]; mov cx,5; shl ax,cl; mov [100],ax
+        let shifted = [0xa1, 0, 1, 0x2b, 0x46, 0xfe, 0xb9, 5, 0, 0xd3, 0xe0, 0xa3, 0, 1];
+        assert_eq!(line(&shifted).as_deref(), Some("G0100 := (G0100 - L2) * 32;"));
+        // mov ax,[100]; cwd; mov cx,50; idiv cx; mov [100],ax
+        let quotient = [0xa1, 0, 1, 0x99, 0xb9, 50, 0, 0xf7, 0xf9, 0xa3, 0, 1];
+        assert_eq!(line(&quotient).as_deref(), Some("G0100 := G0100 div 50;"));
+        // A signed division of a Word needs the typecast.
+        let cast = [0xa1, 2, 1, 0x99, 0xb9, 50, 0, 0xf7, 0xf9, 0xa3, 0, 1];
+        assert_eq!(line(&cast).as_deref(), Some("G0100 := Integer(G0102) div 50;"));
+    }
+
+    #[test]
+    fn a_comparison_is_stored_as_a_boolean() {
+        // mov ax,[100]; cmp ax,[bp-2]; jl +4; mov al,0; jmp +2; mov al,1; mov [104],al
+        let code = [0xa1, 0, 1, 0x3b, 0x46, 0xfe, 0x7c, 4, 0xb0, 0, 0xeb, 2, 0xb0, 1, 0xa2, 4, 1];
+        assert_eq!(line(&code).as_deref(), Some("B0104 := G0100 < L2;"));
+    }
+
+    #[test]
+    fn an_index_selects_a_view_with_the_lower_bound_one() {
+        // mov di,[bp-2]; shl di,1; mov ax,[di+1FEh]; mov [100],ax
+        let code = [0x8b, 0x7e, 0xfe, 0xd1, 0xe7, 0x8b, 0x85, 0xfe, 1, 0xa3, 0, 1];
+        let mut e = engine(&code, CompilerProfile::TP55);
+        assert_eq!(e.word_statement(0, false), Some(4));
+        assert_eq!(e.found.flats[0].1, ["  G0100 := Ints0200[L2];"]);
+        assert!(e.ctx.index_views["Ints0200"].ends_with("of Integer absolute G0200"));
+    }
+
+    #[test]
+    fn other_code_and_profiles_are_left_alone() {
+        let code = [0xa1, 0, 1, 0xb9, 3, 0, 0xf7, 0xe9, 0xa3, 0, 1];
+        assert!(engine(&code, CompilerProfile::TP70).word_statement(0, false).is_none());
+        // An unknown cell, an unfinished statement and an undeclared local.
+        assert_eq!(line(&[0xa1, 6, 1, 0xa3, 0, 1]), None);
+        assert_eq!(line(&[0xa1, 0, 1, 0x40]), None);
+        assert_eq!(line(&[0x8b, 0x46, 0xfc, 0xa3, 0, 1]), None);
+        let mut e = engine(&code, CompilerProfile::TP55);
+        e.consumed.insert(2);
+        assert!(e.word_statement(0, false).is_none() && e.found.flats.is_empty());
     }
 }

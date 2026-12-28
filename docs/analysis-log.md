@@ -13563,6 +13563,14 @@ at (8, 0) and (25, 0) throughout and are omitted.
   and the full executable. Against a81f41d0 the linked TPD0C6B source
   fell from 4,678 to 4,571 assembly lines. The source plan dropped five
   gotos. The BOMBKI main smoke took 0.482 s.
+- 2026-12-28 The shared pipeline has a compiler profile for TP 5.0, 5.5
+  and 7.0: epilogue rule, register forms, string parameter copies, first
+  variable offset and `asm` support. `reconstruct_exe_bundle_5x` runs a
+  5.x program through it. BUBBLE.PAS went from 4,724 assembly lines to
+  994 and TPD0449.PAS from 235 to 211. The CLI still uses the separate
+  5.x pipeline, which has none in either file. Before switching, the
+  shared one must write leftover code as `inline`, because TPC 5.x has no
+  `asm`, and use the profile's data start in the bundle data model.
 - 2026-12-28 BUBBLE.EXE is a Turbo Pascal 5.0 program. After masking
   relocations, its System (18 blocks), Crt (2) and Graph (32) equal the
   5.0 units of 1988-08-29 except for paragraph padding. TPC 5.0 builds

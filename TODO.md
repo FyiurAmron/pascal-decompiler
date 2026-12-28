@@ -7,6 +7,9 @@ No explanations, finished items or narration shall be placed here.
 
 - Move TP 5.x programs to the shared 7.0 pipeline and delete each
   `tp55_*` matcher that it covers.
+- In the shared pipeline, lift the Real, Graph, Random and ReadKey calls
+  left as assembly in BUBBLE, write leftover 5.x code as `inline`, and
+  use the profile's data start and version in bundles.
 - Recognize the TP 5.5 GetMem form so that the BUBBLE control built with
   5.5 gives a project that compiles.
 - Raise recovery of the probes in `synthetic_tp5.json`.

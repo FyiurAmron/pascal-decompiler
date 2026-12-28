@@ -34,6 +34,9 @@ pub struct CompilerProfile {
     pub load_direction_add: bool,
     /// A value string is copied on entry by a call into System.
     pub copies_strings_by_call: bool,
+    /// The first program variable in DS, if System's own data has one size.
+    /// TPC 7.0 places it behind data that depends on the linked routines.
+    pub data_base: Option<i64>,
     /// `asm` statements exist. Without them only `inline` holds raw code.
     pub assembler: bool,
 }
@@ -41,14 +44,13 @@ pub struct CompilerProfile {
 impl CompilerProfile {
     pub const TP70: Self = Self {
         version: CompilerVersion::Tp70, stack_restore: StackRestore::WithLocals,
-        load_direction_add: false, copies_strings_by_call: false, assembler: true,
+        load_direction_add: false, copies_strings_by_call: false, data_base: None, assembler: true,
     };
     pub const TP55: Self = Self {
         version: CompilerVersion::Tp55, stack_restore: StackRestore::Always,
-        load_direction_add: true, copies_strings_by_call: true, assembler: false,
+        load_direction_add: true, copies_strings_by_call: true, data_base: Some(0x3E), assembler: false,
     };
-    /// No difference to 5.5 is known that affects the fields above.
-    pub const TP50: Self = Self { version: CompilerVersion::Tp50, ..Self::TP55 };
+    pub const TP50: Self = Self { version: CompilerVersion::Tp50, data_base: Some(0x3C), ..Self::TP55 };
 }
 
 impl Default for CompilerProfile {
