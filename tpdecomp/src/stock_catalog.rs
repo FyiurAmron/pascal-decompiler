@@ -14,6 +14,8 @@ use crate::tpu_layout::{read_tpu, unit_offsets, Block, CodeUnit, TpuVersion};
 
 mod offline;
 pub(crate) use offline::system_symbols;
+mod tp5;
+pub use tp5::{linked_unit, LinkedUnit};
 
 #[cfg(all(test, not(feature = "python")))]
 #[path = "../../tests/native_helpers/stock_catalog_cases.rs"]

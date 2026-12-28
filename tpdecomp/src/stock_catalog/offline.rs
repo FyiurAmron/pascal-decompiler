@@ -54,7 +54,7 @@ fn anchor(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0u64, |sum, &byte| sum.wrapping_mul(257).wrapping_add(u64::from(byte)))
 }
 
-fn digest(code: &[u8], masked: &[usize]) -> String {
+pub(super) fn digest(code: &[u8], masked: &[usize]) -> String {
     let mut bytes = code.to_vec();
     for &offset in masked {
         bytes[offset] = 0;
