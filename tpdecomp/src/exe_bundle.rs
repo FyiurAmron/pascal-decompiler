@@ -427,7 +427,7 @@ fn reconstruct_bundle_attempt(
             }]).collect();
             let start = system as usize * 16;
             let end = (start + size as usize).min(image.image.len());
-            let helpers = crate::helpers::shape_offsets(&image.image[start..end]).into_iter()
+            let helpers = crate::helpers::data_shape_offsets(&image.image[start..end], &image.profile).into_iter()
                 .map(|(offset, shape)| (offset, shape.name)).collect();
             let app_units: Vec<_> = units.iter().copied().filter(|paragraph| !patched.contains(paragraph)).collect();
             let references = ownership_evidence(&image, &main, &app_units, &foreign, &helpers);
@@ -830,6 +830,15 @@ fn reconstruct_bundle_attempt(
                         declarations.insert((paragraph, name.clone()), ObjectPublic {
                             declaration, far: true,
                         });
+                    }
+                }
+            }
+        }
+        if image.profile.version != crate::compiler_profile::CompilerVersion::Tp70 {
+            for (&paragraph, unit) in &stock.providers {
+                for (&offset, name) in layout.entries.get(&paragraph).into_iter().flatten() {
+                    if let Some(interface) = crate::stock_catalog::tp5_interfaces::interface(unit, name) {
+                        main_symbols.procedure_interfaces.insert((paragraph, offset), interface.clone());
                     }
                 }
             }

@@ -453,6 +453,18 @@ pub(crate) fn shifted_io_check(code: &[u8], size: i64) -> Option<(i64, HelperSha
     Some((offset as i64, shape(name, pops, framed, note)))
 }
 
+/// The routines that the data model names. The catalog of TP 7.0 alone
+/// knows few of TP 5.x.
+pub fn data_shape_offsets(
+    code: &[u8], profile: &crate::compiler_profile::CompilerProfile,
+) -> indexmap::IndexMap<i64, HelperShape> {
+    if profile.version == crate::compiler_profile::CompilerVersion::Tp70 {
+        shape_offsets(code)
+    } else {
+        runtime_shape_offsets(code)
+    }
+}
+
 pub fn shape_offsets(code: &[u8]) -> indexmap::IndexMap<i64, HelperShape> {
     let mut found = indexmap::IndexMap::new();
     for at in 0..code.len().saturating_sub(16) {

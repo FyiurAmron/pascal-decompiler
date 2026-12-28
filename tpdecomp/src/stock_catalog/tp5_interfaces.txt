@@ -1,0 +1,111 @@
+unit Crt
+procedure AssignCrt(var F: Text)
+procedure ClrEol
+procedure ClrScr
+procedure Delay(MS: Word)
+procedure DelLine
+procedure GotoXY(X, Y: Byte)
+procedure HighVideo
+procedure InsLine
+function KeyPressed: Boolean
+procedure LowVideo
+procedure NormVideo
+procedure NoSound
+function ReadKey: Char
+procedure Sound(Hz: Word)
+procedure TextBackground(Color: Byte)
+procedure TextColor(Color: Byte)
+procedure TextMode(Mode: Integer)
+function WhereX: Byte
+function WhereY: Byte
+procedure Window(X1, Y1, X2, Y2: Byte)
+unit Dos
+function DiskFree(Drive: Byte): LongInt
+function DiskSize(Drive: Byte): LongInt
+function DosExitCode: Word
+function DosVersion: Word
+function EnvCount: Integer
+procedure Exec(Path, ComLine: string)
+procedure GetCBreak(var Break: Boolean)
+procedure GetDate(var Year, Month, Day, DayOfWeek: Word)
+procedure GetFAttr(var F; var Attr: Word)
+procedure GetFTime(var F; var Time: LongInt)
+procedure GetIntVec(IntNo: Byte; var Vector: Pointer)
+procedure GetTime(var Hour, Minute, Second, Sec100: Word)
+procedure GetVerify(var Verify: Boolean)
+procedure Keep(ExitCode: Word)
+procedure SetCBreak(Break: Boolean)
+procedure SetDate(Year, Month, Day: Word)
+procedure SetFAttr(var F; Attr: Word)
+procedure SetFTime(var F; Time: LongInt)
+procedure SetIntVec(IntNo: Byte; Vector: Pointer)
+procedure SetTime(Hour, Minute, Second, Sec100: Word)
+procedure SetVerify(Verify: Boolean)
+procedure SwapVectors
+unit Graph
+procedure Arc(X, Y: Integer; StAngle, EndAngle, Radius: Word)
+procedure Bar(X1, Y1, X2, Y2: Integer)
+procedure Bar3D(X1, Y1, X2, Y2: Integer; Depth: Word; Top: Boolean)
+procedure Circle(X, Y: Integer; Radius: Word)
+procedure ClearDevice
+procedure ClearViewPort
+procedure CloseGraph
+procedure DetectGraph(var GraphDriver, GraphMode: Integer)
+procedure DrawPoly(NumPoints: Word; var PolyPoints)
+procedure Ellipse(X, Y: Integer; StAngle, EndAngle, XRadius, YRadius: Word)
+procedure FillEllipse(X, Y: Integer; XRadius, YRadius: Word)
+procedure FillPoly(NumPoints: Word; var PolyPoints)
+procedure FloodFill(X, Y: Integer; Border: Word)
+procedure GetAspectRatio(var Xasp, Yasp: Word)
+function GetBkColor: Word
+function GetColor: Word
+function GetGraphMode: Integer
+procedure GetImage(X1, Y1, X2, Y2: Integer; var BitMap)
+function GetMaxColor: Word
+function GetMaxMode: Integer
+function GetMaxX: Integer
+function GetMaxY: Integer
+procedure GetModeRange(GraphDriver: Integer; var LoMode, HiMode: Integer)
+function GetPaletteSize: Integer
+function GetPixel(X, Y: Integer): Word
+function GetX: Integer
+function GetY: Integer
+procedure GraphDefaults
+function GraphResult: Integer
+function ImageSize(X1, Y1, X2, Y2: Integer): Word
+procedure InitGraph(var GraphDriver, GraphMode: Integer; PathToDriver: string)
+function InstallUserFont(FontFileName: string): Integer
+procedure Line(X1, Y1, X2, Y2: Integer)
+procedure LineRel(Dx, Dy: Integer)
+procedure LineTo(X, Y: Integer)
+procedure MoveRel(Dx, Dy: Integer)
+procedure MoveTo(X, Y: Integer)
+procedure OutText(TextString: string)
+procedure OutTextXY(X, Y: Integer; TextString: string)
+procedure PieSlice(X, Y: Integer; StAngle, EndAngle, Radius: Word)
+procedure PutImage(X, Y: Integer; var BitMap; BitBlt: Word)
+procedure PutPixel(X, Y: Integer; Pixel: Word)
+procedure Rectangle(X1, Y1, X2, Y2: Integer)
+function RegisterBGIDriver(Driver: Pointer): Integer
+function RegisterBGIFont(Font: Pointer): Integer
+procedure RestoreCrtMode
+procedure Sector(X, Y: Integer; StAngle, EndAngle, XRadius, YRadius: Word)
+procedure SetActivePage(Page: Word)
+procedure SetAllPalette(var Palette)
+procedure SetAspectRatio(Xasp, Yasp: Word)
+procedure SetBkColor(ColorNum: Word)
+procedure SetColor(Color: Word)
+procedure SetFillStyle(Pattern, Color: Word)
+procedure SetGraphBufSize(BufSize: Word)
+procedure SetGraphMode(Mode: Integer)
+procedure SetLineStyle(LineStyle, Pattern, Thickness: Word)
+procedure SetPalette(ColorNum: Word; Color: ShortInt)
+procedure SetRGBPalette(ColorNum, RedValue, GreenValue, BlueValue: Integer)
+procedure SetTextJustify(Horiz, Vert: Word)
+procedure SetTextStyle(Font, Direction, CharSize: Word)
+procedure SetUserCharSize(MultX, DivX, MultY, DivY: Word)
+procedure SetViewPort(X1, Y1, X2, Y2: Integer; Clip: Boolean)
+procedure SetVisualPage(Page: Word)
+procedure SetWriteMode(WriteMode: Integer)
+function TextHeight(TextString: string): Word
+function TextWidth(TextString: string): Word

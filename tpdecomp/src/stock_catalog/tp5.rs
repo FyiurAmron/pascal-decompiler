@@ -6,11 +6,13 @@
 //! libraries. A block is identified by its whole code outside relocations.
 
 use std::collections::BTreeMap;
+use std::ops::Range;
 use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
 
 use super::offline::digest;
+use crate::mz::Mz;
 
 const RECORDS: &str = include_str!("tp5.jsonl");
 
@@ -49,13 +51,36 @@ pub struct LinkedUnit {
     pub builds: &'static [String],
     /// Public entries by segment offset.
     pub entries: BTreeMap<i64, &'static str>,
+    /// Where its variables start in DS, if the code refers to one.
+    pub data: Option<i64>,
+}
+
+/// The variables of the program and its own units in DS. TPC 5.x places the
+/// typed constants of all units first, which end the load image, and then
+/// the variables in segment order, so the library units come last.
+pub fn program_data(image: &Mz, data_paragraph: i64) -> Option<Range<i64>> {
+    let stock: Vec<_> = image.relocation_segment_ranges().into_iter().filter(|&(start, _)| start != image.cs)
+        .filter_map(|(start, end)| {
+            let end = (end as usize * 16).min(image.image.len());
+            linked_unit(image.image.get(start as usize * 16..end)?)
+        }).collect();
+    // Only Graph has typed constants besides System.
+    let constants = if stock.iter().any(|unit| unit.name == "Graph") { 0x24A } else { 0 };
+    let start = image.profile.data_base? + constants;
+    // The image ends at a paragraph. A program with typed constants of its
+    // own has a longer one.
+    let stored = image.image.len() as i64 - data_paragraph * 16;
+    let start = if (start + 15) & !15 == stored { start } else { stored };
+    let end = stock.iter().filter_map(|unit| unit.data).min().unwrap_or((image.ss - data_paragraph) * 16);
+    (start < end).then_some(start..end)
 }
 
 /// Identify a linked segment, up to its paragraph padding. If several
 /// versions contain the blocks, the first match is the oldest version.
 pub fn linked_unit(segment: &[u8]) -> Option<LinkedUnit> {
     UNITS.iter().find_map(|unit| {
-        Some(LinkedUnit { name: &unit.name, builds: &unit.builds, entries: entries(unit, segment)? })
+        let (entries, data) = entries(unit, segment)?;
+        Some(LinkedUnit { name: &unit.name, builds: &unit.builds, entries, data })
     })
 }
 
@@ -63,7 +88,7 @@ fn word(code: &[u8], at: usize) -> usize {
     usize::from(u16::from_le_bytes([code[at], code[at + 1]]))
 }
 
-fn entries(unit: &'static Unit, segment: &[u8]) -> Option<BTreeMap<i64, &'static str>> {
+fn entries(unit: &'static Unit, segment: &[u8]) -> Option<(BTreeMap<i64, &'static str>, Option<i64>)> {
     // The candidates at each position have the same size and digest.
     let mut placed: Vec<(usize, Vec<usize>)> = Vec::new();
     let (mut at, mut next) = (0, 0);
@@ -112,7 +137,7 @@ fn entries(unit: &'static Unit, segment: &[u8]) -> Option<BTreeMap<i64, &'static
         let &[index] = candidates.as_slice() else { continue };
         names.extend(unit.blocks[index].entries.iter().map(|(name, entry)| ((at + entry) as i64, name.as_str())));
     }
-    Some(names)
+    Some((names, bases.into_values().min()))
 }
 
 #[cfg(all(test, not(feature = "python")))]

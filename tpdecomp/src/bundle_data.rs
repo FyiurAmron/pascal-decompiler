@@ -872,6 +872,27 @@ impl BundleVariables {
     }
 }
 
+/// The variables of the program and of its units, where both are known to be
+/// apart. A unit cannot address the program's variables, which come first.
+fn separate_items(
+    own: &Range<i64>, data_size: i64, program: &[MInsn], units: &[MInsn], system: i64,
+    helpers: &HashMap<i64, String>, flags: &crate::s5::LayoutFlags,
+) -> Option<Vec<DataItem>> {
+    let cut = data_references(units).into_iter().filter(|at| own.contains(at)).min().unwrap_or(own.end);
+    let mut items = Vec::new();
+    for (range, code, others) in [(own.start..cut, program, units), (cut..own.end, units, program)] {
+        if range.is_empty() {
+            continue;
+        }
+        let mut part = crate::s5::var_core_at(code, others, data_size, helpers, flags, Some(range.start))
+            .unwrap_or_default();
+        crate::runtime_operands::clip_items(&mut part, &range);
+        part = crate::file_cells::carve_main_files(part, code, system, helpers);
+        items.extend(part);
+    }
+    Some(items)
+}
+
 /// Infer the shared DS model from full spans, retaining trimmed ownership references.
 pub fn plan_bundle_variables(
     image: &Mz, main: &crate::exe::MainCode, data_paragraph: i64, units: &[i64],
@@ -889,12 +910,18 @@ pub fn plan_bundle_variables(
         .find(|&(start, _)| start == system).ok_or("missing System bounds")?;
     let system_code = image.image.get((system * 16) as usize..((system_end * 16) as usize).min(image.image.len()))
         .ok_or("invalid System bounds")?;
-    let helpers = crate::helpers::shape_offsets(system_code).into_iter()
+    let helpers = crate::helpers::data_shape_offsets(system_code, &image.profile).into_iter()
         .map(|(offset, shape)| (offset, shape.name)).collect();
     let pre_entry = crate::exe::pre_entry_layout(&main.pre_entry, &main.pre_entry_relocs);
     let program: Vec<_> = pre_entry.verified_instructions().chain(body).cloned().collect();
     let unit_code: Vec<_> = full_unit_bodies(image, units).flatten().collect();
-    let items = crate::s5::var_core(&program, &unit_code, data_size, &helpers, flags)
+    let own = crate::stock_catalog::program_data(image, data_paragraph);
+    let items = if let Some(own) = &own {
+        separate_items(own, data_size, &program, &unit_code, system, &helpers, flags)
+    } else {
+        crate::s5::var_core(&program, &unit_code, data_size, &helpers, flags)
+    };
+    let items = items
         .filter(|items| !items.is_empty())
         .or_else(|| {
             let (words, bytes, sites) = crate::s5::collect_ds_refs(&program);
@@ -908,7 +935,7 @@ pub fn plan_bundle_variables(
         return Ok(None);
     };
     let system_files = flags.runtime_evidence.then(|| crate::runtime_operands::system_files(system_code)).flatten()
-        .filter(|&files| crate::runtime_operands::place_system_files(&mut items, files));
+        .filter(|&files| own.is_none() && crate::runtime_operands::place_system_files(&mut items, files));
     drop(unit_code);
     let unit_streams: IndexMap<_, _> = units.iter().filter_map(|&paragraph| {
         variable_evidence(image, paragraph).map(|instructions| (paragraph, instructions))

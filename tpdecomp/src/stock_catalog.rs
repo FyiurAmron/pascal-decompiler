@@ -15,7 +15,8 @@ use crate::tpu_layout::{read_tpu, unit_offsets, Block, CodeUnit, TpuVersion};
 mod offline;
 pub(crate) use offline::system_symbols;
 mod tp5;
-pub use tp5::{linked_unit, LinkedUnit};
+pub use tp5::{linked_unit, program_data, LinkedUnit};
+pub mod tp5_interfaces;
 
 #[cfg(all(test, not(feature = "python")))]
 #[path = "../../tests/native_helpers/stock_catalog_cases.rs"]
@@ -275,6 +276,20 @@ impl StockCatalog {
                 continue;
             }
             let Some(&size) = sizes.get(&paragraph) else { continue };
+            if image.profile.version != crate::compiler_profile::CompilerVersion::Tp70 {
+                // A 5.x library segment is recognized as a whole.
+                let start = paragraph as usize * 16;
+                let end = (start + size as usize).min(image.image.len());
+                let Some(unit) = image.image.get(start..end).and_then(linked_unit) else { continue };
+                providers.insert(paragraph, unit.name.to_owned());
+                candidates.insert(paragraph, unit.name.to_owned());
+                if let Some(entries) = layout.entries.get(&paragraph) {
+                    proposed.insert(paragraph, unit.entries.into_iter()
+                        .filter(|(offset, _)| entries.contains_key(offset))
+                        .map(|(offset, name)| (offset, name.to_owned())).collect());
+                }
+                continue;
+            }
             let init = inits.get(&paragraph).copied();
             let Some(matched) = self.match_segment(image, paragraph, size, init) else { continue };
             let start = paragraph as usize * 16;
@@ -344,7 +359,8 @@ impl StockCatalog {
                 layout.extra_publics[&paragraph].insert(name, offset);
             }
         }
-        candidates.retain(|paragraph, _| {
+        let whole = image.profile.version != crate::compiler_profile::CompilerVersion::Tp70;
+        candidates.retain(|paragraph, _| whole || {
             !patched_paragraphs.contains(paragraph) && layout.entries.get(paragraph).into_iter().flatten()
                 .all(|(&offset, name)| inits.get(paragraph) == Some(&offset) || *name != format!("P{offset:04X}"))
         });

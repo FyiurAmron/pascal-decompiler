@@ -156,6 +156,27 @@ pub fn place_system_files(items: &mut Vec<DataItem>, (input, output): (i64, i64)
     true
 }
 
+/// Limit the cells to the variables of the program, with a gap up to the end.
+pub fn clip_items(items: &mut Vec<DataItem>, range: &std::ops::Range<i64>) {
+    let mut kept = vec![("filler".to_owned(), range.start, 0)];
+    for (kind, offset, size) in items.drain(..) {
+        let (start, end) = (offset.max(range.start), (offset + size).min(range.end));
+        if start < end {
+            let kind = if end - start == size { kind } else { "filler".into() };
+            let (_, at, size) = kept.last_mut().unwrap();
+            if *at + *size < start {
+                let gap = *at + *size;
+                kept.push(("filler".into(), gap, start - gap));
+            }
+            kept.push((kind, start, end - start));
+        }
+    }
+    let end = kept.last().map_or(range.start, |(_, at, size)| at + size);
+    kept.push(("filler".into(), end, range.end - end));
+    kept.retain(|item| item.2 > 0);
+    *items = kept;
+}
+
 /// The data of a stock unit.
 #[derive(Clone)]
 pub struct StockData {
