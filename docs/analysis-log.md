@@ -13563,6 +13563,23 @@ at (8, 0) and (25, 0) throughout and are omitted.
   and the full executable. Against a81f41d0 the linked TPD0C6B source
   fell from 4,678 to 4,571 assembly lines. The source plan dropped five
   gotos. The BOMBKI main smoke took 0.482 s.
+- 2026-12-28 BUBBLE.EXE is a Turbo Pascal 5.0 program. After masking
+  relocations, its System (18 blocks), Crt (2) and Graph (32) equal the
+  5.0 units of 1988-08-29 except for paragraph padding. TPC 5.0 builds
+  the control sources and the generated project to the same file,
+  SHA-256
+  `27378b03565f58aff28c52fcd829b97241e33eb4b5a2ce3fede3bf042726b5ae`,
+  when the gap before the first sprite global has four bytes
+  (`/DORIGINALDS` for the generated project). `corpus/BUBBLE.EXE` is that
+  file now. Entries that quote SHA-256 `63ff91d8...` used a copy with the
+  same load image and relocation sites, but other segment:offset pairs in
+  the relocation table. They also call the program TP 5.5 and its
+  libraries recovered or older; both are stock 5.0.
+
+  TPC 5.0 compares a Byte or Ord() case selector in AX and a Char or
+  Boolean one in AL. TPC 5.5 uses AL for all of them. The generated
+  source had Ord(ReadKey) and Byte selectors, which made six procedures
+  49 bytes longer with 5.0. The CLI does not link 5.0 projects yet.
 - 2026-12-28 Synthetic links: P162 and P228 rebuild exactly, which leaves
   36 inexact probe EXEs, two of them without a build (P043, P094). A byte
   constant takes the type that receives it: 'z' for a Char parameter, -7

@@ -5,8 +5,8 @@ No explanations, finished items or narration shall be placed here.
 
 ### BUBBLE.EXE
 
-- Automate selection of the recovered TP 5.5 System and Graph variants
-  and post-link normalization for CLI verification.
+- Detect TP 5.0, link its projects with TPC 5.0 from the CLI and show
+  them in the ledger. Drop the ORIGINALDS switch for 5.0 output.
 
 ### 1. DIGIWARR disasm
 
