@@ -1,10 +1,14 @@
 # Implemented features
 
+Entries that name `tpdecomp/*.py` describe the legacy Python decompiler, where
+the feature first landed. The `probes/py/*` scripts are in the git history
+before `a81f41d00`. Files named under `build/tmp/` were temporary.
+
 ## EXE pre-entry data listing
 
 - The pre-entry byte listing recognizes likely Pascal short-string tables and
   emits them as compiled `db` directives in TP 7.0, with a length byte and
-  quoted printable-ASCII spans. TP 5.5 uses equivalent `inline` byte lists.
+  quoted printable-ASCII spans. TP 5.x uses equivalent `inline` byte lists.
   Apostrophes are escaped; high bytes (>=0x80) and control bytes (1-31) are
   emitted as separate numeric `XXh` items in the same `db` line. Candidates
   overlapping relocation fixups are discarded. Each recognized string record is
@@ -355,8 +359,8 @@ Pascal statements too; boolean-valued calls resolve by signature
 whole so no substitution applies. Stub interfaces spell extracted signatures
 with positional names, since libraries never store parameter names and bare
 entries make TPC reject arguments. Extracted records persist to
-build/signatures.json with a provider-hash manifest and reuse while every hash
-matches (`--force-extract-signatures` re-extracts). A renamed patched unit
+build/signatures-rust.json (`build/signatures.json` in Python) with a
+provider-hash manifest and reuse while every hash matches (`--force-extract-signatures` re-extracts). A renamed patched unit
 (Crt1) keeps its stock interface: signatures resolve under the TPU-declared base
 name, so its stock-named entries declare parameters (`TextColor(A: Byte)`) and
 their call sites convert; pre-entry pieces convert the same shapes through the
@@ -2540,14 +2544,9 @@ one workspace level below the accumulator.
 
 ## Probe archive
 
-- The archived compiler probes under `probes/py/` pass a full sweep. Probes that
-  need a build/tmp artifact regenerate it from the vendored sources (single-file
-  renders, bundle rebuilds, shared source batteries, local producers); probes
-  whose inputs are external or one-off skip with the producer named. Recorded
-  negative results assert the expected compiler/shape message and exit 0.
-  `probes/run_py_probes.py` honors a `probe-timeout: N` line in a probe
-  docstring (capped at 600 s) for batteries that run several bounded emulator
-  sessions.
+- The compiler probes formerly under `probes/py/` passed a full sweep before
+  the script archive was retired. The programs worth keeping are in
+  `corpus/synthetic/probes/`.
 
 ## TPU checksum solver and visibility rules
 

@@ -358,6 +358,9 @@ route if the link is not exact.
 
 ## Standalone test census
 
+The counts below are from the last regrade. Rust tests added since then are
+not in the census.
+
 The [census](rust-test-census.tsv) lists both suites, including individual
 parameterized cases and opt-ins. It omits `tests/test_cli_direction.py`
 and `tests/test_synthetic.py`, which test the comparison itself. Grades describe the mapped test contract.

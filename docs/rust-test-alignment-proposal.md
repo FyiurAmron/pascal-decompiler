@@ -1,5 +1,8 @@
 # Standalone Rust test alignment proposal
 
+Historical: 787 of the 796 pairs below now have fully compatible tests. See
+[the census section](rust-porting-todo.md#standalone-test-census).
+
 This source review covers all 796 partially compatible pairs in the
 [standalone test census](rust-test-census.tsv): 468 Python core cases and 328
 Python extra cases. Each pair is listed once, in the order of the Python rows.

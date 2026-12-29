@@ -4,6 +4,12 @@ Date: 2026-11-14. Solver shipped and byte-perfect on CRT/DOS/OVERLAY.
 Sampling floor proven. Formula blocked on S-box atoms. This file exists
 so nobody re-grinds dead ends.
 
+Status 2026-12-29: historical. A closed form was found later
+(`predict_interface_ck`), and the solver is in Rust
+(`tpdecomp/src/tpu_solver.rs`). The lists below only record what the early
+probes showed. The `build/tmp` files are gone, and the `probes/py` scripts
+are in the git history before `a81f41d00`.
+
 ## Shipped (works now)
 
 `tpdecomp/tpu_solver.py` + config `[output] solve_checksums` (default

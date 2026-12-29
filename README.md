@@ -1,9 +1,9 @@
-# tpdecomp - Turbo Pascal 5.5 and 7.0 decompiler
+# tpdecomp - Turbo Pascal 5.0, 5.5 and 7.0 decompiler
 
 `tpdecomp` reconstructs Pascal source from DOS executables (`.EXE`) and
 compiled units (`.TPU`). It can also extract units from `.TPL` libraries.
-For Turbo Pascal 7.0 executables, it can write a multi-file project, rebuild
-it with the original compiler family and compare the result with the input.
+It can write a multi-file project for an executable, rebuild it with the
+original compiler family and compare the result with the input.
 
 The goal is readable Pascal that reproduces the original bytes. Where the
 decompiler cannot safely recover a statement, it can retain assembly, raw
@@ -53,7 +53,7 @@ the input. The opt-in compiler tests also check an
 [independent Pascal control](tests/fixtures/tp55/bubble/README.md) with
 TPC 5.0 and 5.5.
 
-For a complete TP 7.0 project, use `-p`. Choose a fresh output directory.
+For a complete project, use `-p`. Choose a fresh output directory.
 `--no-ledger` skips linking so you can inspect the generated sources
 without running a DOS compiler.
 
@@ -124,7 +124,7 @@ detected stock-unit patches and `--yes` accepts them.
   conditions, loops, file I/O and runtime calls. Missing names may be
   synthesized. Types and control flow inferred from code can be ambiguous.
 - **Fallbacks:** TP 7.0 supports `asm ... end`, assembler procedures and
-  `db` data. TP 5.5 uses `inline` byte lists with disassembly comments.
+  `db` data. TP 5.0 and 5.5 use `inline` byte lists with disassembly comments.
   A project can retain an `.OBJ` or `.TPU` alongside documentary Pascal.
   Check which files actually participate in the link.
 
@@ -207,6 +207,7 @@ unused_byte_type = shortint
 word_type = auto
 drop_padding = yes
 elide_begin_end = same-line
+line_width = 100
 solve_checksums = no
 
 [compiler]
@@ -267,4 +268,4 @@ To compare the small generated programs in `corpus/synthetic`, run
 `python3 tests/native_corpus/synthetic.py`. It needs no compiler.
 
 See the [test census](docs/rust-test-census.tsv) for individual mappings
-and the [analysis log](docs/analysis-log.md) for compiler experiments.
+(without the newer Rust tests) and the [analysis log](docs/analysis-log.md) for compiler experiments.

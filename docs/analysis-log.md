@@ -13818,6 +13818,12 @@ at (8, 0) and (25, 0) throughout and are omitted.
   passed to a var string needs {$V-} (P278), and an unread parameter that
   every caller loads in AL alone is a Byte (P234). OTCHLAN.EXE,
   DIGIWARR.EXE and BOMBKI.EXE rebuilt exactly.
+- 2026-12-29 Documentation scan. In the DIGIWARR project of the standalone
+  decompiler, the call of `TPDR0C6B` (P9833) in the main program passes seven
+  pointers, `TPD1A2A` has no uses clause, and the 50 `db` rows of the units
+  are 20 `imul` rows and 30 register `mov` or `add` rows in the non-canonical
+  direction. `hot_cross` exists only in the Python decompiler. The TODO items
+  about these were removed or narrowed.
 - 2026-12-27 Squashed history: entries of this date for DIGIWARR.EXE
   and BUBBLE.EXE name the squashed commit that contains each measured change.
   Their figures were measured on the original commits, so a checkout of

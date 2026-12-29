@@ -3,31 +3,17 @@
 Only actionable items may be placed or remain here.
 No explanations, finished items or narration shall be placed here.
 
-### BUBBLE.EXE
+### Turbo Pascal 5.x
 
 - Lift the inline code left in the 5.x probes of `synthetic_tp5.json`,
   first the forms that drop far calls.
 - Recover the procedures of P314, which fall back to a byte listing.
 - Reduce the 5.5 System calls left inline in `RUNTIME.EXE`.
-- Make `recompiles_native_pre_entry_wrappers_without_python` find
-  `SYSTEMALIAS.TPU`.
 
 ### 1. DIGIWARR disasm
 
-- Teach the unit conversion gates the {$G+} frame spellings
-  (enter/leave, push-imm, imul-imm, sar/ror/rol-imm, bt*) alongside the 8086
-  ones, so 0BB0/0176 keep their headers instead of declining to BASM (`enter
-  2,0` still declines: its locals AboveBp break the frame model). Retire
-  `hot_cross` procedure sharpening once the gates land (P9833's 7-pointer guess
-  sharpens today with no call evidence; procedures already need hot_cross).
-- Spell 286 BASM forms as instructions instead of db data when the emitted file
-  carries {$G+} (enter/leave, push-imm, imul-imm, sar/ror/rol-imm, bt*),
-  verified against the ledger (DIGIWARR carries {$G+}, the old games do not).
-  Plain `enter` conflicts with the procedure-frame model and must decline; it is
-  the only excluded form.
-- Gate parked-entry function sharpening on a result-using call site (P9833's
-  7-pointer guess sharpens today with no call evidence; procedures already need
-  hot_cross).
+- Lift the `imul` rows left as `db` data in TPD0176 and the register copies
+  in the non-canonical direction beside them.
 - Keep the byte-perfect DIGIWARR instruction counts in
   `rebuilds_raw_digiwarr_byte_for_byte` moving toward zero. Check the
   four isolated Word resets in P03B8/P04B3 and the DX-first Port write
@@ -36,6 +22,9 @@ No explanations, finished items or narration shall be placed here.
 
 ### 2. General
 
+- Regrade or drop `docs/rust-test-census.tsv` (1,723 Rust rows, 3,115 tests).
+- Make `recompiles_native_pre_entry_wrappers_without_python` find
+  `SYSTEMALIAS.TPU`.
 - Remove the 4,781 assembly instructions left in the probe programs.
 - Check `tools/tpc-aot` synthetic link bytes and compare whole-sweep times
   for `tools/tpc-static`, `tools/tpc-aot` and stock emu2.
@@ -56,11 +45,6 @@ No explanations, finished items or narration shall be placed here.
   the procedure and main use different `$G` epilogues.
 - Probe forged TPU record and table accesses against real declarations and
   relocation records before lifting them to Pascal.
-- Drop guest-host implementation uses edges the guest's emitted source never
-  references (DIGIWARR TPD1A2A names TPD0176 but calls nothing from it; no
-  relocation backs it): the artifact edge defeats init-order prediction, so
-  the evidence declines there. Gate on a byte-identical link; the main uses
-  order stays data-pinned, only synthetic unit edges go (vision_uses_order).
 
 ## Future work (parked)
 
@@ -70,7 +54,6 @@ No explanations, finished items or narration shall be placed here.
   blocked).
 - Rule the $D+ follower values (debug-table offsets, readable live;
   $D- run law does not apply; all TPL units are $D-).
-- Handle TP 5.5 inputs (separate toolchain, separate System layout).
 - Lift cross-unit calls with arguments through callee TPU param decls
   (rows decline them to asm; zero cases in BOMBKI units).
 - Place kept-but-clusterless TPU sections (main-only-referenced sit at cum per

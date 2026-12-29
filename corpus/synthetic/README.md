@@ -14,7 +14,7 @@ decompilers. Unlike the other corpus files, their sources are known.
   that no other synthetic program reaches. `P296` to `P321` are Turbo
   Pascal 5.5 programs, one code shape each, named in the comment of each
   source. `5.0/` repeats those whose own code differs under TPC 5.0. Most
-  keep their statements in a procedure `Run`, because the first 5.5 pipeline
+  keep their statements in a procedure `Run`, because the first 5.x pipeline
   only lifted a main body of plain calls. `P296`, `P301` and `P304` have statements
   in main. `tests/native_corpus/synthetic.py --tp5` checks these programs.
 
