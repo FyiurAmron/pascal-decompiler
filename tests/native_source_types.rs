@@ -67,12 +67,24 @@ fn other_uses_keep_the_byte() {
         ("  B0100 := 1;\n  if B0100 <> 0 then Exit;\n", "  ReadLn(B0100);\n"),
         // Nothing sets it, or nothing tests it.
         ("  B0100 := 0;\n  if B0100 <> 0 then Exit;\n", ""),
-        ("  B0100 := 0;\n  B0100 := 1;\n", ""),
+        ("  B0100 := 1;\n", ""),
     ] {
         let source = unit("  B0100: Byte;\n", "", "", body);
         let main = format!("begin\n{main}end.\n");
         assert_eq!(refined(source.clone(), &main), (source, main));
     }
+}
+
+#[test]
+fn unread_bytes_are_flags_beside_a_flag_or_with_both_values() {
+    let stores = "  B0100 := 0;\n  B0101 := 1;\n  B0103 := 1;\n  B0104 := 1;\n";
+    let globals = "  B0100: Byte;\n  B0101: Byte;\n  F0102: Byte;\n  B0103: Byte;\n  B0104: Byte;\n";
+    let (text, _) = refined(unit(globals, "", "", stores), "begin\nend.\n");
+    assert!(text.contains("  B0100 := False;\n  B0101 := True;\n  B0103 := 1;\n  B0104 := 1;\n"), "{text}");
+    // A Boolean at the next address.
+    let known = globals.replace("F0102: Byte", "B0102: Boolean");
+    let (text, _) = refined(unit(&known, "", "", stores), "begin\nend.\n");
+    assert!(text.contains("  B0103 := True;\n  B0104 := True;\n"), "{text}");
 }
 
 #[test]

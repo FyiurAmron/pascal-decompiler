@@ -628,7 +628,8 @@ fn root(parents: &mut [usize], mut node: usize) -> usize {
 }
 
 /// Bytes that only hold 0 and 1 and are only tested against 0, including the
-/// fields of records. A flag can pass through parameters and copies, so
+/// fields of records. A global that nothing reads needs a flag beside it, or a
+/// run of such bytes that holds both values: a 1 alone can be a number. A flag can pass through parameters and copies, so
 /// connected variables change together.
 fn flags(model: &Model) -> Vec<Vec<Edit>> {
     static STORE: LazyLock<Regex> = LazyLock::new(|| regex(r"^ := ([01])(?:;|\s+(?:else|end|until)\b)"));
@@ -638,10 +639,16 @@ fn flags(model: &Model) -> Vec<Vec<Edit>> {
     static TEST: LazyLock<Regex> = LazyLock::new(|| regex(r"^ (=|<>) 0(?:\)|;|\s+(?:then|do|else|end)\b)"));
     static BEFORE: LazyLock<Regex> = LazyLock::new(|| regex(r"(?:\(|\b(?:if|while|until)\s+|:= )$"));
     let array_of = |kind: &str| kind.strip_suffix(" of Byte").filter(|kind| kind.starts_with("array[")).map(str::to_owned);
+    let mut globals: HashMap<(usize, usize), i64> = HashMap::new();
     // A variable or a record field, with the span of each use.
     let mut nodes: Vec<(Declared, Option<Vec<(usize, Range<usize>)>>)> = model.variables().filter(|(_, declared, _)| {
         matches!(declared.kind.as_str(), "Byte" | "ShortInt" | "Boolean") || array_of(&declared.kind).is_some()
     }).map(|(name, declared, scope)| {
+        if scope.is_none() && declared.slot.is_none() && recovered(name) {
+            if let Some(address) = name.strip_prefix('B').and_then(|name| i64::from_str_radix(name, 16).ok()) {
+                globals.insert((declared.file, declared.span.start), address);
+            }
+        }
         let array = array_of(&declared.kind).is_some();
         let uses = model.uses(name, scope).into_iter().map(|(file, at)| {
             let end = at + name.len();
@@ -685,10 +692,13 @@ fn flags(model: &Model) -> Vec<Vec<Edit>> {
     }
     let mut parents: Vec<_> = (0..nodes.len()).collect();
     let mut links = Vec::new();
+    // The address of each unread byte or known flag, and the values it shows.
+    let mut unread: Vec<(i64, usize, [bool; 2])> = Vec::new();
     for (node, (declared, uses)) in nodes.iter().enumerate() {
         let known = declared.kind == "Boolean";
         let row = &mut rows[node];
         row.valid &= uses.is_some();
+        let (mut stores, mut values) = (0, [known; 2]);
         for (file, span) in uses.iter().flatten() {
             let (file, start, end) = (*file, span.start, span.end);
             let code = &model.blanks[file];
@@ -706,6 +716,8 @@ fn flags(model: &Model) -> Vec<Vec<Edit>> {
                 (row.set, row.tested) = (true, true);
                 row.edits.push(Edit::new(file, start - 8..end + 1, designator.into()));
             } else if let Some(store) = STORE.captures(after) {
+                stores += 1;
+                values[usize::from(&store[1] == "1")] = true;
                 let value = if &store[1] == "1" { "True" } else { "False" };
                 row.set |= value == "True";
                 row.edits.push(Edit::new(file, end + 4..end + 5, value.into()));
@@ -730,8 +742,19 @@ fn flags(model: &Model) -> Vec<Vec<Edit>> {
                 }
             }
         }
+        if let Some(&address) = globals.get(&(declared.file, declared.span.start)) {
+            if known || stores > 0 && uses.as_ref().is_some_and(|uses| uses.len() == stores) {
+                unread.push((address, node, values));
+            }
+        }
     }
     for node in arguments.into_values() { rows[node].valid = false }
+    unread.sort_unstable();
+    for run in unread.chunk_by(|left, right| left.0 + 1 == right.0) {
+        if (0..2).all(|value| run.iter().any(|row| row.2[value])) {
+            for &(_, node, _) in run { (rows[node].set, rows[node].tested) = (true, true) }
+        }
+    }
     for (left, right) in links {
         let (left, right) = (root(&mut parents, left), root(&mut parents, right));
         parents[left] = right;
