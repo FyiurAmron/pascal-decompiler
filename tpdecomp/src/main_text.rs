@@ -598,7 +598,7 @@ mod plain_otchlan_metrics {
         let emission = reconstruct_main_70_with_splice_and_progress(
             raw, Path::new("OTCHLAN.EXE"), true, None, None, pre_entry_unit_splice_enabled(), None,
         ).unwrap();
-        assert!(emission.source.contains("procedure TPD_CODE_PREFIX_00(A0: string);"));
+        assert!(emission.source.contains("procedure P0005(A0: string);"));
         let plain = asm_group_metrics(raw).unwrap();
         // The leading dead Write pays for its literal and the ASM run
         // after the entry label.
@@ -634,8 +634,10 @@ fn reconstruct_main_70_with_splice_and_progress(
     raw: &[u8], path: &Path, comments: bool, symbols: Option<&crate::toolchain::SystemSymbols>,
     bundle: Option<&MainBundleSymbols>, splice_main: bool, progress: Option<&mut dyn FnMut(&str)>,
 ) -> Result<MainEmission, String> {
-    reconstruct_main_using_prefix_policy(raw, MainRequest::Source { path, bundle },
-        comments, symbols, splice_main, progress, false)
+    let mut emission = reconstruct_main_using_prefix_policy(raw, MainRequest::Source { path, bundle },
+        comments, symbols, splice_main, progress, false)?;
+    crate::source_names::present(&mut emission.source);
+    Ok(emission)
 }
 
 /// Decode the main block and its procedures. `splice_main` off, and the

@@ -297,7 +297,7 @@ fn monstra_body_has_no_asm_statements() {
 
     let text = source(MONSTRA, "MONSTRA.TPU");
     assert_eq!(code_ratio(&text).1, 0);
-    assert!(!regex::Regex::new(r"\bgoto L[0-9A-F]{4};").unwrap().is_match(&text));
+    assert!(!regex::Regex::new(r"\bgoto \w+;").unwrap().is_match(&text));
 }
 
 #[test]

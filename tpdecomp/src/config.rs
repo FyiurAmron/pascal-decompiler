@@ -92,6 +92,8 @@ pub struct Config {
     pub word_type: WordType,
     pub drop_padding: bool,
     pub elide_begin_end: Elide,
+    /// Column at which the sources of a program wrap.
+    pub line_width: usize,
     pub solve_checksums: bool,
     pub toolchains: Vec<&'static str>,
 }
@@ -101,7 +103,7 @@ impl Default for Config {
         Self {
             comments: true, system_names: true, scalar_bytes: true, conservative_bytes: false,
             unused_byte_type: "shortint", word_type: WordType::Auto, drop_padding: true, elide_begin_end: Elide::SameLine,
-            solve_checksums: false, toolchains: DEFAULT_TOOLCHAINS.to_vec(),
+            line_width: 100, solve_checksums: false, toolchains: DEFAULT_TOOLCHAINS.to_vec(),
         }
     }
 }
@@ -214,6 +216,9 @@ impl Config {
                         "same-line" => Elide::SameLine,
                         _ => return Err(error("[output] elide_begin_end must be one of none, next-line, same-line")),
                     },
+                    "line_width" => config.line_width = value()?.trim().parse().ok()
+                        .filter(|width| (60..=crate::source_types::LINE_CAP).contains(width))
+                        .ok_or_else(|| error("[output] line_width must be a number from 60 to 126"))?,
                     _ => return Err(error(&format!("unknown key [output] {key}"))),
                 }
             }

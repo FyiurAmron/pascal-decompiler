@@ -240,8 +240,8 @@ mod crt {
 
         let main = &direct.sources["OTCHLAN"];
         assert!(direct.sources["TPD0D57"].contains("function P66A7(A0: Word): Word;"));
-        assert_eq!(main.lines().filter(|line| line.contains("P66A7(") && line.contains(":=")).count(), 22);
-        assert!(main.contains("G5888 := TPD0D57.P66A7(2) + 16;"));
+        assert_eq!(main.split(";\n").filter(|text| text.contains("P66A7(") && text.contains(":=")).count(), 22);
+        assert!(main.contains("G5888 := P66A7(2) + 16;"));
         assert!(main.contains("G58A8 := G58A8 - P66A7(100);"));
         assert_eq!(main.matches("G58A8 := 1000;").count(), 2);
 
@@ -308,11 +308,11 @@ mod crt {
         let host = &sources["TPD0D57.PAS"];
         assert!(!host.contains("Full reconstruction parked"));
         assert!(host.contains("function P6877(A0: string; A1: string): Word;"));
-        assert!(host.contains("G16E2: array[1..30] of T16E2; { ds:16E2h }"));
+        assert!(host.contains("G16E2: array[1..50] of T16E2; { ds:16E2h }"));
         assert!(!host.contains("G174A: string[100]; { ds:174Ah }"));
         assert!(host.contains("G5870: Integer; { ds:5870h }"));
         assert!(host.contains("G586E: Word; { ds:586Eh }"));
-        assert!(host.contains("G00C4: array[0..1] of Integer absolute System.RandSeed;"));
+        assert!(host.contains("RandSeed := ") && !host.contains("absolute System.RandSeed"));
 
         let guest = &sources["TPD17C6.PAS"];
         assert!(!guest.contains("Full reconstruction parked"));

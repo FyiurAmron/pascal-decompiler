@@ -210,8 +210,24 @@ def compare_fields(python, rust, notes, joins=False):
     return worse
 
 
+def planned_names(text):
+    """Undo the names that only Rust gives.
+
+    Python numbers the program's routines in address order, and its labels
+    have the prefix `L`.
+    """
+    text = re.sub(r"\bLbl(?=[0-9A-F]{4,}\b)", "L", text)
+    if not re.search(r"(?m)^program ", strip(text)):
+        return text
+    declared = re.findall(r"(?m)^(?:procedure|function|constructor|destructor) (?:\w+\.)?(P[0-9A-F]{4}(?:_Main)?)\b", text)
+    for index, name in enumerate(sorted(set(declared))):
+        text = re.sub(rf"(?<!\bTPD[0-9A-F]{{4}}\.)\b{name}\b", f"TPD_CODE_PREFIX_{index:02X}", text)
+    return text
+
+
 def compare(python, rust, companions=frozenset()):
     """Return (notes, worse) for one pair of Pascal sources."""
+    rust = planned_names(rust)
     if python == rust:
         return set(), []
     notes, worse = set(), []

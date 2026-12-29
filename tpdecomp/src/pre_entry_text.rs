@@ -509,11 +509,11 @@ mod native_otchlan_piece_coverage {
         let source = crate::main_text::reconstruct_main_70(
             include_bytes!("../../corpus/OTCHLAN.EXE"), std::path::Path::new("OTCHLAN.EXE"), true,
         ).unwrap();
-        let piece = Regex::new(r"\bTPD_CODE_PREFIX_([0-9A-F]{2})\b").unwrap();
+        let piece = Regex::new(r"\bP([0-9A-F]{4})\b").unwrap();
         let mut declarations = HashSet::new();
         let mut references = HashSet::new();
         for line in source.lines() {
-            let names = piece.captures_iter(line).map(|name| u8::from_str_radix(&name[1], 16).unwrap());
+            let names = piece.captures_iter(line).map(|name| u16::from_str_radix(&name[1], 16).unwrap());
             if line.starts_with("procedure ") || line.starts_with("function ") {
                 declarations.extend(names);
             } else {
@@ -1454,11 +1454,11 @@ mod raw_parameter_tests {
         // Six bytes pushed, RET 2. A0 is the destination at BP+6.
         let source = render(b"\x55\x89\xe5\xc4\x7e\x06\xa4\x5d\xc2\x02\0\
                               \x55\x89\xe5\x1e\x57\x50\xe8\xec\xff\x5d\xc3");
-        assert!(source.contains("function TPD_CODE_PREFIX_00(A1: Word): string;"));
+        assert!(source.contains("function P0000(A1: Word): string;"));
         assert!(source.contains("les di, [bp + 6]"));
-        assert!(source.contains("procedure TPD_CODE_PREFIX_01;"));
+        assert!(source.contains("procedure P000B;"));
         assert!(source.contains("push ds") && source.contains("push di") && source.contains("push ax"));
-        assert!(source.contains("call near ptr TPD_CODE_PREFIX_00"));
+        assert!(source.contains("call near ptr P0000"));
     }
 
     #[test]
@@ -1473,10 +1473,10 @@ mod raw_parameter_tests {
             let source = render(prefix);
             // A value string would make TPC add a copy to the listed one.
             assert!(!source.contains(&format!("string[{cap}]")), "{source}");
-            assert!(source.contains("procedure TPD_CODE_PREFIX_00(A0: Word; A1: Word);"), "{source}");
+            assert!(source.contains("procedure P0000(A0: Word; A1: Word);"), "{source}");
             assert_eq!(source.matches("cmp al,").count(), 1);
             assert_eq!(source.matches("rep movsb").count(), 1);
-            assert!(source.contains("call near ptr TPD_CODE_PREFIX_00"));
+            assert!(source.contains("call near ptr P0000"));
         }
     }
 

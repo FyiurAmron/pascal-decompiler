@@ -72,6 +72,15 @@ fn synthetic_main_programs_reconstruct() {
     });
 }
 
+/// The program's routines in address order. A build option moves them.
+fn routines(main: &str) -> Vec<String> {
+    let header = regex::Regex::new(r"(?m)^(?:procedure|function) (P[0-9A-F]{4})\b").unwrap();
+    let mut names: Vec<_> = header.captures_iter(main).map(|found| found[1].to_owned()).collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
 fn body(name: &str) -> String {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let path = root.join("corpus/synthetic/small").join(name).with_extension("EXE");
@@ -92,16 +101,17 @@ fn indexed_strings_and_initialized_buffers() {
             let project = reconstruct_exe_bundle_without_ledger(&raw, &path, root, symbols.as_ref()).unwrap();
             let source = &project.sources["A6.PAS"];
             assert!(!source.contains("F0052:"), "typed constants already shift the globals");
+            let names = routines(source);
             for line in [
                 "A1[L258] := UpCase(A1[L258]);",
-                "TPD_CODE_PREFIX_02 := A1;",
+                &format!("{} := A1;", names[2]),
                 "B0070: array[97..122] of Byte;",
                 "for B008E := 97 to 122 do",
                 "B0070[B008E] := B008E - 97;",
-                "TPD_CODE_PREFIX_01(G0090, 120);",
+                &format!("{}(G0090, 120);", names[1]),
                 "C000A: string[5] = 'abc';",
                 "C0010: Word = 7;",
-                "G0090 := TPD_CODE_PREFIX_02(G0090) + C000A;",
+                &format!("G0090 := {}(G0090) + C000A;", names[2]),
                 "Inc(C0010);",
                 "Move(B0070, C0002, 8);",
                 "FillChar(B0070, 26, 0);",
@@ -147,8 +157,8 @@ fn zero_based_loop_writes_initialized_integers() {
 fn synthetic_statements_match_their_sources() {
     for (name, statements) in [
         ("M01", &["G0050 := Copy(G0150, 1, 3);"][..]),
-        ("N15", &["procedure TPD_CODE_PREFIX_00(var A0: Integer; A1: Word);",
-            "{$R+} A0 := A0 + A1; {$R-}", "TPD_CODE_PREFIX_00(Integer(F0050), 3);"]),
+        ("N15", &["procedure P0008(var A0: Integer; A1: Word);",
+            "{$R+} A0 := A0 + A1; {$R-}", "P0008(Integer(F0050), 3);"]),
         ("N16", &["L256[A0] := 'a';"]),
         ("M19", &["ArrF0050: array[1..5] of Integer absolute F0050;", "{$R+} ArrF0050[G005A] := 1; {$R-}"]),
         ("M20", &["ArrL10: array[1..5] of Integer absolute L10;", "{$R+} ArrL10[A0] := 1; {$R-}"]),
@@ -156,13 +166,13 @@ fn synthetic_statements_match_their_sources() {
         ("M02", &["G0050 := G0050 + G0150;"]),
         // A string argument and a sum of a variable and a literal.
         ("N03", &["WriteLn(G0052 + G0152);"]),
-        ("N04", &["procedure TPD_CODE_PREFIX_00(A0: string);", "WriteLn(A0);", "TPD_CODE_PREFIX_00(G0052 + 'a');"]),
+        ("N04", &["procedure P0000(A0: string);", "WriteLn(A0);", "P0000(G0052 + 'a');"]),
         // A procedure calls a later one.
-        ("M29", &["procedure TPD_CODE_PREFIX_01; forward;", "TPD_CODE_PREFIX_01;", "WriteLn('a');", "TPD_CODE_PREFIX_00;"]),
+        ("M29", &["procedure P000F; forward;", "P000F;", "WriteLn('a');", "P0000;"]),
         // An assembler procedure has no frame.
-        ("M40", &["procedure TPD_CODE_PREFIX_00; assembler;", "TPD_CODE_PREFIX_00;"]),
+        ("M40", &["procedure P0000; assembler;", "P0000;"]),
         // A Crt procedure takes Byte arguments in `al`.
-        ("M22", &["GotoXY(1, 2);", "ClrScr;", "TPD_CODE_PREFIX_00;"]),
+        ("M22", &["GotoXY(1, 2);", "ClrScr;", "P0000;"]),
         ("N32", &["ReadLn(L256);", "WriteLn(L256);"]),
         // A value parameter is changed and tested like a local.
         ("M44", &["repeat", "Dec(A0);", "until A0 = 0;"]),
@@ -171,45 +181,45 @@ fn synthetic_statements_match_their_sources() {
         // Real globals, parameters, results, literals and Write formats.
         ("M05", &["G0050: Real; { ds:0050h }", "if G0050 > 1.5 then Halt;"]),
         ("M06", &["G0050 := G0050 * 2.0;"]),
-        ("M18", &["function TPD_CODE_PREFIX_00(A0: Real): Real;", "TPD_CODE_PREFIX_00 := A0 / 2.0;",
-            "WriteLn(TPD_CODE_PREFIX_00(1.0):4:1);"]),
-        ("N07", &["TPD_CODE_PREFIX_00 := A0 / 2.0 + 1.0;", "if TPD_CODE_PREFIX_00(2.0) > 1.5 then Halt;"]),
+        ("M18", &["function P0000(A0: Real): Real;", "P0000 := A0 / 2.0;",
+            "WriteLn(P0000(1.0):4:1);"]),
+        ("N07", &["P0000 := A0 / 2.0 + 1.0;", "if P0000(2.0) > 1.5 then Halt;"]),
         ("N13", &["G0054: Real; { ds:0054h }", "if G0054 > 1.5 then Halt;"]),
-        ("N30", &["procedure TPD_CODE_PREFIX_00(A0: Real);", "WriteLn(A0);", "TPD_CODE_PREFIX_00(1.5);"]),
+        ("N30", &["procedure P0000(A0: Real);", "WriteLn(A0);", "P0000(1.5);"]),
         // Value parameters are written and passed in an expression.
         ("M07", &["WriteLn(A0);"]),
         ("N20", &["WriteLn(A0, A1);"]),
-        ("N31", &["if A0 > 0 then begin", "WriteLn(A0);", "TPD_CODE_PREFIX_00(A0 - 1);"]),
+        ("N31", &["if A0 > 0 then begin", "WriteLn(A0);", "P0000(A0 - 1);"]),
         // A while loop tests a local against a parameter.
         ("M28", &["L2 := A0;", "while L2 < A1 do Inc(L2);", "WriteLn(L2);"]),
         // A var parameter is read and written through es:[di].
-        ("M08", &["procedure TPD_CODE_PREFIX_00(var A0: Word);", "A0 := A0 + 1;",
-                  "TPD_CODE_PREFIX_00(Word(F0050));"]),
+        ("M08", &["procedure P0000(var A0: Word);", "A0 := A0 + 1;",
+                  "P0000(Word(F0050));"]),
         // A var Byte read only for its length, passed a literal, is a const string.
-        ("M30", &["procedure TPD_CODE_PREFIX_00(const A0: string; var A1: Word);", "A1 := Length(A0);",
-                  "TPD_CODE_PREFIX_00('ab', G0052);", "WriteLn(G0052);"]),
+        ("M30", &["procedure P0000(const A0: string; var A1: Word);", "A1 := Length(A0);",
+                  "P0000('ab', G0052);", "WriteLn(G0052);"]),
         // A value open array is one parameter; TPC copies it again.
-        ("N23", &["TA3Word = array[0..2] of Word;", "procedure TPD_CODE_PREFIX_00(A0: array of Word);",
-                  "WriteLn(High(A0));", "TPD_CODE_PREFIX_00(TA3Word(F0052));"]),
+        ("N23", &["TA3Word = array[0..2] of Word;", "procedure P0000(A0: array of Word);",
+                  "WriteLn(High(A0));", "P0000(TA3Word(F0052));"]),
         // A value record is declared, and TPC copies it again.
         ("N22", &["TREC11 = record", "F0000: Integer;", "F0002: array[0..8] of Byte;",
-                  "procedure TPD_CODE_PREFIX_00(A0: TREC11);", "WriteLn(A0.F0000);",
-                  "TPD_CODE_PREFIX_00(V0052_TREC11);"]),
+                  "procedure P0000(A0: TREC11);", "WriteLn(A0.F0000);",
+                  "P0000(V0052_TREC11);"]),
         // A record passed by address ends before Input, so it is no Text.
         // A var or record argument of another type is a typecast of the
         // same size or an absolute alias.
         ("M34", &["V0052_LongInt: LongInt absolute G0052;", "A0 := 131073;",
-                  "TPD_CODE_PREFIX_00(V0052_LongInt);", "WriteLn(G0052);"]),
-        ("N24", &["M0000 := A0;", "G0052.TPD_CODE_PREFIX_00(2);", "WriteLn(G0052.M0000);"]),
+                  "P0000(V0052_LongInt);", "WriteLn(G0052);"]),
+        ("N24", &["M0000 := A0;", "G0052.P0000(2);", "WriteLn(G0052.M0000);"]),
         // A function result tests a Byte parameter against a range.
-        ("M15", &["TPD_CODE_PREFIX_00 := A0 in [97..102];"]),
+        ("M15", &["P0000 := A0 in [97..102];"]),
         ("M27", &["PHeapWord = ^Word;", "V0050_PHeapWord: PHeapWord absolute G0050;",
                   "New(V0050_PHeapWord);", "V0050_PHeapWord^ := 5;", "Dispose(V0050_PHeapWord);"]),
         ("N35", &["TBits8 = set of 0..7;", "V0053_TBits8 := [0, 2];",
                   "if B0052 in V0053_TBits8 then WriteLn(B0052);"]),
         // A nested procedure goes inside its owner and reads its local.
-        ("M14", &["procedure TPD_CODE_PREFIX_01;", "L2: Integer;", "procedure TPD_CODE_PREFIX_00;", "Inc(L2);",
-                  "L2 := 0;", "TPD_CODE_PREFIX_00;", "WriteLn(L2);"]),
+        ("M14", &["procedure P0015;", "L2: Integer;", "procedure P0000;", "Inc(L2);",
+                  "L2 := 0;", "P0000;", "WriteLn(L2);"]),
         // A Byte parameter selects a case.
         ("M16", &["case A0 of", "1: Write('a');", "2: Write('b');", "else Write('c');"]),
         // String expressions of the main block, also in a comparison.
@@ -230,32 +240,32 @@ fn synthetic_statements_match_their_sources() {
         ("N08", &["G0052: SearchRec; { ds:0052h }", "WriteLn(G0052.Name);", "FindNext(G0052);", "if G0052.Size > 5 then Halt;"]),
         ("N12", &["G0050: Registers; { ds:0050h }", "G0050.AH := 9;", "Intr(33, G0050);"]),
         // A global passed to a `var S: string` parameter is a string.
-        ("N36", &["G0050: string; { ds:0050h }", "TPD_CODE_PREFIX_00(G0050);"]),
+        ("N36", &["G0050: string; { ds:0050h }", "P0002(G0050);"]),
         // A Crt function result is a condition and a Write argument.
         ("M23", &["ClrScr;", "WriteLn('a');", "if KeyPressed then WriteLn(ReadKey);"]),
         // A function result is assigned by name: Boolean, Byte and LongInt.
-        ("M37", &["function TPD_CODE_PREFIX_00: Boolean;", "TPD_CODE_PREFIX_00 := True;"]),
-        ("M38", &["function TPD_CODE_PREFIX_00: Byte;", "TPD_CODE_PREFIX_00 := 99;"]),
-        ("N14", &["function TPD_CODE_PREFIX_00(A0: Integer): LongInt;", "TPD_CODE_PREFIX_00 := 1;",
-            "end else TPD_CODE_PREFIX_00 := A0 * TPD_CODE_PREFIX_00(A0 - 1);"]),
+        ("M37", &["function P0000: Boolean;", "P0000 := True;"]),
+        ("M38", &["function P0000: Byte;", "P0000 := 99;"]),
+        ("N14", &["function P0000(A0: Integer): LongInt;", "P0000 := 1;",
+            "end else P0000 := A0 * P0000(A0 - 1);"]),
         // A LongInt value parameter is one slot. N30 above keeps its Real.
-        ("N29", &["function TPD_CODE_PREFIX_00(A0: LongInt): LongInt;", "TPD_CODE_PREFIX_00 := A0 * 2;",
-            "WriteLn(TPD_CODE_PREFIX_00(3));"]),
-        ("M17", &["procedure TPD_CODE_PREFIX_00(A0: LongInt);", "if A0 > 5 then WriteLn(A0);",
-            "TPD_CODE_PREFIX_00(70000);"]),
+        ("N29", &["function P0000(A0: LongInt): LongInt;", "P0000 := A0 * 2;",
+            "WriteLn(P0000(3));"]),
+        ("M17", &["procedure P0000(A0: LongInt);", "if A0 > 5 then WriteLn(A0);",
+            "P0000(70000);"]),
         // LongInt products, compares and differences in dx:ax.
         ("N34", &["G0056 := G0052 * 3;", "if G0052 > G0056 then WriteLn(G0052 - G0056);"]),
-        ("N18", &["TPD_CODE_PREFIX_00 := 1;", "end else TPD_CODE_PREFIX_00 := TPD_CODE_PREFIX_00(A0 - 1);", "Delay(1);"]),
+        ("N18", &["P0000 := 1;", "end else P0000 := P0000(A0 - 1);", "Delay(1);"]),
         // A product of a parameter, and a loop on a Boolean function.
-        ("M09", &["TPD_CODE_PREFIX_00 := A0 * 2;"]),
+        ("M09", &["P0000 := A0 * 2;"]),
         // A caller widens the result with `cwd`, so it is an Integer.
-        ("M10", &["function TPD_CODE_PREFIX_00(A0: Integer): Integer;", "if A0 < 2 then begin",
-            "TPD_CODE_PREFIX_00 := 1;", "end else TPD_CODE_PREFIX_00 := TPD_CODE_PREFIX_00(A0 - 1) * A0;"]),
-        ("M37", &["L0028:", "if not TPD_CODE_PREFIX_00 then goto L0028;"]),
+        ("M10", &["function P0000(A0: Integer): Integer;", "if A0 < 2 then begin",
+            "P0000 := 1;", "end else P0000 := P0000(A0 - 1) * A0;"]),
+        ("M37", &["Lbl0028:", "if not P0000 then goto Lbl0028;"]),
         // Results other than Word are read in the main block.
-        ("M38", &["B0052 := TPD_CODE_PREFIX_00;"]),
-        ("N14", &["WriteLn(TPD_CODE_PREFIX_00(5));"]),
-        ("N26", &["TPD_CODE_PREFIX_00 := Length(A0);", "WriteLn(TPD_CODE_PREFIX_00('ab'));"]),
+        ("M38", &["B0052 := P0000;"]),
+        ("N14", &["WriteLn(P0000(5));"]),
+        ("N26", &["P0000 := Length(A0);", "WriteLn(P0000('ab'));"]),
         // An overflow check keeps the sum, under its own `{$Q+}`.
         ("M21", &["{$Q+} A0 := A0 + 1; {$Q-}", "WriteLn(A0);"]),
     ] {
@@ -409,9 +419,10 @@ fn byte_function_reads_keys_into_a_char_local() {
     for build in ["7.0d", "7.0g", "7.0r"] {
         let bundle = large(build, "A4");
         let main = &bundle.sources["A4.PAS"];
-        for line in ["function TPD_CODE_PREFIX_01(A0: string; A1: Byte): Byte;", "L259: Char;",
-            "L259 := ReadKey;", "if L260 < A1 then Inc(L260);", "TPD_CODE_PREFIX_01 := L260;",
-            "if TPD_CODE_PREFIX_01('ab', 4) = 2 then Sound(440);"] {
+        let menu = &routines(main)[1];
+        for line in [&format!("function {menu}(A0: string; A1: Byte): Byte;"), "L259: Char;",
+            "L259 := ReadKey;", "if L260 < A1 then Inc(L260);", &format!("{menu} := L260;"),
+            &format!("if {menu}('ab', 4) = 2 then Sound(440);")] {
             assert!(main.lines().any(|text| text.trim() == line), "{build}: {line}\n{main}");
         }
     }
@@ -423,7 +434,7 @@ fn g_plus_main_reads_constants_pushed_as_bytes() {
     // with `push imm8`.
     let bundle = large("7.0g", "A4");
     let main = &bundle.sources["A4.PAS"];
-    for line in ["G0056: string[40]; { ds:0056h }", "TPD_CODE_PREFIX_00(1, 1, 40, 10);",
+    for line in ["G0056: string[40]; { ds:0056h }", "P0000(1, 1, 40, 10);",
         "G0084 := Random(100) + 1;", "ReadLn(G0056);", "ReadLn(G0084);"] {
         assert!(main.lines().any(|text| text.trim() == line), "{line}\n{main}");
     }
@@ -500,9 +511,9 @@ fn program_methods_use_their_implicit_receiver() {
         assert!(main.contains("= object") && !main.contains("  asm"), "{main}");
         let statements = if name == "N24" {
             // METHOD and GLOBAL are byte-identical.
-            ["M0000 := A0;", "G0052.TPD_CODE_PREFIX_00(2);", "WriteLn(G0052.M0000);"]
+            ["M0000 := A0;", "G0052.P0000(2);", "WriteLn(G0052.M0000);"]
         } else {
-            ["constructor O0002.", "G005E.TPD_CODE_PREFIX_01;", "WriteLn(M0000);"]
+            ["constructor O0002.", "G005E.P0025;", "WriteLn(M0000);"]
         };
         for text in statements { assert!(main.contains(text), "{text}\n{main}"); }
     }
@@ -519,7 +530,7 @@ fn a_setter_without_a_matching_field_read_stays_a_procedure() {
     raw[read + 1] += 2;
     let bundle = reconstruct_exe_bundle_without_ledger(&raw, &path, root, symbols.as_ref()).unwrap();
     let main = &bundle.sources["N24.PAS"];
-    assert!(!main.contains("= object") && main.contains("procedure TPD_CODE_PREFIX_00"), "{main}");
+    assert!(!main.contains("= object") && main.contains("procedure P0000"), "{main}");
 }
 
 #[test]

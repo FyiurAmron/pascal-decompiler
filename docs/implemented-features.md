@@ -2610,3 +2610,12 @@ one workspace level below the accumulator.
   recreates and unit qualifiers of unique names are dropped. `System.RandSeed`
   is used directly, and blocks around one statement lose `begin` and `end`.
   Pins in `tests/native_source_types.rs`.
+  A byte local that is only set to 0 behind enough unused bytes is a string
+  that the program clears, and a local array of strings takes a filler of
+  whole elements. TPC 5.0, 5.5, 7.0 and 7.01 compile both spellings alike.
+- The finished sources get their last names and line breaks
+  (`tpdecomp/src/source_names.rs`, `tpdecomp/src/source_wrap.rs`). Routines of
+  the main program are named `Pxxxx` by code offset, with the suffix `_Main`
+  beside an equal unit name, and labels are named `Lblxxxx`. Lines wrap at
+  `line_width` columns, except assembly, comments, table rows and units that
+  follow the line table of a TPU.

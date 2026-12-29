@@ -5,13 +5,15 @@
 //! use in view, the low bound and the variables beside it can be told apart.
 //! The addresses of all declarations stay the same.
 
-pub use crate::source_types::WordRules;
+use std::collections::HashSet;
+use std::ops::Range;
 use std::sync::LazyLock;
 
 use indexmap::IndexMap;
 use regex::Regex;
 
-use crate::source_types::{apply, recovered, regex, Edit, Model, HEADER, LINE_CAP};
+pub use crate::source_types::WordRules;
+use crate::source_types::{apply, recovered, regex, Edit, Model, Scope, HEADER, LINE_CAP};
 
 /// Arrays of smaller elements fill most gaps by chance.
 const TELLING_SIZE: i64 = 8;
@@ -20,7 +22,7 @@ struct Declaration {
     name: String,
     address: i64,
     kind: String,
-    line: std::ops::Range<usize>,
+    line: Range<usize>,
 }
 
 struct Cell {
@@ -88,7 +90,7 @@ fn filler(lines: &mut String, mut start: i64, end: i64, comments: bool) {
 }
 
 /// Drop a declaration, and the `var` that it leaves empty.
-pub(crate) fn without_declaration(text: &str, line: std::ops::Range<usize>) -> std::ops::Range<usize> {
+pub(crate) fn without_declaration(text: &str, line: Range<usize>) -> Range<usize> {
     if text[..line.start].ends_with("\nvar\n") && !text[line.end..].starts_with("  ") {
         return line.start - 4..line.end;
     }
@@ -276,64 +278,166 @@ pub(crate) fn local_size(kind: &str) -> Option<i64> {
     }
 }
 
-/// Drop unused fillers that the compiler's own alignment recreates.
-/// A local is named by its offset.
-fn drop_local_padding(sources: &mut IndexMap<String, String>) {
+/// A named local, which its name places in the frame, and the unused fillers
+/// before it. The last one of a routine has no name and holds the final fillers.
+struct Local {
+    name: String,
+    kind: String,
+    size: Option<i64>,
+    line: Range<usize>,
+    offset: Option<i64>,
+    /// The offset that the locals before the fillers reach.
+    from: Option<i64>,
+    fillers: Vec<(Range<usize>, Option<i64>)>,
+}
+
+/// Where a local of `size` bytes behind the offset `from` ends.
+fn placed(from: i64, size: i64) -> i64 {
+    if size > 1 { (from + size + 1) & !1 } else { from + size }
+}
+
+fn locals(model: &Model, scope: &Scope) -> Vec<Local> {
     static LINE: LazyLock<Regex> = LazyLock::new(|| regex(r"^  (\w+): ([^;{]+);\n$"));
-    if sources.values().any(|source| source.contains("{$A-") || source.contains(",A-")) { return }
+    let mut out: Vec<Local> = Vec::new();
+    let mut at = scope.range.start;
+    let mut fillers: Vec<(Range<usize>, Option<i64>)> = Vec::new();
+    for line in model.texts[scope.file][scope.range.clone()].split_inclusive('\n') {
+        let span = at..at + line.len();
+        at = span.end;
+        let last = line == "begin\n" || line.starts_with("label ");
+        // An overlay takes no storage.
+        if !last && line.contains(" absolute ") && line.ends_with(";\n") { continue }
+        let row = LINE.captures(line).filter(|_| !last);
+        let (name, kind) = row.map_or_else(Default::default, |row| (row[1].to_owned(), row[2].to_owned()));
+        let size = local_size(&kind);
+        if name.starts_with("Pad") && scope.names.contains_key(&name) && model.uses(&name, Some(scope)).is_empty() {
+            fillers.push((span, size));
+            continue;
+        }
+        let offset = crate::frame_layout::declared_depth(&name, &kind);
+        // Named locals and fillers tile the frame.
+        let tiled = || fillers.iter().try_fold(offset? - size?, |from, filler| Some(from - filler.1?));
+        let from = out.last().and_then(|before| before.offset).or_else(tiled);
+        out.push(Local { name, kind, size, line: span, offset, from, fillers: std::mem::take(&mut fillers) });
+        if last { break }
+    }
+    out
+}
+
+fn remove_fillers(model: &Model, scope: &Scope, fillers: &[(Range<usize>, Option<i64>)]) -> Option<Vec<Edit>> {
+    // The last filler can also be the last declaration.
+    let whole = without_declaration(model.texts[scope.file], fillers.first()?.0.start..fillers.last()?.0.end);
+    Some(vec![Edit::new(scope.file, whole, String::new())])
+}
+
+/// Drop unused fillers that the compiler's own alignment recreates.
+fn drop_local_padding(sources: &mut IndexMap<String, String>) {
+    if unaligned(sources) { return }
     let model = Model::new(sources);
     let mut groups = Vec::new();
     for scope in &model.scopes {
-        let mut at = scope.range.start;
-        // The offset that the last named local reaches, and the fillers since.
-        let mut reached: Option<i64> = None;
-        let mut fillers: Vec<std::ops::Range<usize>> = Vec::new();
-        let mut filled = Some(0);
-        let mut one_byte = false;
-        let removal = |fillers: &[std::ops::Range<usize>]| {
-            let first = fillers.first()?.start;
-            let last = fillers.last()?.end;
-            // The last filler can also be the last declaration.
-            let whole = without_declaration(model.texts[scope.file], first..last);
-            Some(vec![Edit::new(scope.file, whole, String::new())])
-        };
-        for line in model.texts[scope.file][scope.range.clone()].split_inclusive('\n') {
-            let span = at..at + line.len();
-            at = span.end;
-            if line == "begin\n" || line.starts_with("label ") {
+        for local in locals(&model, scope) {
+            let fillers = &local.fillers;
+            if local.name.is_empty() {
                 // The frame itself ends at an even offset.
-                if filled == Some(1) && reached.is_some_and(|from| from % 2 != 0) { groups.extend(removal(&fillers)) }
-                break;
-            }
-            if line.contains(" absolute ") && line.ends_with(";\n") { continue }
-            let row = LINE.captures(line);
-            let name = row.as_ref().map_or("", |row| row.get(1).unwrap().as_str());
-            if name.starts_with("Pad") && scope.names.contains_key(name) && model.uses(name, Some(scope)).is_empty() {
-                fillers.push(span);
-                let size = row.as_ref().and_then(|row| local_size(&row[2]));
-                one_byte = size == Some(1);
-                filled = filled.zip(size).map(|(sum, size)| sum + size);
+                if matches!(fillers[..], [(_, Some(1))]) && local.from.is_some_and(|from| from % 2 != 0) {
+                    groups.extend(remove_fillers(&model, scope, fillers));
+                }
                 continue;
             }
-            let offset = name.strip_prefix('L').and_then(|digits| digits.parse::<i64>().ok());
-            let size = row.as_ref().and_then(|row| local_size(&row[2]));
-            if let (Some(offset), Some(size), Some(filled)) = (offset, size, filled) {
-                // Named locals and fillers tile the frame.
-                let from = reached.unwrap_or(offset - size - filled);
-                let placed = |from: i64| if size > 1 { (from + size + 1) & !1 } else { from + size };
-                if placed(from) == offset {
-                    groups.extend(removal(&fillers));
-                } else if one_byte && placed(offset - size - 1) == offset {
-                    groups.extend(removal(&fillers[fillers.len() - 1..]));
-                }
+            let (Some(offset), Some(size), Some(from)) = (local.offset, local.size, local.from) else { continue };
+            // The last filler can be alignment even if the others are not.
+            let Some(before) = fillers.iter().rev().skip(1).map(|filler| filler.1).sum::<Option<i64>>() else { continue };
+            if placed(from, size) == offset {
+                groups.extend(remove_fillers(&model, scope, fillers));
+            } else if matches!(fillers.last(), Some((_, Some(1)))) && placed(from + before, size) == offset {
+                groups.extend(remove_fillers(&model, scope, &fillers[fillers.len() - 1..]));
             }
-            reached = offset;
-            fillers.clear();
-            filled = Some(0);
-            one_byte = false;
         }
     }
     apply(sources, groups);
+}
+
+fn unaligned(sources: &IndexMap<String, String>) -> bool {
+    sources.values().any(|source| source.contains("{$A-") || source.contains(",A-"))
+}
+
+/// Give the unused bytes before a local to that local.
+fn absorb_fillers(sources: &mut IndexMap<String, String>) {
+    // A range check depends on the declared bounds.
+    if unaligned(sources) || sources.values().any(|source| source.contains("{$R+}") || source.contains(",R+")) { return }
+    let model = Model::new(sources);
+    let mut groups = Vec::new();
+    for scope in &model.scopes {
+        let rows = locals(&model, scope);
+        for (index, local) in rows.iter().enumerate() {
+            let (Some(offset), Some(from), false) = (local.offset, local.from, local.fillers.is_empty()) else { continue };
+            let next = rows.get(index + 1).map_or("", |row| &row.kind);
+            let before = index.checked_sub(1).map_or("", |index| &rows[index].kind);
+            groups.extend(longer_array(&model, scope, local, from, offset)
+                .or_else(|| cleared_string(&model, scope, local, from, offset, [before, next])));
+        }
+    }
+    apply(sources, groups);
+}
+
+/// A filler that holds whole elements of the array behind it. The first
+/// element is the deepest one, so only the high bound changes.
+fn longer_array(model: &Model, scope: &Scope, local: &Local, from: i64, offset: i64) -> Option<Vec<Edit>> {
+    static ARRAY: LazyLock<Regex> = LazyLock::new(|| regex(r"^array\[(\d+)\.\.(\d+)\] of ([\w\[\]]+)$"));
+    let row = ARRAY.captures(&local.kind)?;
+    let (low, high): (i64, i64) = (row[1].parse().ok()?, row[2].parse().ok()?);
+    let size = local_size(&row[3]).filter(|&size| size >= TELLING_SIZE)?;
+    let count = (offset - from) / size;
+    if count <= high - low + 1 || placed(from, count * size) != offset { return None }
+    let code = &model.blanks[scope.file];
+    if !model.uses(&local.name, Some(scope)).iter().all(|&(_, at)| code[at + local.name.len()..].starts_with('[')) {
+        return None;
+    }
+    let mut edits = remove_fillers(model, scope, &local.fillers)?;
+    let kind = format!("array[{low}..{}] of {}", low + count - 1, &row[3]);
+    edits.push(Edit::new(scope.file, local.line.clone(), format!("  {}: {kind};\n", local.name)));
+    Some(edits)
+}
+
+/// A byte that is only set to 0, at the far end of unused bytes. TPC clears a
+/// string through its length byte.
+fn cleared_string(
+    model: &Model, scope: &Scope, local: &Local, from: i64, offset: i64, beside: [&str; 2],
+) -> Option<Vec<Edit>> {
+    static CLEAR: LazyLock<Regex> = LazyLock::new(|| regex(r"^ := (0)(?:;| else\b)"));
+    let uses = model.uses(&local.name, Some(scope));
+    if local.kind != "Byte" || offset % 2 != 0 || uses.is_empty() { return None }
+    let mut edits = Vec::new();
+    for (file, at) in uses {
+        let end = at + local.name.len();
+        let value = CLEAR.captures(&model.blanks[file][end..])?.get(1)?.range();
+        edits.push(Edit::new(file, end + value.start..end + value.end, "''".into()));
+    }
+    // Strings lie at even offsets. Prefer the type of a string beside it.
+    let start = from + from % 2;
+    let room = offset - start;
+    let slot = |kind: &str| element_size(kind).filter(|_| kind.starts_with("string")).map(|size| (size + 1) & !1);
+    let kind = match beside.into_iter().find(|kind| slot(kind).is_some_and(|slot| room % slot == 0)) {
+        Some(kind) => kind.to_owned(),
+        None if room >= 256 => "string".into(),
+        None if room >= 4 => format!("string[{}]", room - 1),
+        None => return None,
+    };
+    // The rest keeps the names of the fillers.
+    let mut names = local.fillers.iter().map(|(line, _)| {
+        let line = &model.texts[scope.file][line.clone()];
+        line.split(':').next().unwrap_or(line)
+    });
+    let mut lines = String::new();
+    if start > from { lines.push_str(&format!("{}: Byte;\n", names.next()?)) }
+    match room - slot(&kind)? {
+        0 => {}
+        rest => lines.push_str(&format!("{}: array[0..{}] of Byte;\n", names.next()?, rest - 1)),
+    }
+    lines.push_str(&format!("  {}: {kind};\n", local.name));
+    edits.push(Edit::new(scope.file, local.fillers.first()?.0.start..local.line.end, lines));
+    Some(edits)
 }
 
 /// Drop the unit before a name that only one unit declares.
@@ -345,9 +449,12 @@ fn drop_qualifiers(sources: &mut IndexMap<String, String>) {
         for found in NAME.captures_iter(code) {
             let (whole, name) = (found.get(0).unwrap(), &found[2]);
             let routine = model.routines.iter().find(|routine| routine.name == *name);
+            // A unit cannot see the routines of the program.
+            let visible = |of: usize| of == file || !model.texts[of].contains("\nprogram ") && !model.texts[of].starts_with("program ");
+            let homes: HashSet<usize> = routine.into_iter().flat_map(|routine| &routine.headers)
+                .map(|row| row.0).filter(|&of| visible(of)).collect();
             let owner = match (routine, model.globals.get(name)) {
-                (Some(routine), None) if routine.headers.iter().all(|row| row.0 == routine.headers[0].0) =>
-                    routine.headers[0].0,
+                (Some(_), None) if homes.len() == 1 => *homes.iter().next().unwrap(),
                 (None, Some(declared)) if recovered(name) => declared.file,
                 _ => continue,
             };
@@ -398,7 +505,18 @@ pub fn refine(sources: &mut IndexMap<String, String>, rules: WordRules) {
     place_overlays(sources);
     extend_arrays(sources);
     crate::source_types::refine_types(sources, rules);
+    let width = crate::config::active().line_width;
+    crate::source_conditions::join(sources, width);
+    absorb_fillers(sources);
     drop_local_padding(sources);
+    crate::source_names::name_all_routines(sources);
     drop_qualifiers(sources);
+    sources.values_mut().for_each(crate::source_names::name_labels);
     wrap_headers(sources);
+    for source in sources.values_mut() {
+        // Such a unit follows the line table of its TPU.
+        if crate::ledger::tpu_symbols_source(source).is_none() {
+            *source = crate::source_wrap::wrap(source, width);
+        }
+    }
 }

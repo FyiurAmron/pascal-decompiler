@@ -42,10 +42,10 @@ No explanations, finished items or narration shall be placed here.
   gotos of the author (see the log of 2026-12-28).
 - Retype the arguments that still need a cast: fields of indexed records
   (`Word(G46D0[A0].F0000)`) and the elements of G3F82.
-- Wrap source lines at about 100 columns.
-- Merge the remaining filler locals into the variables that they belong to.
-- Name main routines by code offset like unit routines, and give labels a
-  prefix that locals do not use.
+- Find owners for the 93 filler locals that are left. Removing any one of
+  them changes the EXE.
+- Name local string arrays by decimal frame offset like the other locals
+  (`L692` lies at 1682).
 
 ### 3. General
 

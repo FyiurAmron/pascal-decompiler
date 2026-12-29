@@ -131,8 +131,8 @@ pub(crate) fn recover(
     let (records, constants, run_ranges) = tile_gaps(segment, &spans, &relocations, system)
         .map_err(|start| (start, "tiling"))?;
     let starts: Vec<_> = spans.iter().map(|span| span.0).collect();
-    let names: IndexMap<_, _> = starts.iter().enumerate()
-        .map(|(index, &start)| (start, format!("TPD_CODE_PREFIX_{index:02X}"))).collect();
+    let names: IndexMap<_, _> = starts.iter()
+        .map(|&start| (start, crate::source_names::planned_routine(start))).collect();
     let mut plan = LinkedUnitPlan {
         code: LinkedCode { size, spans, chunks: Vec::new() },
         init: None, startup: None, starts: starts.clone(), entries: names.clone(), records, constants, run_ranges,

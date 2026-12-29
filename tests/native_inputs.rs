@@ -2103,7 +2103,7 @@ fn recompiles_native_pre_entry_wrappers_without_python() {
     };
     let original = compile_make(&build, "NATIVE").unwrap();
     let source = reconstruct_main_70(&original["NATIVE.EXE"], Path::new("NATIVE.EXE"), true).unwrap();
-    assert!(source.contains("procedure TPD_CODE_PREFIX_00;"));
+    assert!(source.contains("procedure P0000;"));
     let sources = [("NATIVE".into(), source)].into_iter().collect();
     let rebuilt = compile_make(&CompilerBuild { sources: &sources, ..build }, "NATIVE").unwrap();
     let first = parse_mz_bytes(&original["NATIVE.EXE"]).unwrap();
@@ -2123,7 +2123,9 @@ fn recompiles_native_pre_entry_wrappers_without_python() {
         ), directive, opening, closing))].into_iter().collect();
         let original = compile_make(&CompilerBuild { sources: &parameterized, ..build }, "NATIVE").unwrap();
         let source = reconstruct_main_70(&original["NATIVE.EXE"], Path::new("NATIVE.EXE"), false).unwrap();
-        assert!(source.contains("procedure TPD_CODE_PREFIX_00(A0: Word);"), "{source}");
+        // The literal lies before the procedure that names it.
+        let start = if opening.contains("'pool'") { 5 } else { usize::from(opening.contains("''")) };
+        assert!(source.contains(&format!("procedure P{start:04X}(A0: Word);")), "{source}");
         let sources = [("NATIVE".into(), source)].into_iter().collect();
         let rebuilt = compile_make(&CompilerBuild { sources: &sources, ..build }, "NATIVE").unwrap();
         assert_eq!(original["NATIVE.EXE"], rebuilt["NATIVE.EXE"]);
@@ -2152,7 +2154,7 @@ fn recompiles_native_pre_entry_wrappers_without_python() {
 
     // Whole procedures let TPC regenerate the stack check. Verify the
     // checked image directly, then exercise the raw symbolic wrapper too.
-    assert!(source.contains("procedure TPD_CODE_PREFIX_00;\nbegin"), "{source}");
+    assert!(source.contains("procedure P0000;\nbegin"), "{source}");
     let sources = [
         ("NATIVE".into(), source),
         ("SYSTEMAL".into(), "unit SystemAlias;\ninterface\nimplementation\nend.\n".into()),

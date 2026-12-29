@@ -153,6 +153,8 @@ fn config_rejects_typos_and_bad_values() {
         ("[output]\ncomments = maybe\n", "must be a boolean"),
         ("[output]\ncomments =\n    no\n", "must be a boolean"),
         ("[output]\nelide_begin_end = yes\n", "must be one of"),
+        ("[output]\nline_width = 127\n", "must be a number from 60 to 126"),
+        ("[output]\nline_width = wide\n", "must be a number from 60 to 126"),
         ("[output]\nunused_byte_type = signed\n", "must be one of"),
         ("[compiler]\ntoolchains = 7.05\n", "unknown toolchain '7.05'"),
         ("[compiler]\ntoolchains = 7.01\n    7.0\n", "unknown toolchain"),

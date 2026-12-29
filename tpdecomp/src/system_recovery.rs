@@ -474,8 +474,8 @@ fn restore_pointer_prefix(
         .map(|owner| format!("TPD{owner:04X}"));
     for &(at, paragraph, offset) in &system.pointers {
         let target = if paragraph == image.cs {
-            let index = own.iter().position(|span| span.0 == offset)?;
-            format!("TPD_CODE_PREFIX_{index:02X}")
+            own.iter().find(|span| span.0 == offset)?;
+            crate::source_names::planned_routine(offset)
         } else {
             let unit = format!("TPD{paragraph:04X}");
             let name = format!("P{offset:04X}");

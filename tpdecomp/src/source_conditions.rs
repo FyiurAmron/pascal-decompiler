@@ -3,14 +3,10 @@
 //! TPC 5.5 and 7.01 emit the same code for `if A then begin if B then S end`
 //! and for `if A and B then S`, except where the inner one has an `else`.
 
-use std::collections::HashSet;
-
 use indexmap::IndexMap;
 
+use crate::ledger::tpu_symbols_source;
 use crate::source_types::blank;
-
-/// A joined line does not get longer than this.
-const WIDTH: usize = 100;
 
 /// The condition as an operand of `and`, or None if it is not simple text.
 fn operand(condition: &str) -> Option<String> {
@@ -47,7 +43,7 @@ fn guard(line: &str) -> Option<(usize, &str, &str)> {
 }
 
 /// The line and the number of lines that the `if` at `at` joins into.
-fn joined(lines: &[String], at: usize) -> Option<(String, usize)> {
+fn joined(lines: &[String], at: usize, width: usize) -> Option<(String, usize)> {
     let (indent, outer, "begin") = guard(&lines[at])? else { return None };
     let (inner_indent, inner, rest) = guard(lines.get(at + 1)?)?;
     if inner_indent != indent + 2 { return None }
@@ -70,19 +66,19 @@ fn joined(lines: &[String], at: usize) -> Option<(String, usize)> {
     };
     if !closes(lines.get(last + 1), indent) { return None }
     let text = format!("{:indent$}if {} and {} then {rest}", "", operand(outer)?, operand(inner)?);
-    (text.len() <= WIDTH).then_some((text, last))
+    (text.len() <= width).then_some((text, last))
 }
 
-/// Join the conditions of all sources except those with `fixed` lines.
-pub(crate) fn join(sources: &mut IndexMap<String, String>, fixed: &HashSet<String>) {
+/// Join the conditions of all sources that do not follow the line table of a TPU.
+pub(crate) fn join(sources: &mut IndexMap<String, String>, width: usize) {
     // Complete evaluation computes both conditions of an `and`.
     if sources.values().any(|source| source.contains("$B+") || source.contains(",B+")) { return }
-    for (_, source) in sources.iter_mut().filter(|(name, _)| !fixed.contains(*name)) {
+    for source in sources.values_mut().filter(|source| tpu_symbols_source(source).is_none()) {
         let mut lines: Vec<String> = source.split('\n').map(str::to_owned).collect();
         let mut changed = false;
         // From the end, so that inner pairs are joined first.
         for at in (0..lines.len()).rev() {
-            let Some((text, last)) = joined(&lines, at) else { continue };
+            let Some((text, last)) = joined(&lines, at, width) else { continue };
             for line in &mut lines[at + 2..=last.max(at + 1)] {
                 if line.starts_with("  ") { line.drain(..2); }
             }
@@ -101,10 +97,7 @@ mod tests {
 
     fn after(source: &str) -> String {
         let mut sources = IndexMap::from([("P.PAS".to_owned(), source.to_owned())]);
-        let original = sources.clone();
-        join(&mut sources, &HashSet::from(["P.PAS".to_owned()]));
-        assert_eq!(sources, original);
-        join(&mut sources, &HashSet::new());
+        join(&mut sources, 100);
         sources.swap_remove("P.PAS").unwrap()
     }
 

@@ -225,6 +225,8 @@ toolchains = 7.01, 7.0
   fully Pascal source.
 - `elide_begin_end` controls single-statement blocks: `none`, `next-line`
   or `same-line`.
+- `line_width` is the column at which the sources of an EXE project wrap
+  (default 100). A unit that follows the line table of its TPU keeps its lines.
 - `solve_checksums` is the library default. The CLI applies the TPU policy
   above.
 - `toolchains` lists the compilers to try for TP 7.x project links, in order.

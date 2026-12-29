@@ -15,22 +15,22 @@ fn digiwarr_main_shell_procedures_keep_headers() {
     }
     let bundle = digiwarr_source_plan();
     let headers: Vec<_> = bundle.sources["DIGIWARR.PAS"].lines().filter(|line| {
-        line.starts_with("procedure TPD_CODE_PREFIX") || line.starts_with("function TPD_CODE_PREFIX")
+        line.starts_with("procedure ") || line.starts_with("function ")
     }).collect();
     assert_eq!(headers, [
-        "procedure TPD_CODE_PREFIX_00;",
-        "procedure TPD_CODE_PREFIX_01;",
-        // 02 through 05 are nested in 06 and take its frame as their link.
-        "procedure TPD_CODE_PREFIX_06;",
-        "procedure TPD_CODE_PREFIX_02(A0: Word; A1: Word; A2: Byte);",
-        "procedure TPD_CODE_PREFIX_03(A0: Integer; A1: Integer; A2: string);",
-        "function TPD_CODE_PREFIX_04: Byte;",
-        "procedure TPD_CODE_PREFIX_05;",
-        "procedure TPD_CODE_PREFIX_07;",
-        "procedure TPD_CODE_PREFIX_08;",
-        "procedure TPD_CODE_PREFIX_09;",
-        "procedure TPD_CODE_PREFIX_0B;",
-        "procedure TPD_CODE_PREFIX_0A(A0: Byte; A1: string);",
+        "procedure P000D;",
+        "procedure P0133;",
+        // P01A9 through P0601 are nested in P08A3 and take its frame as their link.
+        "procedure P08A3;",
+        "procedure P01A9(A0: Word; A1: Word; A2: Byte);",
+        "procedure P0285(A0: Integer; A1: Integer; A2: string);",
+        "function P02F2: Byte;",
+        "procedure P0601;",
+        "procedure P0F18;",
+        "procedure P1128;",
+        "procedure P1195;",
+        "procedure P160B;",
+        "procedure P128C(A0: Byte; A1: string);",
     ]);
     let main = &bundle.sources["DIGIWARR.PAS"];
     for line in ["while Length(L258) < 30 do L258 := 'd' + L258;",
@@ -125,8 +125,8 @@ fn bare_piece_call_across_label_declines() {
     } else {
         assert_eq!(mode, "1");
         // The final case arm returns to the loop after the call.
-        assert!(text.contains("      119: TPD_CODE_PREFIX_01;\n    end;\n  until False;\n"));
-        assert!(!text.contains("call TPD_CODE_PREFIX_01"));
+        assert!(text.contains("      119: P0133;\n    end;\n  until False;\n"));
+        assert!(!text.contains("call P0133"));
     }
 }
 
@@ -274,7 +274,8 @@ fn shifted_dispatch_follows_the_guarded_calls_and_keeps_child_arguments() {
 #[test]
 fn packed_byte_copy_preserves_the_row() {
     let unit = &digiwarr_source_plan().sources["TPD0176.PAS"];
-    assert!(unit.contains("Rows[ShortInt(L1)].F8 := Grid9130R413C0D9443.Rows[ShortInt(L1)].F7;"));
+    assert!(unit.contains(concat!("  Grid9130R413C0D9443.Rows[ShortInt(L1)].F8 :=\n",
+        "                  Grid9130R413C0D9443.Rows[ShortInt(L1)].F7;")));
 }
 
 #[test]
@@ -346,7 +347,7 @@ fn saved_record_encloses_typed_reads_and_coordinate_retries() {
         "Read(Typed138, Rows[Cells[1]]);",
         "if (A1_P9FE5 = 255) or (A2_P9FE5 = 255) then",
         "until (Cells[752] in [0..B04CD]) and (Cells[754] in [0..B04CD]) and",
-        "in [0, 5..7, 14, 18, 22, 26]);",
+        "Word((@Cells[754])^)] in\n        [0, 5..7, 14, 18, 22, 26]);",
     ] {
         assert!(body.contains(line), "{line}");
     }
@@ -384,7 +385,7 @@ fn kept_system_refs_ratchet() {
 #[test]
 fn nested_character_call_and_command_line_indices() {
     let main = &digiwarr_source_plan().sources["DIGIWARR.PAS"];
-    assert_eq!(main.matches("  TPD_CODE_PREFIX_0A(").count(), 13);
+    assert_eq!(main.matches("  P128C(").count(), 13);
     assert!(main.contains("G04B2 := P4C9F(False, False);"));
     assert!(main.contains("G04BB := P4C9F(False, False);"));
     assert!(main.contains("L1666: array[0..767] of Byte;"));
@@ -395,7 +396,7 @@ fn nested_character_call_and_command_line_indices() {
     }
     assert!(main.contains("P9FE5(L6419, L6420, L6421, L6422, L6423, L6424, L6425);"));
     assert!(main.contains("P9FE5(255, 255, 255, 255, 255, 255, 255);"));
-    assert!(main.contains("TPD_CODE_PREFIX_02(A0, A1, Ord(A2[L257]));"));
+    assert!(main.contains("P01A9(A0, A1, Ord(A2[L257]));"));
     assert_eq!(main.matches("Val(ParamStr(1), L2, L4);").count(), 2);
     assert_eq!(main.matches("if ParamCount > ").count(), 4);
 }
@@ -485,8 +486,8 @@ fn harvested_params_win_over_unanimous() {
 #[test]
 fn graphics_backedges_use_procedure_labels_across_conditionals() {
     let unit = &digiwarr_source_plan().sources["TPD0176.PAS"];
-    assert!(unit.contains("    mov ch, 14h\n    L0450:\n    mov cl, 14h\n    L0452:\n"));
-    for label in ["L0452", "L0450", "L0590", "L058E"] {
+    assert!(unit.contains("    mov ch, 14h\n    Lbl0450:\n    mov cl, 14h\n    Lbl0452:\n"));
+    for label in ["Lbl0452", "Lbl0450", "Lbl0590", "Lbl058E"] {
         assert_eq!(unit.matches(&format!("jne {label}\n")).count(), 1);
         assert_eq!(unit.matches(&format!("{label}:\n")).count(), 1);
     }
@@ -618,7 +619,7 @@ fn digiwarr_decompiles_with_pieces() {
     assert!(!text.contains("WARNING: compiler glue"));
     assert!(!text.contains("unclassified"));
     assert!(text.contains("{$G+}") && text.contains("{$S-}"));
-    assert!(text.contains("procedure TPD_CODE_PREFIX_00;"));
+    assert!(text.contains("procedure P000D;"));
     assert!(!text.contains("possible Pascal short string"));
 }
 

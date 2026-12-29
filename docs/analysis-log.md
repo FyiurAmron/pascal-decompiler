@@ -13600,6 +13600,18 @@ at (8, 0) and (25, 0) throughout and are omitted.
   P029 to P032, P101, P211, P221 and P303 have less assembly, no other
   source changes. DIGIWARR.EXE takes 14.6 s instead of 12.0 s, OTCHLAN.EXE
   4.2 s instead of 3.7 s.
+- 2026-12-29 Finished sources have final names and line breaks. A routine of
+  the program is named by its code offset (`P30E2`, with `_Main` where a unit
+  routine that it uses has the same name) and a label is `Lbl290B`. Lines
+  wrap at `[output] line_width`, 100 by default. A source that follows the
+  line table of its TPU keeps its lines. Lines above 100 columns: OTCHLAN.EXE
+  2 of 48 left, DIGIWARR.EXE 40 of 339, BUBBLE.EXE none of 17.
+- 2026-12-29 Filler locals: a Byte that is only set to 0 behind enough unused
+  bytes becomes a string set to '', and a local string array takes a filler
+  that holds whole elements. TPC 5.0, 5.5, 7.0 and 7.01 gave the same EXE for
+  both spellings in the probes. The length of such a string is a guess from
+  the strings beside it. OTCHLAN.EXE has 93 fillers instead of 110; removing
+  any one of these changes the EXE.
 - 2026-12-29 `source_conditions` joins an `if` that contains only another
   `if`. TPC 7.01 and 5.5 emit the same code for `if A then begin if B then S
   end` and `if A and B then S`; an inner `else` changes it. The rule works on

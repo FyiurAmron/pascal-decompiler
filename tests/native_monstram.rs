@@ -238,7 +238,7 @@ fn sibling_uses_placement_survives_missing_or_too_early_lines() {
 fn monstram_monstra_lifts_to_pure_pascal() {
     let source = &NAMED.sources["MONSTRA.PAS"];
     assert_eq!(tpdecomp_rs::reindent::code_ratio(source).1, 0);
-    assert!(!regex::Regex::new(r"\bgoto L[0-9A-F]{4};").unwrap().is_match(source));
+    assert!(!regex::Regex::new(r"\bgoto \w+;").unwrap().is_match(source));
     assert!(source.contains("procedure WSTEP;"));
     assert!(source.contains("ClrScr;"));
 }

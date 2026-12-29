@@ -150,14 +150,16 @@ fn whole_elements_of_a_gap_belong_to_the_array() {
     }
 }
 
+fn refined_locals(lines: &str, body: &str) -> String {
+    let (unit, _) = refined(unit("", "", lines, body), "");
+    unit.split_once("implementation\n").unwrap().1.lines()
+        .filter(|line| line.starts_with("  ") && (line.contains(": ") || line.contains(":= ''")))
+        .map(|line| line.trim().to_owned()).collect::<Vec<_>>().join(" ")
+}
+
 #[test]
 fn alignment_recreates_only_some_fillers() {
-    let locals = |lines: &str| {
-        let (unit, _) = refined(unit("", "", lines, "  Exit;\n"), "");
-        unit.split_once("implementation\n").unwrap().1.lines()
-            .filter(|line| line.starts_with("  ") && line.contains(": ")).map(|line| line.trim().to_owned())
-            .collect::<Vec<_>>().join(" ")
-    };
+    let locals = |lines: &str| refined_locals(lines, "  Exit;\n");
     // A word starts at an even offset, a byte takes the next one.
     assert_eq!(locals("  L1: Byte;\n  Pad1: Byte;\n  L4: Word;\n"), "L1: Byte; L4: Word;");
     assert_eq!(locals("  L1: Byte;\n  Pad1: Byte;\n  L3: Byte;\n"), "L1: Byte; Pad1: Byte; L3: Byte;");
@@ -166,6 +168,39 @@ fn alignment_recreates_only_some_fillers() {
     // The frame ends at an even offset.
     assert_eq!(locals("  L1: Byte;\n  Pad1: Byte;\n"), "L1: Byte;");
     assert_eq!(locals("  L2: Word;\n  Pad1: Byte;\n"), "L2: Word; Pad1: Byte;");
+}
+
+#[test]
+fn a_cleared_byte_behind_a_filler_is_a_string() {
+    let clear = |lines: &str| refined_locals(lines, "  L10 := 0;\n  L770 := 0;\n");
+    // TPC 5.0, 5.5, 7.0 and 7.01 emit the same bytes for both spellings.
+    assert_eq!(clear("  L2: Word;\n  Pad1: array[0..765] of Byte;\n  Pad2: Byte;\n  L770: Byte;\n"),
+        "L2: Word; Pad1: array[0..511] of Byte; L770: string; L770 := '';");
+    // A string beside it gives the length.
+    assert_eq!(clear("  L4: string[2];\n  Pad1: Byte;\n  Pad2: array[0..3] of Byte;\n  L10: Byte;\n  L16: string[4];\n"),
+        "L4: string[2]; L10: string[4]; L16: string[4]; L10 := '';");
+    assert_eq!(clear("  L4: Word;\n  Pad1: Byte;\n  Pad2: array[0..3] of Byte;\n  L10: Byte;\n"),
+        "L4: Word; L10: string[5]; L10 := '';");
+    // Behind an odd offset, alignment gives only one byte.
+    assert_eq!(clear("  L3: Byte;\n  Pad1: array[0..5] of Byte;\n  L10: Byte;\n  L16: string[4];\n"),
+        "L3: Byte; Pad1: Byte; L10: string[4]; L16: string[4]; L10 := '';");
+    // Any other use, or an odd offset, keeps the byte.
+    let kept = "L4: Word; Pad1: array[0..4] of Byte; L10: Byte;";
+    assert_eq!(refined_locals("  L4: Word;\n  Pad1: array[0..4] of Byte;\n  L10: Byte;\n", "  L10 := 0;\n  Inc(L10);\n"), kept);
+    let odd = "  L4: Word;\n  Pad1: array[0..5] of Byte;\n  L11: Byte;\n";
+    assert_eq!(refined_locals(odd, "  L11 := 0;\n"), "L4: Word; Pad1: array[0..5] of Byte; L11: Byte;");
+}
+
+#[test]
+fn whole_elements_of_a_local_gap_belong_to_the_array() {
+    // The name of a string array has a hexadecimal offset.
+    let lines = "  L6: Byte;\n  Pad1: array[0..9] of Byte;\n  L34: array[1..4] of string[8];\n";
+    let body = "  L34[L6] := 'x';\n";
+    assert_eq!(refined_locals(lines, body), "L6: Byte; L34: array[1..5] of string[8];");
+    // One byte too many, and a use of the whole array.
+    let long = "  L5: Byte;\n  Pad1: array[0..11] of Byte;\n  L36: array[1..4] of string[8];\n";
+    assert!(refined_locals(long, "  L36[L5] := 'x';\n").contains("array[1..4]"));
+    assert!(refined_locals(lines, "  FillChar(L34, 36, 0);\n").contains("array[1..4]"));
 }
 
 #[test]

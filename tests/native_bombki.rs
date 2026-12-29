@@ -285,7 +285,7 @@ fn large_executable_chunk_procedures_fit_metric_bombki() {
     let main = tpdecomp_rs::main_text::reconstruct_main_70(
         RAW, std::path::Path::new("BOMBKI.EXE"), true,
     ).unwrap();
-    assert!(main.contains("procedure TPD_CODE_PREFIX_00;"));
+    assert!(main.contains("procedure P073C;"));
     let costs = tpdecomp_rs::main_text::asm_group_metrics(RAW).unwrap();
     assert!(!costs.pre_entry.is_empty());
     for cost in costs.pre_entry.iter().chain(&costs.body) {
@@ -535,7 +535,7 @@ fn bombki_main_uses_follows_evidence_order() {
 #[test]
 fn bombki_has_no_gotos() {
     let bundle = bombki_default_bundle(false);
-    let goto = regex::Regex::new(r"\bgoto L[0-9A-F]{4};").unwrap();
+    let goto = regex::Regex::new(r"\bgoto Lbl[0-9A-F]{4};").unwrap();
     for (name, source) in &bundle.sources {
         assert!(!goto.is_match(source), "{name}: {:?}", goto.find(source));
     }
