@@ -993,7 +993,7 @@ fn one_sided_boolean_result_on_both_native_routes() {
     fn unit_0d57_breakout_callconds_convert() {
         for (index, arg, buffer) in [(264, 0, 288), (1576, 3, 1554)] {
             assert!(host().contains(&format!(
-                "if (G46D0[L{index}].F0006 = A{arg}) and G37AE[L{index} + 1000] and (P3645('s', L{buffer})) then begin"
+                "if (G46D0[L{index}].F0006 = A{arg}) and G37AE[L{index} + 1000] and P3645('s', L{buffer}) then begin"
             )));
         }
         assert_eq!(host().matches("or al, al").count(), 0);
@@ -1005,7 +1005,7 @@ fn one_sided_boolean_result_on_both_native_routes() {
         assert!(!text.contains("Partial reconstruction"));
         assert!(text.contains("if P3645('a', G459A[L514 - 200]) then G587C := L514;"));
         assert!(text.contains(concat!("if G37AE[L770 + 1000] and ",
-            "(not P3645('w', L768)) then ")));
+            "not P3645('w', L768) then ")));
     }
 
     #[test]
@@ -1014,10 +1014,10 @@ fn one_sided_boolean_result_on_both_native_routes() {
         assert!(unit.contains("    G37AE[L1 + 1000] := False;\n"));
         assert!(unit.contains("    G37AE[L1 + 1000] := True;\n"));
         assert_eq!(unit.matches(concat!("    if G37AE[L770 + 1000] and ",
-            "(not P3645('w', L768)) then")).count(), 3);
+            "not P3645('w', L768) then")).count(), 3);
         assert!(unit.contains("  if (G46D0[L513].F0006 = A1) and G37AE[L513 + 1000] then begin\n"));
         assert!(host().contains(concat!("  if (G46D0[L1546].F0006 = A3) and ",
-            "G37AE[L1546 + 1000] and (P3645('s', L1536)) then begin\n")));
+            "G37AE[L1546 + 1000] and P3645('s', L1536) then begin\n")));
     }
 
     #[test]
@@ -1327,8 +1327,8 @@ fn one_sided_boolean_result_on_both_native_routes() {
     fn byte_table_shapes_convert() {
         let unit = &plan().sources["TPD13ED.PAS"];
         for line in ["G37AE[L1538] := True;", "G37AE[L1544] := False;", "G37AE[L1538] := False;",
-            "if (L768[1] <> '-') and (A0) and not G37AE[L1538] then begin", "if G37AE[L1544] then begin",
-            "if (not A0) and G37AE[L1538] then begin",
+            "if (L768[1] <> '-') and A0 and not G37AE[L1538] then begin", "if G37AE[L1544] then begin",
+            "if not A0 and G37AE[L1538] then begin",
             "if (G3746[L2] < 0) and G37AE[L2] then begin",
             "  for L1 := 10 to 60 do begin\n    if G37AE[L1] then begin"] {
             assert_eq!(unit.matches(line).count(), 1, "{line}");

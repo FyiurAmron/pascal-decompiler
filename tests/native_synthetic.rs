@@ -261,7 +261,7 @@ fn synthetic_statements_match_their_sources() {
         // A caller widens the result with `cwd`, so it is an Integer.
         ("M10", &["function P0000(A0: Integer): Integer;", "if A0 < 2 then begin",
             "P0000 := 1;", "end else P0000 := P0000(A0 - 1) * A0;"]),
-        ("M37", &["Lbl0028:", "if not P0000 then goto Lbl0028;"]),
+        ("M37", &["while not P0000 do begin"]),
         // Results other than Word are read in the main block.
         ("M38", &["B0052 := P0000;"]),
         ("N14", &["WriteLn(P0000(5));"]),

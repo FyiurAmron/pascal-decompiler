@@ -1921,7 +1921,7 @@ fn preserves_folded_span_line_bytes_for_debug_relay() {
         labels: &Default::default(), procedure_starts: &Default::default(), paragraph: None,
         data_symbols: &Default::default(), data_names: &Default::default(), comments: false, assembler: true,
     }).unwrap();
-    assert_eq!(lines[0].text, "  if (Ready) and (Set) then begin");
+    assert_eq!(lines[0].text, "  if Ready and Set then begin");
     assert_eq!(lines[0].nbytes, 2);
     assert_eq!(lines[0].and_parts, ["Ready", "Set"]);
 }

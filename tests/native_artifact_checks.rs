@@ -773,7 +773,7 @@ fn cli_ratio_marks_binary_objects() {
     assert_eq!(&shim[3..6], ["3456", "/", "3456"]);
     assert_eq!(&shim[7..11], ["0", "7", "/", "7"]);
     assert_eq!(&shim[12..], ["[PAS+OBJ", "==", "System", "equiv]"]);
-    assert_eq!(&rows["BOMBKI.PAS"][..3], ["2294", "0", "100.0"]);
+    assert_eq!(&rows["BOMBKI.PAS"][..3], ["2293", "0", "100.0"]);
     assert_eq!(rows["BOMBKI.PAS"].len(), 12);
     // The linked System pairs with the original one in the same row.
     assert!(!rows.contains_key("System"));

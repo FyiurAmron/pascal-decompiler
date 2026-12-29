@@ -9,7 +9,7 @@ use crate::ledger::tpu_symbols_source;
 use crate::source_types::blank;
 
 /// The condition as an operand of `and`, or None if it is not simple text.
-fn operand(condition: &str) -> Option<String> {
+pub(crate) fn operand(condition: &str) -> Option<String> {
     let code = blank(condition);
     if code.contains(['{', ';']) { return None }
     let mut depth = 0;

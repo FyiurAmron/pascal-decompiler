@@ -7,6 +7,7 @@ use indexmap::IndexMap;
 use regex::Regex;
 
 use crate::frame_layout::{self, LocalDeclarations};
+use crate::matcher_order::{self, Cost};
 use crate::model::ParamSlotMirror;
 use crate::s4::MirrorLine;
 use crate::s1b::{Engine, Found, SpanCtx};
@@ -329,11 +330,7 @@ fn captured_row_store(body: &[MInsn], ctx: &SpanCtx, anchor: &str) -> bool {
     })
 }
 
-/// Convert one body, in both orders of matchers if the first leaves assembly.
-///
-/// `CompilerProfile::scan_before_rows` is the order that leaves less in most
-/// bodies of a version, but no order is the better one in all of them. The
-/// other order counts only where it leaves fewer instructions.
+/// Convert one body in the better order of matchers.
 pub(crate) fn convert_span(
     insns: Vec<MInsn>,
     context: SpanCtx,
@@ -346,17 +343,16 @@ pub(crate) fn convert_span(
     if origin == SpanOrigin::ForgedTpu {
         return convert_span_once(insns, context, returns, slots, comments, origin);
     }
-    let left = |span: &ConvertedSpan| span.source_ids.iter().filter(|line| line.insn.is_some()).count();
-    let mut other = context.clone();
-    other.profile.scan_before_rows ^= true;
-    let first = convert_span_once(insns.clone(), context, returns, slots.clone(), comments, origin);
-    if first.as_ref().is_ok_and(|span| left(span) == 0) {
-        return first;
-    }
-    match (first, convert_span_once(insns, other, returns, slots, comments, origin)) {
-        (Ok(first), Ok(second)) => Ok(if left(&second) < left(&first) { second } else { first }),
-        (first, second) => first.or_else(|reason| second.map_err(|_| reason)),
-    }
+    let run = |insns, context| convert_span_once(insns, context, returns, slots.clone(), comments, origin);
+    matcher_order::choose(insns, context, run, |result| {
+        let span = result.as_ref().ok()?;
+        let mut cost = Cost::default();
+        for line in &span.source_ids {
+            cost[0] += usize::from(line.insn.is_some());
+            matcher_order::add_line(&mut cost, &line.text);
+        }
+        Some((chain_temps_land(&span.engine.ctx), cost))
+    })
 }
 
 fn convert_span_once(
@@ -558,12 +554,18 @@ fn convert_span_once(
         &engine.insns, &engine.found, frame.start, frame.end, origin != SpanOrigin::ForgedTpu,
     ).ok_or("emit")?;
     let labels = span.live.clone();
-    let code_units = ctx.code_units.clone().into_iter().collect();
-    let entries = ctx.own_entries.iter()
-        .map(|(&offset, names)| (offset, names.clone().into_iter().collect())).collect();
-    let data_symbols = ctx.data_syms.iter().map(|(&offset, &segment)| (offset, segment)).collect();
-    let data_names = ctx.variables.iter()
-        .map(|(&offset, (name, _))| (offset, format!("{}{name}", ctx.prefix))).collect();
+    // Only assembly names these, and copying them takes longer than most bodies.
+    let assembly = span.operations.iter().any(|operation| matches!(operation, SpanOp::Assembler(_)));
+    let (mut code_units, mut entries) = (HashMap::new(), HashMap::new());
+    let (mut data_symbols, mut data_names) = (HashMap::new(), HashMap::new());
+    if assembly {
+        code_units.extend(ctx.code_units.iter().map(|(&segment, names)| (segment, names.clone())));
+        entries.extend(ctx.own_entries.iter()
+            .map(|(&offset, names)| (offset, names.clone().into_iter().collect())));
+        data_symbols.extend(ctx.data_syms.iter().map(|(&offset, &segment)| (offset, segment)));
+        data_names.extend(ctx.variables.iter()
+            .map(|(&offset, (name, _))| (offset, format!("{}{name}", ctx.prefix))));
+    }
     let rendered = render_span_source(&engine.insns, span, &engine.found, AssemblyContext {
         code_units: &code_units, entries: &entries, system: ctx.system_seg,
         far_names: Some(&ctx.far_names),
@@ -676,20 +678,20 @@ pub fn chain_temps_land(context: &SpanCtx) -> bool {
 /// Recover and structure a prepared linked body without crossing the Python bridge.
 /// Return the engine even on decline so callers retain its context updates.
 ///
-/// Like `convert_span`, take the order of matchers that leaves less assembly.
+/// Like `convert_span`, take the better order of matchers.
 pub fn recover_span_text(
     insns: Vec<MInsn>, context: SpanCtx,
 ) -> (Engine, Option<SpanText>) {
-    let left = |text: &SpanText| text.operations.iter().map(|operation| match operation {
-        SpanOp::Assembler(indices) => indices.len(),
-        SpanOp::Line(_) => 0,
-    }).sum::<usize>();
-    let mut other = context.clone();
-    other.profile.scan_before_rows ^= true;
-    let first = recover_span_text_once(insns.clone(), context);
-    let Some(rest) = first.1.as_ref().map(left).filter(|&rest| rest > 0) else { return first };
-    let second = recover_span_text_once(insns, other);
-    if second.1.as_ref().is_some_and(|text| left(text) < rest) { second } else { first }
+    matcher_order::choose(insns, context, recover_span_text_once, |(engine, text)| {
+        let mut cost = Cost::default();
+        for operation in &text.as_ref()?.operations {
+            match operation {
+                SpanOp::Assembler(indices) => cost[0] += indices.len(),
+                SpanOp::Line(line) => matcher_order::add_line(&mut cost, &line.text),
+            }
+        }
+        Some((chain_temps_land(&engine.ctx), cost))
+    })
 }
 
 fn recover_span_text_once(insns: Vec<MInsn>, context: SpanCtx) -> (Engine, Option<SpanText>) {
@@ -1513,7 +1515,9 @@ fn and_rewrite(
         return None;
     }
     let parts: Vec<_> = outer.iter().chain(inner).cloned().collect();
-    let conditions = parts.iter().map(|part| format!("({part})")).collect::<Vec<_>>().join(" and ");
+    let conditions = parts.iter().map(|part| {
+        crate::source_conditions::operand(part).unwrap_or_else(|| format!("({part})"))
+    }).collect::<Vec<_>>().join(" and ");
     let text = format!("{}if {conditions} then", indentation(&lines[index]));
     (text.chars().count() <= 127).then_some((end, text, parts))
 }

@@ -87,6 +87,7 @@ mod source_types;
 mod source_wrap;
 pub mod span;
 mod span_cache;
+mod matcher_order;
 pub mod span_text;
 pub mod stock_catalog;
 pub mod stock_patch;

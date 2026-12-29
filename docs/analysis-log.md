@@ -13600,6 +13600,18 @@ at (8, 0) and (25, 0) throughout and are omitted.
   P029 to P032, P101, P211, P221 and P303 have less assembly, no other
   source changes. DIGIWARR.EXE takes 14.6 s instead of 12.0 s, OTCHLAN.EXE
   4.2 s instead of 3.7 s.
+- 2026-12-29 `matcher_order` converts each body in both orders of matchers and
+  keeps the better text: less assembly, then fewer gotos, elements of untyped
+  views, and parentheses with conditions. Casts do not count: rated as a cost,
+  they chose `case L1 of 1:` over `Boolean(L1)` in BUBBLE and a byte view over
+  a record field in OTCHLAN, and neither linked exactly. BOMBKI and DIGIWARR
+  get plainer conditions, and M37 its `while` loop.
+  A mix of both orders within a body was built and removed. It cut the body
+  where both runs began a statement, reran it with the cheaper order for each
+  part, and halved a mix that did not help, up to 12 runs. With 0 and with 12
+  runs the text of OTCHLAN, DIGIWARR and all of `corpus/synthetic` was the same.
+  Bodies without assembly no longer copy the name tables: DIGIWARR takes
+  17.1 s instead of 21.8 s, and took 14.9 s before the second conversion.
 - 2026-12-29 The Integer/Word pass follows array elements and record fields
   to their declarations, grouped with the variables of the same expression.
   Default OTCHLAN output goes from 13 casts to 6. A field that needs its sign
