@@ -13600,6 +13600,13 @@ at (8, 0) and (25, 0) throughout and are omitted.
   P029 to P032, P101, P211, P221 and P303 have less assembly, no other
   source changes. DIGIWARR.EXE takes 14.6 s instead of 12.0 s, OTCHLAN.EXE
   4.2 s instead of 3.7 s.
+- 2026-12-29 `source_conditions` joins an `if` that contains only another
+  `if`. TPC 7.01 and 5.5 emit the same code for `if A then begin if B then S
+  end` and `if A and B then S`; an inner `else` changes it. The rule works on
+  the finished sources, so it does not depend on which matcher found the
+  conditions. The sources of the four programs have 5 such pairs instead of
+  21. A source laid out by the debug lines of its TPU (PRZEDM.PAS) keeps its
+  lines.
 - 2026-12-29 Would a merge of the rows and the word scan per statement beat
   the better order per body? In the 353 bodies of the corpus that convert
   in both orders and keep assembly, each instruction left by the better

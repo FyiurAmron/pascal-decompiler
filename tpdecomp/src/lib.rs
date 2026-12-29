@@ -81,6 +81,7 @@ pub mod s4;
 pub mod s5;
 pub mod s6;
 pub mod source_layout;
+mod source_conditions;
 mod source_types;
 pub mod span;
 mod span_cache;

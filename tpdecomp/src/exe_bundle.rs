@@ -204,9 +204,11 @@ fn reconstruct_bundle_plan(
 fn present_bundle(mut files: BundleFiles, rules: crate::source_types::WordRules) -> BundleFiles {
     crate::bundle_data::name_random_seed(&mut files.sources);
     crate::source_layout::refine(&mut files.sources, rules);
+    crate::source_conditions::join(&mut files.sources, &files.fixed_lines);
     if let Some(trial) = &mut files.low_prefix_trial {
         crate::bundle_data::name_random_seed(&mut trial.sources);
         crate::source_layout::refine(&mut trial.sources, rules);
+        crate::source_conditions::join(&mut trial.sources, &trial.fixed_lines);
     }
     if crate::config::active().comments {
         files
@@ -318,6 +320,7 @@ fn reconstruct_bundle_attempt(
     let mut array_copies = Vec::new();
     let mut binaries = IndexMap::new();
     let mut span_counts = std::collections::BTreeMap::new();
+    let mut fixed_lines = HashSet::new();
     let mut decoded = HashSet::new();
     let mut audits = IndexMap::<String, String>::new();
     let mut main_symbols = MainBundleSymbols::default();
@@ -858,6 +861,8 @@ fn reconstruct_bundle_attempt(
         let line_tables = tpu_dir.map(|directory| {
             crate::tpu_match::sibling_line_tables(&layout, &siblings, directory)
         }).unwrap_or_default();
+        fixed_lines.extend(line_tables.iter().filter(|(_, tables)| !tables.is_empty())
+            .map(|(paragraph, _)| format!("{}.PAS", layout.units[paragraph].0)));
         let no_tables = std::collections::BTreeMap::new();
         let mut census = std::collections::BTreeMap::new();
         if let Some(log) = &mut progress {
@@ -1551,6 +1556,9 @@ fn reconstruct_bundle_attempt(
         crate::tpu_match::name_linked_sources(&image, &layout, &siblings, directory, &mut sources, &object_entry_names)
     }).unwrap_or_default();
     for (original, renamed) in renamed_files {
+        if fixed_lines.remove(&original) {
+            fixed_lines.insert(renamed.clone());
+        }
         if let Some(count) = span_counts.remove(&original) {
             span_counts.insert(renamed, count);
         }
@@ -1559,7 +1567,7 @@ fn reconstruct_bundle_attempt(
     let changes = vote_layout.filter(|_| !votes.is_empty()).map(|(items, evidence)| evidence.select(&votes, &items))
         .filter(|(globals, slots)| !globals.is_empty() || !slots.is_empty());
     let mut files = BundleFiles {
-        sources, binaries, span_counts, pre_entry_scan, main_group_metrics, low_prefix_trial: None, placed_prefix,
+        sources, binaries, span_counts, pre_entry_scan, main_group_metrics, low_prefix_trial: None, placed_prefix, fixed_lines,
         #[cfg(all(test, not(feature = "python")))]
         standard_files: main_symbols.globals.as_ref().map(|globals| globals.standard_files.clone()),
     };

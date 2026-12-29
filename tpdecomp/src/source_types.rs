@@ -43,7 +43,7 @@ pub(crate) fn bracket_end(code: &str, open: usize) -> Option<usize> {
 }
 
 /// Blank strings and comments, keeping every byte offset.
-fn blank(text: &str) -> String {
+pub(crate) fn blank(text: &str) -> String {
     let mut out = text.as_bytes().to_vec();
     let mut at = 0;
     while at < out.len() {

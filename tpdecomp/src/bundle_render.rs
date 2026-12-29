@@ -24,6 +24,9 @@ pub struct BundleFiles {
     /// The bytes from DS:0002h that typed constants of a source declare.
     #[doc(hidden)]
     pub placed_prefix: Option<Vec<u8>>,
+    /// Sources whose lines stand where the debug lines of a TPU put them.
+    #[doc(hidden)]
+    pub fixed_lines: std::collections::HashSet<String>,
     #[cfg(all(test, not(feature = "python")))]
     pub(crate) standard_files: Option<std::collections::HashSet<i64>>,
 }
