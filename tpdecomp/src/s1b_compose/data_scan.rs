@@ -255,7 +255,7 @@ pub fn typed_files(source: &str) -> String {
     lines.join("\n")
 }
 
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

@@ -1,5 +1,3 @@
-#![cfg(not(feature = "python"))]
-
 use tpdecomp_rs::model::ParamSlotMirror;
 use tpdecomp_rs::s1b::{Engine, SpanCtx};
 use tpdecomp_rs::s6::disassemble_rs;

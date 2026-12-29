@@ -1,6 +1,6 @@
-//! Rust core and optional Python compatibility bindings for tpdecomp.
+//! Turbo Pascal decompiler library behind the `tpdecomp` command.
 
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 extern crate self as tpdecomp_rs;
 
 #[cfg(test)]
@@ -115,6 +115,3 @@ pub mod unit_text;
 pub mod value_records;
 pub mod word_signs;
 pub mod x86_ids;
-
-#[cfg(feature = "python")]
-include!("python.rs");

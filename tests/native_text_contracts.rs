@@ -1,5 +1,3 @@
-#![cfg(not(feature = "python"))]
-
 #[test]
 fn repeat_cond_text_shared() {
     use tpdecomp_rs::s1a::repeat_exit_text;

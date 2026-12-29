@@ -13,7 +13,6 @@ pub fn context(
 ) -> ProbeCtx {
     ProbeCtx {
         helper_names, span_starts, ret_bytes, cross_bytes,
-        helpers_id: 0, starts_id: 0, ret_id: 0, cross_id: None,
     }
 }
 

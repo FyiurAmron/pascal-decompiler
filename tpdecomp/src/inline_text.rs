@@ -133,7 +133,7 @@ fn flush(lines: &mut Vec<String>, indent: &str, bytes: &mut Vec<(String, String)
     lines.push(format!("{indent});"));
 }
 
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

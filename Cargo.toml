@@ -6,29 +6,23 @@ rust-version = "1.85"
 
 [lib]
 name = "tpdecomp_rs"
-crate-type = ["cdylib", "rlib"]
 path = "tpdecomp/src/lib.rs"
 
 [[bin]]
 name = "tpdecomp"
 path = "tpdecomp/src/main.rs"
 
-[features]
-default = ["python"]
-python = ["dep:pyo3"]
-
 # No [profile.release] tuning: measured 2026-11-20, thin
 # LTO plus codegen-units=1 gain ~9% wall (9.0s vs 9.9s
 # OTCHLAN) for 71s full / 58s incremental rebuilds -
 # declined for the iteration tax (see analysis log).
-# panic=abort is forbidden (catch_unwind models Python
-# try/except); target-cpu stays generic (portable CI
+# panic=abort is forbidden (tests use catch_unwind);
+# target-cpu stays generic (portable CI
 # artifacts - pass RUSTFLAGS=-Ctarget-cpu=native locally
 # for benchmarking only).
 
 [dependencies]
 capstone = { version = "0.14", default-features = false, features = ["std", "full", "arch_x86"] }
-pyo3 = { version = "0.30", optional = true, features = ["extension-module", "indexmap"] }
 memchr = "2"
 regex = "1"
 sha2 = "0.10"

@@ -1,7 +1,4 @@
 //! Small OMF writer for binary procedures accepted by Turbo Pascal's linker.
-//!
-//! Twin of `omf.py` (that file is deleted; this is the
-//! only copy).
 
 use indexmap::IndexMap;
 use std::collections::HashMap;
@@ -328,86 +325,4 @@ pub fn make_binary_object(
     }
     records.push(record(0x8A, b"\x00")?);
     Ok(records.concat())
-}
-
-#[cfg(feature = "python")]
-pub mod bridge {
-    use pyo3::prelude::*;
-
-    #[allow(clippy::too_many_arguments)]
-    #[pyfunction]
-    #[pyo3(signature = (data, public_name, chunk_size=0x400, public_offset=0, segment_relocations=None, extra_publics=None, segment_name="CODE", segment_acbp=0x28, offset_relocations=None, relative_relocations=None, data_size=0, data_offsets=None, data_segments=None, fixup_order=None))]
-    fn make_binary_object(
-        data: &[u8],
-        public_name: &str,
-        chunk_size: i64,
-        public_offset: i64,
-        segment_relocations: Option<indexmap::IndexMap<i64, Option<String>>>,
-        extra_publics: Option<indexmap::IndexMap<String, i64>>,
-        segment_name: &str,
-        segment_acbp: i64,
-        offset_relocations: Option<indexmap::IndexMap<i64, Option<String>>>,
-        relative_relocations: Option<indexmap::IndexMap<i64, Option<String>>>,
-        data_size: i64,
-        data_offsets: Option<Vec<i64>>,
-        data_segments: Option<Vec<i64>>,
-        fixup_order: Option<Vec<i64>>,
-    ) -> PyResult<Vec<u8>> {
-        super::make_binary_object(
-            data,
-            public_name,
-            chunk_size,
-            public_offset,
-            segment_relocations.unwrap_or_default(),
-            extra_publics.unwrap_or_default(),
-            segment_name,
-            segment_acbp,
-            offset_relocations.unwrap_or_default(),
-            relative_relocations.unwrap_or_default(),
-            data_size,
-            data_offsets.unwrap_or_default(),
-            data_segments.unwrap_or_default(),
-            fixup_order,
-        )
-        .map_err(|err| pyo3::exceptions::PyValueError::new_err(err.to_string()))
-    }
-
-    /// `omf._record` twin: one 16-bit OMF record with checksum.
-    #[pyfunction(name = "record")]
-    fn record_twin(
-        py: Python<'_>,
-        record_type: &Bound<PyAny>,
-        payload: &Bound<PyAny>,
-    ) -> PyResult<Py<PyAny>> {
-        let builtins = py.import("builtins")?;
-        let bytes_cls = builtins.getattr("bytes")?;
-        let ln = payload.len()?;
-        if ln > 0xFFFD {
-            return Err(pyo3::exceptions::PyValueError::new_err(
-                "OMF record payload is too large",
-            ));
-        }
-        let omf = py.import("tpdecomp.omf")?;
-        let b1 = bytes_cls.call1((pyo3::types::PyTuple::new(
-            py,
-            [record_type],
-        )?,))?;
-        let h2 = omf
-            .getattr("struct")?
-            .call_method1("pack", ("<H", ln + 1))?;
-        let header = b1.add(&h2)?;
-        let body = header.add(payload)?;
-        let total: i64 = builtins.getattr("sum")?.call1((&body,))?.extract()?;
-        let tail = bytes_cls.call1((pyo3::types::PyTuple::new(
-            py,
-            [((-total) & 0xFF).into_pyobject(py)?],
-        )?,))?;
-        Ok(header.add(payload)?.add(&tail)?.unbind())
-    }
-
-    pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-        m.add_function(wrap_pyfunction!(make_binary_object, m)?)?;
-        m.add_function(wrap_pyfunction!(record_twin, m)?)?;
-        Ok(())
-    }
 }

@@ -1,5 +1,3 @@
-#![cfg(not(feature = "python"))]
-
 fn linked_named_bombki() -> &'static tpdecomp_rs::bundle_link::VerifiedBundleLink {
     use std::path::Path;
     use std::sync::LazyLock;

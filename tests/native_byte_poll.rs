@@ -1,5 +1,3 @@
-#![cfg(not(feature = "python"))]
-
 use tpdecomp_rs::s1b::{Engine, RowVerdict, SpanCtx};
 
 #[test]

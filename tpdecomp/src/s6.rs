@@ -1,15 +1,14 @@
 //! S6 thin Capstone glue: disassemble one buffer via capstone-rs.
 //!
-//! Twin of `disasm._disassemble_py` (the uncached body): the same
-//! linear sweep over `cs_disasm_iter`, the same db-per-byte
-//! skipdata spelling, the same branch-target resolution
-//! (canonical raw decode plus the rare detail fallback).
-//! Handles live in thread-locals, built once per thread;
-//! detail stays off except on the fallback handle.
+//! The uncached body. The same linear sweep over `cs_disasm_iter`, the same
+//! db-per-byte skipdata spelling, the same branch-target resolution
+//! (canonical raw decode plus the rare detail fallback). Handles live in
+//! thread-locals, built once per thread; detail stays off except on the
+//! fallback handle.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::LazyLock;
 
 use capstone::arch::x86::{ArchMode, X86OperandType};
 use capstone::arch::ArchDetail;
@@ -75,34 +74,7 @@ impl MInsn {
     }
 }
 
-#[derive(PartialEq, Eq, Hash)]
-struct DecodeKey {
-    code: Vec<u8>,
-    base: i64,
-    relocs: Vec<i64>,
-}
-
-/// Decode a buffer into shared immutable instructions with an independent list per call.
-pub fn disassemble_shared(code: &[u8], base: i64, relocs: &HashSet<i64>) -> Vec<Arc<MInsn>> {
-    type Cache = indexmap::IndexMap<DecodeKey, Vec<Arc<MInsn>>>;
-    static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(|| Mutex::new(Cache::new()));
-    const CAPACITY: usize = 512;
-
-    let mut offsets: Vec<_> = relocs.iter().copied().collect();
-    offsets.sort_unstable();
-    let key = DecodeKey { code: code.to_vec(), base, relocs: offsets };
-    let mut cache = CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let instructions = cache.shift_remove(&key).unwrap_or_else(|| {
-        disassemble_rs(code, base, relocs).into_iter().map(Arc::new).collect()
-    });
-    if cache.len() == CAPACITY {
-        cache.shift_remove_index(0);
-    }
-    cache.insert(key, instructions.clone());
-    instructions
-}
-
-/// Python `str.strip()` also removes the four ASCII information separators.
+/// Whitespace including the four ASCII information separators.
 pub(crate) fn py_space(c: char) -> bool {
     c.is_whitespace() || matches!(c, '\x1C'..='\x1F')
 }
@@ -153,7 +125,7 @@ fn make_handle(detail: bool) -> capstone::Capstone {
 }
 
 /// The rare non-canonical-branch fallback: re-decode one raw
-/// with detail on and read groups/imm operand like `_MD`.
+/// with detail on and read groups and the immediate operand.
 fn detail_branch(raw: &[u8], addr: u64) -> (Option<i64>, Option<(i64, i64)>) {
     DETAIL.with(|cell| {
         let cs = cell.borrow();
@@ -218,7 +190,7 @@ fn emulated_x87(cs: &Capstone, code: &[u8], addr: i64, relocs: &HashSet<i64>) ->
     })
 }
 
-/// Twin of `disasm._disassemble_py`: decode one buffer.
+/// Decode one buffer.
 pub fn disassemble_rs(
     code: &[u8],
     base: i64,
@@ -316,45 +288,4 @@ fn sweep(code: &[u8], base: i64, relocs: &HashSet<i64>, x87: bool) -> Vec<MInsn>
         }
         out
     })
-}
-
-#[cfg(feature = "python")]
-pub mod bridge {
-    use pyo3::prelude::*;
-    use pyo3::types::PyBytes;
-
-    pub(crate) fn python_insns(
-        py: Python<'_>, insns: Vec<super::MInsn>,
-    ) -> PyResult<Vec<Py<PyAny>>> {
-        let cls = py.import("tpdecomp.disasm")?.getattr("Insn")?;
-        insns.into_iter().map(|insn| {
-            Ok(cls.call1((
-                insn.addr, PyBytes::new(py, &insn.raw), insn.mnemonic,
-                insn.op_str, insn.reloc, insn.branch_target, insn.far_call, insn.id,
-            ))?.unbind())
-        }).collect()
-    }
-
-    /// Twin of `disasm._disassemble_py`, returning live Insns.
-    #[pyfunction]
-    fn disassemble(
-        py: Python<'_>,
-        code: &[u8],
-        base: i64,
-        relocs: std::collections::HashSet<i64>,
-    ) -> PyResult<Vec<Py<PyAny>>> {
-        python_insns(py, super::disassemble_rs(code, base, &relocs))
-    }
-
-    /// Twin probe of `span::has_pfx` for the differential.
-    #[pyfunction]
-    fn has_pfx(raw: Vec<u8>, want: Vec<u8>) -> bool {
-        crate::span::has_pfx(&raw, &want)
-    }
-
-    pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-        m.add_function(wrap_pyfunction!(disassemble, m)?)?;
-        m.add_function(wrap_pyfunction!(has_pfx, m)?)?;
-        Ok(())
-    }
 }

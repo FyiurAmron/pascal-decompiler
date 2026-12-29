@@ -1,10 +1,8 @@
 //! System entry indexes per toolchain (call-shape measured, not parsed).
 //!
-//! Twin of `sysentries.py` (that file is deleted; this is the
-//! only copy). TPU relocs name System targets by entry index,
-//! but System's own 0x56/0x57 symbol records carry no entry
-//! link, so the map comes from compiling real calls
-//! with both toolchains.
+//! TPU relocs name System targets by entry index, but System's own
+//! 0x56/0x57 symbol records carry no entry link, so the map comes from
+//! compiling real calls with both toolchains.
 
 use indexmap::IndexMap;
 use std::sync::OnceLock;
@@ -131,49 +129,4 @@ pub fn system_data() -> IndexMap<String, IndexMap<(i64, i64), String>> {
     ]
     .into_iter()
     .collect()
-}
-
-#[cfg(feature = "python")]
-pub mod bridge {
-    use pyo3::prelude::*;
-
-    #[pyfunction]
-    fn system_entries() -> indexmap::IndexMap<String, indexmap::IndexMap<String, i64>> {
-        super::system_entries()
-    }
-
-    #[pyfunction]
-    fn system_iocheck() -> indexmap::IndexMap<String, i64> {
-        super::system_iocheck()
-    }
-
-    #[pyfunction]
-    fn system_stackcheck() -> indexmap::IndexMap<String, i64> {
-        super::system_stackcheck()
-    }
-
-    #[pyfunction]
-    fn system_arity() -> indexmap::IndexMap<
-        String,
-        indexmap::IndexMap<i64, Vec<(String, String)>>,
-    > {
-        super::system_arity()
-    }
-
-    #[pyfunction]
-    fn system_data() -> indexmap::IndexMap<
-        String,
-        indexmap::IndexMap<(i64, i64), String>,
-    > {
-        super::system_data()
-    }
-
-    pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-        m.add_function(wrap_pyfunction!(system_entries, m)?)?;
-        m.add_function(wrap_pyfunction!(system_iocheck, m)?)?;
-        m.add_function(wrap_pyfunction!(system_stackcheck, m)?)?;
-        m.add_function(wrap_pyfunction!(system_arity, m)?)?;
-        m.add_function(wrap_pyfunction!(system_data, m)?)?;
-        Ok(())
-    }
 }

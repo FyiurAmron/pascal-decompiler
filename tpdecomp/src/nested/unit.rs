@@ -515,7 +515,7 @@ pub(crate) fn scope_forwards(
     children
 }
 
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::model::ParamSlotMirror;

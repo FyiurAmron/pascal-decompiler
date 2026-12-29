@@ -10,7 +10,7 @@ use crate::s1b::{SpanCtx, VsinkVote};
 use crate::s6::MInsn;
 use crate::span_text::ConvertedSpan;
 
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 #[path = "unit_nesting.rs"]
 mod unit_nesting;
 
@@ -184,7 +184,7 @@ impl Inputs {
     }
 }
 
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 #[test]
 fn retry_reuses_only_independent_conversions() {
     let mut ctx = SpanCtx::default();

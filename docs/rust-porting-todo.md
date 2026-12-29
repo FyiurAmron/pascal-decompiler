@@ -1,8 +1,10 @@
 # Rust port history and comparison results
 
-The migration plan below is historical. Standalone Rust is the only
-active implementation. See [CONTRIBUTING.md](../CONTRIBUTING.md) for
-current policy and [TODO.md](../TODO.md) for active work.
+The port is complete. The Python decompiler ended with the tag
+`last-python`, and `first-rust-only` is the first version without it. The
+plan and results below are historical, and the files and commands they name
+may exist only under those tags. See [CONTRIBUTING.md](../CONTRIBUTING.md)
+for current policy and [TODO.md](../TODO.md) for active work.
 
 ## Goal
 

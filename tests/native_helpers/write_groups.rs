@@ -65,8 +65,6 @@ fn render_write() {
     let lines = render(&mut ctx, -8, &groups, false, &[], &mut order, &std, &Default::default());
     assert_eq!(lines.unwrap(), ["  Write(F, 'hi');"]);
     assert_eq!(order, [0]);
-    // The bridge reads this set from Python's STANDARD_FILES; the native API
-    // takes a set directly.
     let std = [0x6a2].into();
     check(&mut ctx, &[Long(0x100, 0)], 0x6a2, false, &std, None);
     ctx.variables.insert(0x6a2, ("Out".into(), "text".into()));

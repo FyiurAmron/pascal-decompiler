@@ -1,5 +1,3 @@
-#![cfg(not(feature = "python"))]
-
 use std::path::Path;
 
 use tpdecomp_rs::tpu_layout::{read_file_records, read_tpu, DosDateTime, ParsedTpu, TpuVersion};

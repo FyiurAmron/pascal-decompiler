@@ -1,11 +1,5 @@
-//! S1a library twins, bottom layer first (see docs/rust-porting-todo.md).
-//!
 //! Pure helpers the span engine calls: disasm leaf matchers,
-//! render-text builders, and small data readers. Each twin
-//! mirrors one Python function exactly; probes exist ONLY for
-//! differential tests (the engine calls twins internally with
-//! zero FFI - per the minimal-glue rule there are no `_accel`
-//! shims here and never will be).
+//! render-text builders, and small data readers.
 
 use crate::shared::Shared;
 use std::collections::{HashMap, HashSet};
@@ -27,10 +21,7 @@ fn bp_number_re() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"([+-]?)\s*(0x[0-9a-f]+|\d+)").unwrap())
 }
 
-/// Python `re.sub(r",\s*[0-9A-Fa-f]+h?\s*$", ...)`: plain `$`
-/// is exact because greedy `\s*` always absorbs a trailing
-/// newline first, so Python's before-newline `$` alternative
-/// is unreachable for this pattern.
+/// A trailing `, 1234h` value. Greedy `\s*` absorbs a trailing newline.
 fn data_sym_value_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r",\s*[0-9A-Fa-f]+h?\s*$").unwrap())
@@ -46,8 +37,7 @@ fn pas_hex_re() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"0x([0-9a-fA-F]+)").unwrap())
 }
 
-/// Twin of `_TAKEN_TO_SKIP` (an involution, so it also serves
-/// `_SKIP_TO_TAKEN`).
+/// An involution, so it also maps skip to taken.
 fn taken_to_skip(mnemonic: &str) -> Option<&'static str> {
     Some(match mnemonic {
         "je" => "jne",
@@ -64,7 +54,7 @@ fn taken_to_skip(mnemonic: &str) -> Option<&'static str> {
     })
 }
 
-/// Twin of `JCC_SKIP` entries: (relation, signedness).
+/// (relation, signedness) that a skipping jcc tests.
 fn jcc_skip_cond(mnemonic: &str) -> Option<(&'static str, Option<&'static str>)> {
     Some(match mnemonic {
         "je" => ("<>", None),
@@ -81,7 +71,8 @@ fn jcc_skip_cond(mnemonic: &str) -> Option<(&'static str, Option<&'static str>)>
     })
 }
 
-/// Python `int(s, 16)` (ValueError -> None), saturating on overflow.
+/// Parse a hex integer with optional sign, `0x` and single inner
+/// underscores, saturating on overflow.
 fn py_int16(s: &str) -> Option<i64> {
     let mut t = s.trim_matches(|c: char| c.is_whitespace());
     let mut neg = false;
@@ -127,7 +118,7 @@ fn py_int16(s: &str) -> Option<i64> {
     Some(if neg { value.saturating_neg() } else { value })
 }
 
-/// Twin of `disasm._pas_hex` (the `_HEX` replacement).
+/// Respell a `0x` literal in Pascal form.
 fn pas_hex_repl(caps: &regex::Captures) -> String {
     let digits = caps.get(1).unwrap().as_str();
     let upper = digits.to_uppercase();
@@ -144,7 +135,7 @@ fn pas_hex_repl(caps: &regex::Captures) -> String {
     }
 }
 
-/// Python `raw[a:b]` over bytes (single negative wrap, clamps,
+/// `raw[a:b]` over bytes (single negative wrap, clamps,
 /// start > stop gives empty).
 fn py_slice(raw: &[u8], a: i64, b: i64) -> &[u8] {
     let n = raw.len() as i64;
@@ -214,7 +205,6 @@ fn upcase_indexed_re() -> &'static Regex {
     })
 }
 
-/// Twin of `disasm._long_jcc`.
 pub fn long_jcc(m: &MInsn, want: i64) -> bool {
     m.id == want
         && !m.reloc
@@ -222,7 +212,6 @@ pub fn long_jcc(m: &MInsn, want: i64) -> bool {
         && m.branch_target.is_some()
 }
 
-/// Twin of `unit_reconstruct._push_acc`.
 pub fn push_acc(v: &[MInsn], pos: i64) -> bool {
     pos + 3 <= v.len() as i64
         && at(v, pos).raw.as_slice() == b"\x52"
@@ -230,7 +219,6 @@ pub fn push_acc(v: &[MInsn], pos: i64) -> bool {
         && at(v, pos + 2).raw.as_slice() == b"\x50"
 }
 
-/// Twin of `unit_reconstruct._pop_arg`.
 pub fn pop_arg(v: &[MInsn], pos: i64) -> bool {
     pos + 3 <= v.len() as i64
         && at(v, pos).raw.as_slice() == b"\x59"
@@ -238,9 +226,9 @@ pub fn pop_arg(v: &[MInsn], pos: i64) -> bool {
         && at(v, pos + 2).raw.as_slice() == b"\x5f"
 }
 
-/// Twin of `reconstruct._bp_operands` (+ its cached helper: the
-/// helper is pure, so the engine recomputes instead of caching;
-/// per-span memo maps keyed by position cover hot repeats).
+/// + its cached helper: the helper is pure, so the engine recomputes
+/// instead of caching; per-span memo maps keyed by position cover hot
+/// repeats.
 pub fn bp_operands(id: i64, op_str: &str) -> Vec<(i64, i64)> {
     if !op_str.contains("[bp") {
         return Vec::new();
@@ -299,7 +287,6 @@ pub fn bp_operands(id: i64, op_str: &str) -> Vec<(i64, i64)> {
     found
 }
 
-/// Twin of `disasm._value_operand`.
 pub fn value_operand(raw: &[u8]) -> Option<(&'static str, i64)> {
     if raw.len() == 3 && (raw.first() == Some(&0xa1) || raw.first() == Some(&0xb8)) {
         let kind = if raw.first() == Some(&0xa1) {
@@ -312,24 +299,6 @@ pub fn value_operand(raw: &[u8]) -> Option<(&'static str, i64)> {
     None
 }
 
-/// Twin of `reconstruct._array_element` (pairs in dict order;
-/// first overlapping range wins, exactly like `.items()`).
-pub fn array_element(
-    pairs: &[(i64, (String, i64))],
-    offset: i64,
-) -> Option<(String, i64)> {
-    for (base, (name, size)) in pairs {
-        // i128: exact for every i64 input, no overflow cliff.
-        if (*base as i128) <= offset as i128
-            && (offset as i128) < (*base as i128) + (*size as i128)
-        {
-            return Some((name.clone(), offset - base));
-        }
-    }
-    None
-}
-
-/// Twin of `disasm._long_imm`.
 pub fn long_imm(raw: &[u8], width: i64) -> Option<i64> {
     if width == 1 && raw.len() == 5 {
         let value = raw[4] as i64;
@@ -350,12 +319,6 @@ pub fn long_imm(raw: &[u8], width: i64) -> Option<i64> {
     None
 }
 
-/// Twin of `reconstruct.param_slot_name`.
-pub fn param_slot_name(index: i64) -> String {
-    format!("A{index}")
-}
-
-/// Twin of `disasm._char_literal`.
 pub fn char_literal(byte: i64) -> String {
     if (0x20..=0x7e).contains(&byte) {
         let ch = byte as u8 as char;
@@ -365,7 +328,6 @@ pub fn char_literal(byte: i64) -> String {
     }
 }
 
-/// Twin of `unit_reconstruct._reg_zero`.
 pub fn reg_zero(m: &MInsn) -> Option<i64> {
     if m.reloc
         || m.raw.len() != 2
@@ -386,7 +348,6 @@ pub fn reg_zero(m: &MInsn) -> Option<i64> {
     }
 }
 
-/// Twin of `reconstruct._wordmul_text`.
 pub fn wordmul_text(
     site: (i64, i64, i64, i64, i64),
     var_names: &indexmap::IndexMap<i64, (String, String)>,
@@ -405,7 +366,6 @@ pub fn wordmul_text(
     Some(format!("  {wname} := {wname} - ({aname} - {bname}) * {mul_val};"))
 }
 
-/// Twin of `disasm.boolean_call`.
 pub fn boolean_call(
     sigs: &HashMap<i64, HashMap<i64, SigMin>>,
     seg: i64,
@@ -419,8 +379,7 @@ pub fn boolean_call(
     }
 }
 
-/// Twin of `disasm._word_index_load` (scope passes through
-/// opaquely; only `!= "main"` is ever tested).
+/// Scope passes through opaquely; only `!= "main"` is ever tested.
 pub fn word_index_load(
     m: &MInsn,
     scope: Option<String>,
@@ -440,7 +399,6 @@ pub fn word_index_load(
     None
 }
 
-/// Twin of `unit_reconstruct._real_prec`.
 pub fn real_prec(
     ltext: &str,
     lprec: i64,
@@ -462,7 +420,6 @@ pub fn real_prec(
     (format!("{ltext} {op} {rtext}"), prec)
 }
 
-/// Twin of `disasm.byte_const_assign`.
 pub fn byte_const_assign(m: &MInsn) -> Option<(i64, i64)> {
     if m.reloc || m.id != X86_INS_MOV || !m.raw.starts_with(b"\xc6\x06") {
         return None;
@@ -473,8 +430,7 @@ pub fn byte_const_assign(m: &MInsn) -> Option<(i64, i64)> {
     Some((u_le(&m.raw[2..4]), m.raw[4] as i64))
 }
 
-/// Twin of `disasm._byte_index_load` (scope passes through
-/// opaquely; only `!= "main"` is ever tested).
+/// Scope passes through opaquely; only `!= "main"` is ever tested.
 pub fn byte_index_load(
     m: &MInsn,
     scope: Option<String>,
@@ -500,9 +456,8 @@ pub fn byte_index_load(
     None
 }
 
-/// Twin of `reconstruct._file_argument` (the standard set is
-/// captured once per engine call; drivers reconfigure it only
-/// between runs).
+/// The standard set is captured once per engine call; drivers reconfigure
+/// it only between runs.
 pub fn file_argument(
     standard: &HashSet<i64>,
     name: &str,
@@ -515,7 +470,6 @@ pub fn file_argument(
     }
 }
 
-/// Twin of `disasm._ifield_mul_consumer`.
 pub fn ifield_mul_consumer(
     v: &[MInsn],
     pos: i64,
@@ -544,7 +498,6 @@ pub fn ifield_mul_consumer(
     Some((mult, u_le(&mul.raw[2..]), pos + 2))
 }
 
-/// Twin of `disasm._block_abs_ptr`.
 pub fn block_abs_ptr(v: &[MInsn], pos: i64) -> Option<(i64, i64, i64)> {
     if pos + 4 > v.len() as i64 {
         return None;
@@ -572,7 +525,6 @@ pub fn block_abs_ptr(v: &[MInsn], pos: i64) -> Option<(i64, i64, i64)> {
     ))
 }
 
-/// Twin of `unit_reconstruct._leaf_prec`.
 pub fn leaf_prec(text: &str) -> i64 {
     let mut depth: i64 = 0;
     for char in text.chars() {
@@ -587,13 +539,6 @@ pub fn leaf_prec(text: &str) -> i64 {
     0
 }
 
-/// Twin of `unit_reconstruct._walk_stop` (identical to
-/// `m1::adv_chain`; shared, not duplicated).
-pub fn walk_stop(v: &[MInsn], pos: i64, bytelen: i64) -> Option<i64> {
-    crate::m1::adv_chain(v, pos, bytelen)
-}
-
-/// Twin of `disasm.far_slot_ptr_load`.
 pub fn far_slot_ptr_load(v: &[MInsn], index: i64) -> Option<(i64, i64)> {
     if index >= v.len() as i64 {
         return None;
@@ -611,7 +556,6 @@ pub fn far_slot_ptr_load(v: &[MInsn], index: i64) -> Option<(i64, i64)> {
     None
 }
 
-/// Twin of `reconstruct._wordsub_text`.
 pub fn wordsub_text(
     site: (i64, i64, bool, i64, bool, i64),
     var_names: &indexmap::IndexMap<i64, (String, String)>,
@@ -650,7 +594,6 @@ pub fn needless_far_jump(jump: &MInsn) -> bool {
     needless_jump(jump) || jump.branch_target.is_some_and(|target| target < jump.end() && target - jump.addr >= -128)
 }
 
-/// Twin of `disasm.shortenable_jump`.
 pub fn shortenable_jump(m: &MInsn) -> bool {
     let target = match m.branch_target {
         Some(target) => target,
@@ -669,7 +612,6 @@ pub fn shortenable_jump(m: &MInsn) -> bool {
     disp.abs() <= 127 + 16
 }
 
-/// Twin of `disasm._long_wordside_leaf`.
 pub fn long_wordside_leaf(v: &[MInsn], index: i64) -> Option<(i64, i64)> {
     if index + 2 > v.len() as i64 {
         return None;
@@ -692,7 +634,6 @@ pub fn long_wordside_leaf(v: &[MInsn], index: i64) -> Option<(i64, i64)> {
     ))
 }
 
-/// Twin of `unit_reconstruct._byte_load`.
 pub fn byte_load(m: &MInsn) -> Option<(&'static str, i64)> {
     if m.reloc || m.id != X86_INS_MOV {
         return None;
@@ -722,7 +663,6 @@ pub fn byte_load(m: &MInsn) -> Option<(&'static str, i64)> {
     None
 }
 
-/// Twin of `disasm._long_fold_side`.
 pub fn long_fold_side(v: &[MInsn], index: i64) -> Option<(&'static str, i64)> {
     if index >= v.len() as i64 {
         return None;
@@ -744,7 +684,6 @@ pub fn long_fold_side(v: &[MInsn], index: i64) -> Option<(&'static str, i64)> {
     Some((op, u_le(&fold.raw[2..4])))
 }
 
-/// Twin of `disasm._width_at`.
 pub fn width_at(v: &[MInsn], pos: i64, total: i64) -> Option<(i64, i64)> {
     if pos + 2 > total {
         return None;
@@ -773,7 +712,6 @@ pub fn width_at(v: &[MInsn], pos: i64, total: i64) -> Option<(i64, i64)> {
     None
 }
 
-/// Twin of `reconstruct._byteexpr_text`.
 pub fn byteexpr_text(
     site: (i64, Option<i64>, i64, String, i64, i64),
     var_names: &indexmap::IndexMap<i64, (String, String)>,
@@ -792,52 +730,6 @@ pub fn byteexpr_text(
     Some(format!("  {} := {rhs};", dentry.0))
 }
 
-/// Twin of `unit_reconstruct._record_slot_vote` (mutates the
-/// provisional vote list in place, like the original).
-pub fn record_slot_vote(
-    provisional: &mut Vec<Val>,
-    variables: &HashMap<i64, (String, String)>,
-    ckey: (i64, i64),
-    slot: &ParamSlotMirror,
-) {
-    let last = provisional.last().expect("provisional empty").clone();
-    let (tag, off_val, kind) = match &last {
-        Val::Tuple(items) if items.len() == 3 => {
-            (&items[0], &items[1], &items[2])
-        }
-        _ => return,
-    };
-    let off_key: i64 = match (tag, off_val, kind) {
-        (Val::Str(tag), Val::Int(off), Val::Str(kind))
-            if tag == "var" && kind == "word" =>
-        {
-            *off
-        }
-        (Val::Str(tag), Val::Bool(off), Val::Str(kind))
-            if tag == "var" && kind == "word" =>
-        {
-            *off as i64
-        }
-        _ => return,
-    };
-    match variables.get(&off_key) {
-        Some((_, entry_kind)) if entry_kind == "integer" => {}
-        _ => return,
-    }
-    if !slot.is_var || slot.typename != "Word" {
-        return;
-    }
-    provisional.push(Val::Tuple(vec![
-        Val::Str("slot".to_string()),
-        Val::Int(ckey.0),
-        Val::Int(ckey.1),
-        Val::Int(slot.offset),
-        Val::Str("Integer".to_string()),
-        off_val.clone(),
-    ]));
-}
-
-/// Twin of `disasm._arith_operand`.
 pub fn arith_operand(raw: &[u8], op: &str) -> Option<(&'static str, i64)> {
     let (mem, imm16, imm8) = match op {
         "add" => (b"\x03\x06", b"\x05", b"\x83\xc0"),
@@ -864,7 +756,6 @@ pub fn arith_operand(raw: &[u8], op: &str) -> Option<(&'static str, i64)> {
     None
 }
 
-/// Twin of `disasm._const_word_push`.
 pub fn const_word_push(v: &[MInsn], pos: i64) -> Option<(i64, i64)> {
     if pos >= v.len() as i64 {
         return None;
@@ -890,7 +781,6 @@ pub fn const_word_push(v: &[MInsn], pos: i64) -> Option<(i64, i64)> {
     None
 }
 
-/// Twin of `disasm._fill_value_word`.
 pub fn fill_value_word(v: &[MInsn], pos: i64) -> Option<(i64, i64)> {
     if pos >= v.len() as i64 {
         return None;
@@ -919,7 +809,6 @@ pub fn fill_value_word(v: &[MInsn], pos: i64) -> Option<(i64, i64)> {
     None
 }
 
-/// Twin of `disasm._long_constside_leaf`.
 pub fn long_constside_leaf(v: &[MInsn], index: i64) -> Option<(i64, i64)> {
     if index + 2 > v.len() as i64 {
         return None;
@@ -950,7 +839,6 @@ pub fn long_constside_leaf(v: &[MInsn], index: i64) -> Option<(i64, i64)> {
     ))
 }
 
-/// Twin of `reconstruct._pas_string_parts`.
 pub fn pas_string_parts(text: &[u8]) -> Vec<String> {
     let mut parts = Vec::new();
     let mut literal = String::new();
@@ -1009,7 +897,6 @@ fn is_call_kind(v: &Val, extra: bool) -> bool {
         || (!extra && matches!(name, "threaded" | "tcopyfn"))
 }
 
-/// Twin of `unit_reconstruct._string_chain_levels`.
 pub fn string_chain_levels(parts: &[Val]) -> i64 {
     let mut calls = 0;
     for part in parts {
@@ -1028,8 +915,7 @@ pub fn string_chain_levels(parts: &[Val]) -> i64 {
     calls + extra
 }
 
-/// Twin of `reconstruct.frame_temp_bytes` (never None despite
-/// the signature: every path returns an int).
+/// Never None despite the signature: every path returns an int.
 pub fn frame_temp_bytes(slots: &[ParamSlotMirror]) -> i64 {
     let mut total: i64 = 0;
     for slot in slots {
@@ -1071,7 +957,6 @@ fn jcc_skip_mnemonic_str(mnemonic: &str) -> bool {
     )
 }
 
-/// Twin of `disasm.len_cond`.
 pub fn len_cond(
     v: &[MInsn],
     index: i64,
@@ -1107,81 +992,6 @@ pub fn len_cond(
     ))
 }
 
-fn jcc_rel(jcc: &str) -> Option<&'static str> {
-    Some(match jcc {
-        "je" => "=",
-        "jne" => "<>",
-        "jl" => "<",
-        "jle" => "<=",
-        "jg" => ">",
-        "jge" => ">=",
-        "jb" => "<",
-        "jbe" => "<=",
-        "ja" => ">",
-        "jae" => ">=",
-        _ => return None,
-    })
-}
-
-fn rel_not(rel: &str) -> &'static str {
-    match rel {
-        "<" => ">=",
-        "<=" => ">",
-        ">" => "<=",
-        ">=" => "<",
-        "=" => "<>",
-        "<>" => "=",
-        _ => panic!("unknown rel"),
-    }
-}
-
-fn rel_flip(rel: &str) -> &'static str {
-    match rel {
-        "<" => ">",
-        "<=" => ">=",
-        ">" => "<",
-        ">=" => "<=",
-        "=" => "=",
-        "<>" => "<>",
-        _ => panic!("unknown rel"),
-    }
-}
-
-/// Twin of `reconstruct._arith_guard_text`.
-pub fn arith_guard_text(
-    got: (String, i64, i64, i64, String, i64, i64),
-    role: &str,
-    var_names: &HashMap<i64, (String, String)>,
-    prefix: &str,
-) -> Option<String> {
-    let (kind, byte_off, imm, word_off, jcc, _target, _length) = got;
-    let mut rel = jcc_rel(&jcc)?.to_string();
-    let bentry = var_names.get(&byte_off)?;
-    let wentry = var_names.get(&word_off)?;
-    if bentry.1 != "byte" && bentry.1 != "shortint" {
-        return None;
-    }
-    if wentry.1 != "word" && wentry.1 != "integer" {
-        return None;
-    }
-    if role == "false" {
-        rel = rel_not(&rel).to_string();
-    }
-    let expr = if kind == "add" {
-        format!("{}{} + {imm}", prefix, bentry.0)
-    } else {
-        format!("{}{} + {imm} + {}{}", prefix, bentry.0, prefix, bentry.0)
-    };
-    Some(format!("{}{} {} {expr}", prefix, wentry.0, rel_flip(&rel)))
-}
-
-/// Twin of `unit_reconstruct._layout_lo` (the bridge mirrors
-/// `RecordLayout.lo` as `Some`, plain tuples as `None`).
-pub fn layout_lo(lo: Option<i64>) -> i64 {
-    lo.unwrap_or(0)
-}
-
-/// Twin of `disasm._move_count_word`.
 pub fn move_count_word(v: &[MInsn], pos: i64) -> Option<(i64, i64)> {
     if pos >= v.len() as i64 {
         return None;
@@ -1216,7 +1026,6 @@ pub fn move_count_word(v: &[MInsn], pos: i64) -> Option<(i64, i64)> {
     None
 }
 
-/// Twin of `unit_reconstruct._result_temp_bytes`.
 pub fn result_temp_bytes(
     funct: Option<String>,
     slots: &[ParamSlotMirror],
@@ -1249,7 +1058,6 @@ pub fn result_temp_bytes(
     None
 }
 
-/// Twin of `disasm.byte_add_word`.
 pub fn byte_add_word(v: &[MInsn], index: i64) -> Option<(i64, i64, i64, i64)> {
     if index + 4 > v.len() as i64 {
         return None;
@@ -1290,7 +1098,6 @@ pub fn byte_add_word(v: &[MInsn], index: i64) -> Option<(i64, i64, i64, i64)> {
     ))
 }
 
-/// Twin of `disasm.frame_byte_const`.
 pub fn frame_byte_const(m: &MInsn) -> Option<(i64, i64, i64)> {
     if m.reloc || m.id != X86_INS_MOV || m.raw.first() != Some(&0xc6) {
         return None;
@@ -1321,28 +1128,6 @@ pub fn frame_byte_const(m: &MInsn) -> Option<(i64, i64, i64)> {
     Some((-disp, value, m.raw.len() as i64))
 }
 
-/// Twin of `disasm.randomize_call`.
-pub fn randomize_call(
-    v: &[MInsn],
-    index: i64,
-    helper_names: &HashMap<i64, String>,
-) -> Option<i64> {
-    if index >= v.len() as i64 {
-        return None;
-    }
-    let ins = at(v, index);
-    if ins.id != X86_INS_LCALL || ins.far_call.is_none() {
-        return None;
-    }
-    let (_seg, off) = ins.far_call.unwrap();
-    match helper_names.get(&off) {
-        Some(name) if name == "randomize" => {}
-        _ => return None,
-    }
-    Some(ins.raw.len() as i64)
-}
-
-/// Twin of `disasm.word_zero_assign`.
 pub fn word_zero_assign(v: &[MInsn], index: i64) -> Option<(i64, i64)> {
     if index + 2 > v.len() as i64 {
         return None;
@@ -1364,7 +1149,6 @@ pub fn word_zero_assign(v: &[MInsn], index: i64) -> Option<(i64, i64)> {
     Some((u_le(&second.raw[1..3]), 5))
 }
 
-/// Twin of `disasm._block_mem_ptr`.
 pub fn block_mem_ptr(v: &[MInsn], pos: i64) -> Option<(i64, i64, i64)> {
     if pos + 6 > v.len() as i64 {
         return None;
@@ -1399,7 +1183,6 @@ pub fn block_mem_ptr(v: &[MInsn], pos: i64) -> Option<(i64, i64, i64)> {
     Some((u_le(&seg.raw[1..3]), target, 6))
 }
 
-/// Twin of `unit_reconstruct._reg_load`.
 pub fn reg_load(m: &MInsn) -> Option<(i64, (&'static str, i64))> {
     if m.reloc || m.id != X86_INS_MOV {
         return None;
@@ -1432,7 +1215,6 @@ pub fn reg_load(m: &MInsn) -> Option<(i64, (&'static str, i64))> {
     None
 }
 
-/// Twin of `disasm.byte_copy`.
 pub fn byte_copy(v: &[MInsn], index: i64) -> Option<(i64, i64, i64)> {
     if index + 2 > v.len() as i64 {
         return None;
@@ -1461,8 +1243,7 @@ pub fn byte_copy(v: &[MInsn], index: i64) -> Option<(i64, i64, i64)> {
     ))
 }
 
-/// Twin of `unit_reconstruct._fold_call` (lengths are char
-/// counts, exactly like Python `len` on `str`).
+/// Lengths are char counts.
 pub fn fold_call(
     opener: &str,
     items: &[String],
@@ -1498,7 +1279,6 @@ pub fn fold_call(
     lines
 }
 
-/// Twin of `disasm._self_op_cell`.
 pub fn self_op_cell(raw: &[u8]) -> Option<(&'static str, i64)> {
     if raw.len() < 2 {
         return None;
@@ -1532,7 +1312,6 @@ pub fn self_op_cell(raw: &[u8]) -> Option<(&'static str, i64)> {
     Some(("local", -disp))
 }
 
-/// Twin of `disasm.frame_word_const`.
 pub fn frame_word_const(m: &MInsn) -> Option<(i64, i64, i64)> {
     if m.reloc || m.id != X86_INS_MOV || m.raw.first() != Some(&0xc7) {
         return None;
@@ -1562,7 +1341,6 @@ pub fn frame_word_const(m: &MInsn) -> Option<(i64, i64, i64)> {
     Some((-disp, value, m.raw.len() as i64))
 }
 
-/// Twin of `disasm._real_const_triple`.
 pub fn real_const_triple(v: &[MInsn], index: i64) -> Option<(Vec<u8>, i64)> {
     let mut words = Vec::with_capacity(3);
     let mut pos = index;
@@ -1597,7 +1375,6 @@ pub fn real_const_triple(v: &[MInsn], index: i64) -> Option<(Vec<u8>, i64)> {
     Some((packed, pos))
 }
 
-/// Twin of `disasm.bytefed_cond`.
 pub fn bytefed_cond(
     v: &[MInsn],
     index: i64,
@@ -1650,7 +1427,6 @@ pub fn bytefed_cond(
     ))
 }
 
-/// Twin of `disasm.word_copy`.
 pub fn word_copy(v: &[MInsn], index: i64) -> Option<(i64, i64, i64)> {
     if index + 2 > v.len() as i64 {
         return None;
@@ -1679,7 +1455,6 @@ pub fn word_copy(v: &[MInsn], index: i64) -> Option<(i64, i64, i64)> {
     ))
 }
 
-/// Twin of `disasm._case_test`.
 pub fn case_test(
     v: &[MInsn],
     index: i64,
@@ -1740,7 +1515,6 @@ pub fn case_test(
     Some((value, char_form, index + 3, miss.end(), target))
 }
 
-/// Twin of `disasm.string_ptr_arm`.
 pub fn string_ptr_arm(
     v: &[MInsn],
     index: i64,
@@ -1777,7 +1551,6 @@ pub fn string_ptr_arm(
     None
 }
 
-/// Twin of `disasm.les_ptr_load`.
 pub fn les_ptr_load(
     v: &[MInsn],
     index: i64,
@@ -1812,7 +1585,6 @@ pub fn les_ptr_load(
     Some((ptr, field, indexed, length))
 }
 
-/// Twin of `disasm._long_paramside_leaf`.
 pub fn long_paramside_leaf(
     v: &[MInsn],
     index: i64,
@@ -1864,7 +1636,6 @@ pub fn long_paramside_leaf(
     Some((disp, op, constant, length))
 }
 
-/// Twin of `disasm._widened_minteger`.
 pub fn widened_minteger(
     v: &[MInsn],
     index: i64,
@@ -1912,7 +1683,6 @@ pub fn widened_minteger(
     Some((u_le(&first.raw[1..3]), op, constant, length))
 }
 
-/// Twin of `disasm._and_head`.
 pub fn and_head(
     v: &[MInsn],
     pos: i64,
@@ -2014,10 +1784,8 @@ fn jcc_taken_str(mnemonic: &str) -> Option<(&'static str, Option<&'static str>)>
     })
 }
 
-/// Look up a variable offset that may arrive as int or bool
-/// (`True` hashes as 1, exactly like Python dict lookup).
-/// Missing or hashable-but-absent keys miss; unhashable keys
-/// panic like Python's TypeError.
+/// Look up a variable offset that may arrive as int or bool (true is 1).
+/// Absent keys miss; a list key panics.
 fn var_lookup<'a>(
     var_names: &'a indexmap::IndexMap<i64, (String, String)>,
     key: &Val,
@@ -2030,8 +1798,8 @@ fn var_lookup<'a>(
     }
 }
 
-/// Python `str()` for the int-or-bool values renderers embed
-/// (`True` spells with a capital T, unlike `1`).
+/// Text of the int-or-bool values renderers embed (a bool spells
+/// `True` or `False`).
 fn py_int_str(v: &Val) -> String {
     match v {
         Val::Int(n) => format!("{n}"),
@@ -2049,7 +1817,6 @@ fn py_int_num(v: &Val) -> i64 {
     }
 }
 
-/// Twin of `reconstruct._expr_text`.
 pub fn expr_text(
     site: (Val, Val, Vec<(Val, Val)>, Val),
     var_names: &indexmap::IndexMap<i64, (String, String)>,
@@ -2121,7 +1888,6 @@ pub fn expr_text(
     Some(format!("  {} := {};", dentry.0, parts.concat()))
 }
 
-/// Twin of `unit_reconstruct._widen_operand`.
 pub fn widen_operand(
     raw: &[u8],
     is_load: bool,
@@ -2176,7 +1942,6 @@ pub fn widen_operand(
     Some(("local", -disp))
 }
 
-/// Twin of `disasm.byte_self_arith`.
 pub fn byte_self_arith(
     v: &[MInsn],
     index: i64,
@@ -2231,7 +1996,6 @@ pub fn byte_self_arith(
     ))
 }
 
-/// Twin of `disasm.upcase_assign`.
 pub fn upcase_assign(
     v: &[MInsn],
     index: i64,
@@ -2287,7 +2051,6 @@ pub fn upcase_assign(
     ))
 }
 
-/// Twin of `disasm.near_call_pair`.
 pub fn near_call_pair(
     v: &[MInsn],
     index: i64,
@@ -2324,7 +2087,6 @@ pub fn near_call_pair(
     ))
 }
 
-/// Twin of `disasm.dword_copy`.
 pub fn dword_copy(v: &[MInsn], index: i64) -> Option<(i64, i64, i64)> {
     if index + 4 > v.len() as i64 {
         return None;
@@ -2377,7 +2139,6 @@ pub fn dword_copy(v: &[MInsn], index: i64) -> Option<(i64, i64, i64)> {
     ))
 }
 
-/// Twin of `disasm.word_mod_assign`.
 pub fn word_mod_assign(
     v: &[MInsn],
     index: i64,
@@ -2431,7 +2192,6 @@ pub fn word_mod_assign(
     Some((dst, src, 4, length))
 }
 
-/// Twin of `disasm._byte_counter_load`.
 pub fn byte_counter_load(
     v: &[MInsn],
     index: i64,
@@ -2481,7 +2241,6 @@ pub fn byte_counter_load(
     None
 }
 
-/// Twin of `disasm.local_cmp_cond`.
 pub fn local_cmp_cond(
     v: &[MInsn],
     index: i64,
@@ -2553,7 +2312,6 @@ fn frame_cmp_cond(
     ))
 }
 
-/// Twin of `disasm.random_index_use`.
 pub fn random_index_use(
     v: &[MInsn],
     index: i64,
@@ -2626,7 +2384,6 @@ pub fn random_index_use(
     None
 }
 
-/// Twin of `disasm.word_div_assign`.
 pub fn word_div_assign(
     v: &[MInsn],
     index: i64,
@@ -2683,7 +2440,6 @@ pub fn word_div_assign(
     Some((dst, src, divisor, length))
 }
 
-/// Twin of `disasm.random_word_sink`.
 pub fn random_word_sink(
     v: &[MInsn],
     index: i64,
@@ -2760,7 +2516,6 @@ pub fn random_word_sink(
     None
 }
 
-/// Twin of `disasm._plaintable_byte_arm`.
 pub fn plaintable_byte_arm(
     v: &[MInsn],
     pos: i64,
@@ -2820,7 +2575,6 @@ pub fn plaintable_byte_arm(
     Some(((space, ident), 4))
 }
 
-/// Twin of `disasm.word_sub_mul_assign`.
 pub fn word_sub_mul_assign(
     v: &[MInsn],
     index: i64,
@@ -2886,7 +2640,6 @@ pub fn word_sub_mul_assign(
     Some((word_off, term_a, term_b, mul_val, length))
 }
 
-/// Twin of `disasm.word_shr_div_assign`.
 pub fn word_shr_div_assign(
     v: &[MInsn],
     index: i64,
@@ -2950,7 +2703,6 @@ pub fn word_shr_div_assign(
     Some((dst, src, 1 << count, length))
 }
 
-/// Twin of `disasm._long_byteprod_leaf`.
 pub fn long_byteprod_leaf(
     v: &[MInsn],
     index: i64,
@@ -3025,7 +2777,6 @@ pub fn long_byteprod_leaf(
     Some((u_le(&first.raw[1..3]), factor, signed, length))
 }
 
-/// Twin of `disasm.long_div_assign`.
 pub fn long_div_assign(
     v: &[MInsn],
     index: i64,
@@ -3091,7 +2842,6 @@ pub fn long_div_assign(
     Some((dst_lo, src, length))
 }
 
-/// Twin of `disasm.upcase_indexed_assign`.
 pub fn upcase_indexed_assign(
     v: &[MInsn],
     index: i64,
@@ -3163,7 +2913,6 @@ pub fn upcase_indexed_assign(
     Some((kind, operand, base, length))
 }
 
-/// Twin of `disasm.arith_cond_text`.
 pub fn arith_cond_text(
     got: (String, i64, i64, i64, String, i64, i64),
     var_names: &HashMap<i64, (String, String)>,
@@ -3269,7 +3018,6 @@ fn jcc_taken_full(mnemonic: &str) -> Option<(&'static str, Option<&'static str>)
     })
 }
 
-/// Twin of `disasm.word_sub_byte_assign`.
 pub fn word_sub_byte_assign(
     v: &[MInsn],
     index: i64,
@@ -3350,7 +3098,6 @@ pub fn word_sub_byte_assign(
     Some((word_off, byte_off, doubled, arg, kinds[0] == "imm", length))
 }
 
-/// Twin of `disasm.byte_expr_word`.
 pub fn byte_expr_word(
     v: &[MInsn],
     index: i64,
@@ -3430,7 +3177,6 @@ pub fn byte_expr_word(
     Some((byte_addr, mul, word_addr, op.to_string(), arg, length))
 }
 
-/// Twin of `disasm.random_add_call`.
 pub fn random_add_call(
     v: &[MInsn],
     index: i64,
@@ -3499,7 +3245,6 @@ pub fn random_add_call(
     Some((dst_off, byte_off, constant, length))
 }
 
-/// Twin of `disasm.byte_arith_test`.
 pub fn byte_arith_test(
     v: &[MInsn],
     index: i64,
@@ -3615,7 +3360,6 @@ pub fn byte_arith_test(
     ))
 }
 
-/// Twin of `disasm.random_sub_call`.
 pub fn random_sub_call(
     v: &[MInsn],
     index: i64,
@@ -3700,7 +3444,6 @@ pub fn param_global_sub(v: &[MInsn], index: i64) -> Option<(i64, i64)> {
     Some((i64::from(disp), u_le(&sub.raw[2..])))
 }
 
-/// Twin of `disasm.word_arith_assign`.
 pub fn word_arith_assign(
     v: &[MInsn],
     index: i64,
@@ -3787,7 +3530,6 @@ pub fn word_arith_assign(
     Some((dst, src, op, arg, is_imm, length))
 }
 
-/// Twin of `disasm.repeat_cond_end`.
 pub fn repeat_cond_end(
     v: &[MInsn],
     index: i64,
@@ -3896,7 +3638,6 @@ pub fn repeat_cond_end(
     ))
 }
 
-/// Twin of `disasm.arith_test`.
 pub fn arith_test(
     v: &[MInsn],
     index: i64,
@@ -3992,7 +3733,6 @@ pub fn arith_test(
     None
 }
 
-/// Twin of `disasm._val_store`.
 pub fn val_store(
     v: &[MInsn],
     index: i64,
@@ -4107,7 +3847,6 @@ pub fn val_store(
     None
 }
 
-/// Twin of `disasm.num_cond`.
 pub fn num_cond(
     v: &[MInsn],
     index: i64,
@@ -4239,7 +3978,6 @@ pub fn num_cond(
     ))
 }
 
-/// Twin of `reconstruct.upcase_text`.
 pub fn upcase_text(entry: Option<(String, String)>) -> Option<String> {
     let (name, kind) = entry?;
     if kind != "byte" && kind != "shortint" {
@@ -4257,7 +3995,6 @@ pub fn upcase_text(entry: Option<(String, String)>) -> Option<String> {
     Some(format!("  {name} := {cast}(UpCase(Char({name})));"))
 }
 
-/// Twin of `disasm._bare_string_mnemonic`.
 pub fn bare_string_mnemonic(mnemonic: &str) -> (String, String) {
     let mut parts = mnemonic.splitn(2, ' ');
     let first = parts.next().unwrap_or("");
@@ -4269,7 +4006,6 @@ pub fn bare_string_mnemonic(mnemonic: &str) -> (String, String) {
     }
 }
 
-/// Twin of `disasm._strip_bare_ptr`.
 pub fn strip_bare_ptr(op_str: &str) -> String {
     let mut out: Vec<&str> = Vec::new();
     let mut prev = "";
@@ -4287,7 +4023,6 @@ pub fn strip_bare_ptr(op_str: &str) -> String {
     out.join(" ")
 }
 
-/// Twin of `disasm._long_cmp`.
 pub fn long_cmp(ins: &MInsn) -> Option<(i64, i64)> {
     if ins.reloc || ins.id != X86_INS_CMP || (ins.raw.len() != 5 && ins.raw.len() != 6) {
         return None;
@@ -4303,7 +4038,6 @@ pub fn long_cmp(ins: &MInsn) -> Option<(i64, i64)> {
     Some((u_le(&ins.raw[2..4]), value))
 }
 
-/// Twin of `disasm._label_decl`.
 pub fn label_decl(labels: &HashMap<i64, String>) -> Vec<String> {
     let mut addrs: Vec<i64> = labels.keys().copied().collect();
     addrs.sort_unstable();
@@ -4316,7 +4050,7 @@ pub fn label_decl(labels: &HashMap<i64, String>) -> Vec<String> {
         } else {
             format!("{name},")
         };
-        // `len()` counts chars in Python; mirror with chars.
+        // Lengths are char counts.
         if lines.last().unwrap().chars().count() + 1 + piece.chars().count() > 100 {
             lines.push(format!("  {piece}"));
         } else {
@@ -4328,7 +4062,6 @@ pub fn label_decl(labels: &HashMap<i64, String>) -> Vec<String> {
     lines
 }
 
-/// Twin of `disasm._index_di_load`.
 pub fn index_di_load(ins: &MInsn) -> Option<(&'static str, i64)> {
     if ins.reloc || ins.id != X86_INS_MOV {
         return None;
@@ -4357,7 +4090,6 @@ pub fn index_di_load(ins: &MInsn) -> Option<(&'static str, i64)> {
     None
 }
 
-/// Twin of `disasm.ptr_byte_store`.
 pub fn ptr_byte_store(v: &[MInsn], index: i64) -> Option<(i64, i64, i64, i64, i64)> {
     let (ptr, field, _, loadlen) = les_ptr_load(v, index)?;
     let loadcount = 1 + i64::from(loadlen > 4);
@@ -4374,7 +4106,6 @@ pub fn ptr_byte_store(v: &[MInsn], index: i64) -> Option<(i64, i64, i64, i64, i6
     Some((ptr, field, disp, value, loadlen + store.raw.len() as i64))
 }
 
-/// Twin of `disasm.far_slot_store`.
 pub fn far_slot_store(v: &[MInsn], index: i64) -> Option<(i64, &'static str, i64, i64)> {
     let (depth, length) = far_slot_ptr_load(v, index)?;
     let pos = index + 1;
@@ -4401,7 +4132,6 @@ pub fn far_slot_store(v: &[MInsn], index: i64) -> Option<(i64, &'static str, i64
     None
 }
 
-/// Twin of `disasm._long_helpcall_leaf`.
 pub fn long_helpcall_leaf(
     v: &[MInsn],
     index: i64,
@@ -4434,7 +4164,6 @@ pub fn long_helpcall_leaf(
     Some(("IOResult", op, off, length))
 }
 
-/// Twin of `disasm.assign_file_depth`.
 pub fn assign_file_depth(
     v: &[MInsn],
     index: i64,
@@ -4477,7 +4206,6 @@ pub fn assign_file_depth(
     }
 }
 
-/// Twin of `disasm.assign_variable_call`.
 pub fn assign_variable_call(
     v: &[MInsn],
     index: i64,
@@ -4504,7 +4232,6 @@ pub fn assign_variable_call(
     Some((file_off, space, value, length))
 }
 
-/// Twin of `disasm.close_call_unchecked`.
 pub fn close_call_unchecked(
     v: &[MInsn],
     index: i64,
@@ -4529,7 +4256,6 @@ pub fn close_call_unchecked(
     Some((file_off, length))
 }
 
-/// Twin of `disasm._data_symbol_text`.
 pub fn data_symbol_text(
     ins: &MInsn,
     text: &str,
@@ -4579,7 +4305,6 @@ pub fn data_symbol_text(
     text.to_string()
 }
 
-/// Twin of `disasm._index_counter_load`.
 pub fn index_counter_load(ins: &MInsn) -> Option<(&'static str, i64, i64)> {
     if ins.reloc || ins.id != X86_INS_MOV {
         return None;
@@ -4629,7 +4354,6 @@ pub fn index_counter_load(ins: &MInsn) -> Option<(&'static str, i64, i64)> {
     None
 }
 
-/// Twin of `disasm._read_frame_array_call`.
 pub fn read_frame_array_call(
     v: &[MInsn],
     index: i64,
@@ -4673,7 +4397,6 @@ pub fn read_frame_array_call(
     Some((file_off, folded, stride, counter, maxlen, length))
 }
 
-/// Twin of `disasm._block_far_ptr`.
 pub fn block_far_ptr(v: &[MInsn], pos: i64) -> Option<(&'static str, i64, i64)> {
     if let Some((off, skip)) = crate::m1::text_file_arm(v, pos) {
         if off >= 0 {
@@ -4695,7 +4418,6 @@ pub fn block_far_ptr(v: &[MInsn], pos: i64) -> Option<(&'static str, i64, i64)> 
     if raw.first() != Some(&0xc4) {
         return None;
     }
-    // `raw[1]` indexes (IndexError on short raws), mirroring Python.
     if raw[1] == 0x3e && raw.len() == 4 {
         return Some(("gles", u_le(&raw[2..4]), 3));
     }
@@ -4716,13 +4438,12 @@ pub fn block_far_ptr(v: &[MInsn], pos: i64) -> Option<(&'static str, i64, i64)> 
     None
 }
 
-/// Target of `_move_buf_ptr`: a plain offset or an absolute pair.
+/// Target of `move_buf_ptr`: a plain offset or an absolute pair.
 pub enum MoveBufTarget {
     Addr(i64),
     Abs(i64, i64),
 }
 
-/// Twin of `disasm._move_buf_ptr`.
 pub fn move_buf_ptr(v: &[MInsn], pos: i64) -> Option<(&'static str, MoveBufTarget, i64)> {
     if let Some((kind, target, skip)) = block_far_ptr(v, pos) {
         return Some((kind, MoveBufTarget::Addr(target), skip));
@@ -4731,34 +4452,6 @@ pub fn move_buf_ptr(v: &[MInsn], pos: i64) -> Option<(&'static str, MoveBufTarge
     Some(("abs", MoveBufTarget::Abs(seg, off), skip))
 }
 
-/// Twin of `disasm.ptr_table_byte_store`.
-pub fn ptr_table_byte_store(
-    v: &[MInsn],
-    index: i64,
-) -> Option<((&'static str, i64, i64, i64, i64), i64, i64, i64)> {
-    let (part, field, length) = crate::m1::ptr_table_field_arm(v, index)?;
-    let pos = index + length;
-    if pos >= v.len() as i64 {
-        return None;
-    }
-    let store = at(v, pos);
-    if store.reloc || store.id != X86_INS_MOV {
-        return None;
-    }
-    let mut disp = 0;
-    let value;
-    if store.raw.starts_with(b"\x26\xc6\x05") && store.raw.len() == 4 {
-        value = store.raw[3] as i64;
-    } else if store.raw.starts_with(b"\x26\xc6\x45") && store.raw.len() == 5 {
-        disp = store.raw[3] as i64;
-        value = store.raw[4] as i64;
-    } else {
-        return None;
-    }
-    Some((part, field + disp, value, length + 1))
-}
-
-/// Twin of `disasm.ptr_table_empty_cmp`.
 pub fn ptr_table_empty_cmp(
     v: &[MInsn],
     index: i64,
@@ -4785,7 +4478,6 @@ pub fn ptr_table_empty_cmp(
     Some((part, field + disp, value, length + 1))
 }
 
-/// Twin of `disasm.read_bare_call`.
 pub fn read_bare_call(
     v: &[MInsn],
     index: i64,
@@ -4813,7 +4505,6 @@ pub fn read_bare_call(
     Some((file_off, length))
 }
 
-/// Twin of `disasm.close_call`.
 pub fn close_call(
     v: &[MInsn],
     index: i64,
@@ -4844,13 +4535,12 @@ pub fn close_call(
     Some((file_off, length))
 }
 
-/// Twin of `disasm._far_field_dest`.
 pub fn far_field_dest(
     v: &[MInsn],
     pos: i64,
     total: i64,
 ) -> Option<((crate::m1::ScaledInner, i64, i64, i64), i64)> {
-    // Python wraps this call in try/except Exception -> None.
+    // A panic in the nested matcher is a miss.
     let scaled =
         std::panic::catch_unwind(|| crate::m1::ifield_scaled(v, pos, total)).ok()??;
     let (counter, factor, mut end) = scaled;
@@ -4893,7 +4583,6 @@ pub fn far_field_dest(
     Some(((counter, factor, base, field), end))
 }
 
-/// Twin of `disasm.frame_char_store`.
 pub fn frame_char_store(
     v: &[MInsn],
     index: i64,
@@ -4977,7 +4666,6 @@ pub fn frame_char_read(
     Some((base, counter, dest, byte_index, adjust, store.end() - load.addr))
 }
 
-/// Twin of `disasm._byte_counter_load_adjust`.
 pub fn byte_counter_load_adjust(
     v: &[MInsn],
     index: i64,
@@ -5025,7 +4713,6 @@ pub fn byte_counter_load_adjust(
     Some(((scope, "local", ident), size == 1, adjust, pos + 2))
 }
 
-/// Twin of `disasm.assign_local_call`.
 pub fn assign_local_call(
     v: &[MInsn],
     index: i64,
@@ -5088,66 +4775,6 @@ pub fn assign_local_call(
     Some((depth, name_off, length))
 }
 
-/// Twin of `disasm._widened_byteprod`.
-pub fn widened_byteprod(v: &[MInsn], index: i64) -> Option<(i64, i64, i64)> {
-    if index + 3 > v.len() as i64 {
-        return None;
-    }
-    let first = at(v, index);
-    if first.reloc
-        || first.id != X86_INS_MOV
-        || first.raw.len() != 3
-        || first.raw.first() != Some(&0xa0)
-    {
-        return None;
-    }
-    let second = at(v, index + 1);
-    let third = at(v, index + 2);
-    if second.reloc || second.id != X86_INS_CWDE || second.raw.as_slice() != b"\x98" {
-        return None;
-    }
-    if third.reloc || third.id != X86_INS_MOV || third.raw.as_slice() != b"\x8b\xf0" {
-        return None;
-    }
-    let mut pos = index + 3;
-    let mut shifts = 0;
-    while pos < v.len() as i64
-        && shifts < 2
-        && !at(v, pos).reloc
-        && at(v, pos).id == X86_INS_SHL
-        && at(v, pos).raw.as_slice() == b"\xd1\xe0"
-    {
-        shifts += 1;
-        pos += 1;
-    }
-    if shifts == 0 {
-        return None;
-    }
-    let mut factor = 1 << shifts;
-    if pos < v.len() as i64
-        && !at(v, pos).reloc
-        && at(v, pos).id == X86_INS_ADD
-        && at(v, pos).raw.as_slice() == b"\x01\xf0"
-    {
-        factor += 1;
-        pos += 1;
-    }
-    if pos >= v.len() as i64
-        || at(v, pos).reloc
-        || at(v, pos).id != X86_INS_CDQ
-        || at(v, pos).raw.as_slice() != b"\x99"
-    {
-        return None;
-    }
-    pos += 1;
-    let length: i64 = slice_span(v, index, pos)
-        .iter()
-        .map(|m| m.raw.len() as i64)
-        .sum();
-    Some((u_le(&first.raw[1..3]), factor, length))
-}
-
-/// Twin of `disasm.assign_call`.
 pub fn assign_call(
     v: &[MInsn],
     index: i64,
@@ -5189,10 +4816,9 @@ pub fn assign_call(
     Some((file_off, name_off, length))
 }
 
-/// One `and_chain` disjunct: the exact `_and_head` num tuple.
+/// One `and_chain` disjunct: the exact `and_head` num tuple.
 pub type AndNum = (&'static str, i64, i64, bool, i64, String, i64, i64);
 
-/// Twin of `disasm.and_chain`.
 pub fn and_chain(
     v: &[MInsn],
     index: i64,
@@ -5236,7 +4862,6 @@ pub fn and_chain(
     Some((disjuncts, body, join, nbytes))
 }
 
-/// Twin of `disasm._read_local_call`.
 pub fn read_local_call(
     v: &[MInsn],
     index: i64,
@@ -5304,7 +4929,6 @@ pub fn read_local_call(
     Some((file_off, depth, maxlen, length))
 }
 
-/// Twin of `disasm.ptr_str_assign`.
 pub fn ptr_str_assign(
     v: &[MInsn],
     index: i64,
@@ -5361,7 +4985,6 @@ pub fn ptr_str_assign(
     Some((ptr, field, literal, maxlen, length))
 }
 
-/// Twin of `disasm.check_then_body`.
 pub fn check_then_body(
     v: &[MInsn],
     pos: i64,
@@ -5427,7 +5050,6 @@ pub fn check_then_body(
     Some((pos + nhdr, stop_idx))
 }
 
-/// Twin of `disasm.ptr_str_source`.
 pub fn ptr_str_source(
     v: &[MInsn],
     index: i64,
@@ -5485,7 +5107,6 @@ pub fn ptr_str_source(
     Some((ptr, var, maxlen, length))
 }
 
-/// Twin of `disasm.readln_frame_array_call`.
 pub fn readln_frame_array_call(
     v: &[MInsn],
     index: i64,
@@ -5503,7 +5124,6 @@ pub fn readln_frame_array_call(
     )
 }
 
-/// Twin of `disasm.read_str_local_call`.
 pub fn read_str_local_call(
     v: &[MInsn],
     index: i64,
@@ -5521,7 +5141,6 @@ pub fn read_str_local_call(
     )
 }
 
-/// Twin of `disasm.readln_local_call`.
 pub fn readln_local_call(
     v: &[MInsn],
     index: i64,
@@ -5539,7 +5158,6 @@ pub fn readln_local_call(
     )
 }
 
-/// Twin of `disasm.repeat_bool_end`.
 pub fn repeat_bool_end(
     v: &[MInsn],
     index: i64,
@@ -5569,7 +5187,6 @@ pub fn repeat_bool_end(
     Some((seg, off, jump.addr + 2 + disp, length, jump.mnemonic.clone()))
 }
 
-/// Twin of `disasm.read_str_call`.
 pub fn read_str_call(
     v: &[MInsn],
     index: i64,
@@ -5624,7 +5241,6 @@ pub fn read_str_call(
     Some((file_off, str_off, maxlen, length))
 }
 
-/// Twin of `disasm.repeat_bool_far_end`.
 pub fn repeat_bool_far_end(
     v: &[MInsn],
     index: i64,
@@ -5677,7 +5293,6 @@ pub fn repeat_bool_far_end(
     ))
 }
 
-/// Twin of `disasm.fillchar_call`.
 pub fn fillchar_call(
     v: &[MInsn],
     index: i64,
@@ -5704,7 +5319,6 @@ pub fn fillchar_call(
     Some((dst_kind, dst_target, number, fill, length))
 }
 
-/// Twin of `disasm.move_call`.
 pub fn move_call(
     v: &[MInsn],
     index: i64,
@@ -5740,7 +5354,6 @@ pub fn move_call(
     ))
 }
 
-/// Twin of `disasm.readln_farparam_call`.
 pub fn readln_farparam_call(
     v: &[MInsn],
     index: i64,
@@ -5808,7 +5421,6 @@ pub fn readln_farparam_call(
     Some((file_off, depth, maxlen, length))
 }
 
-/// Twin of `disasm.readln_call`.
 pub fn readln_call(
     v: &[MInsn],
     index: i64,
@@ -5863,7 +5475,6 @@ pub fn readln_call(
     Some((file_off, str_off, maxlen, length))
 }
 
-/// Twin of `disasm.far_slot_write_group`.
 pub fn far_slot_write_group(
     v: &[MInsn],
     index: i64,
@@ -5939,7 +5550,6 @@ pub fn far_slot_write_group(
     Some((depth, width, length))
 }
 
-/// Twin of `disasm._scaled_index`.
 pub fn scaled_index(
     v: &[MInsn],
     pos: i64,
@@ -6028,7 +5638,6 @@ pub fn scaled_index(
 pub type GotoCond =
     (String, i64, i64, bool, i64, String, i64, i64);
 
-/// Twin of `disasm.goto_cond`.
 pub fn goto_cond(
     v: &[MInsn],
     index: i64,
@@ -6132,7 +5741,6 @@ pub fn long_goto(v: &[MInsn], index: i64) -> Option<GotoCond> {
     transfer.then(|| (form, a, b, is_imm, width, jcc, target, length + jump.raw.len() as i64))
 }
 
-/// Twin of `disasm.read_str_farfield_call`.
 pub fn read_str_farfield_call(
     v: &[MInsn],
     index: i64,
@@ -6202,7 +5810,6 @@ pub fn read_str_farfield_call(
     Some((file_off, part, maxlen, terminator, length))
 }
 
-/// Twin of `disasm.check_then_else_body`.
 pub fn check_then_else_body(
     v: &[MInsn],
     pos: i64,
@@ -6299,7 +5906,6 @@ pub fn check_then_else_body(
     Some((pos + nhdr, trail_idx, else_idx, stop_idx))
 }
 
-/// Twin of `disasm.scaled_word_mul`.
 pub fn scaled_word_mul(
     v: &[MInsn],
     index: i64,
@@ -6313,7 +5919,6 @@ pub fn scaled_word_mul(
     Some(((counter, factor, disp, 2), mult, stop - index))
 }
 
-/// Twin of `disasm.reset_rewrite_unchecked`.
 pub fn reset_rewrite_unchecked(
     v: &[MInsn],
     index: i64,
@@ -6341,7 +5946,6 @@ pub fn reset_rewrite_unchecked(
     Some((file_off, is_rewrite, length))
 }
 
-/// Twin of `disasm.str_expr_threaded_copyfn`.
 pub fn str_expr_threaded_copyfn(
     v: &[MInsn],
     index: i64,
@@ -6352,12 +5956,8 @@ pub fn str_expr_threaded_copyfn(
         span_starts: HashSet::new(),
         ret_bytes: HashMap::new(),
         cross_bytes: None,
-        helpers_id: 0,
-        starts_id: 0,
-        ret_id: 0,
-        cross_id: None,
     };
-    // Python wraps this call in try/except Exception -> None.
+    // A panic in the nested matcher is a miss.
     let got: crate::m1::DefHit =
         std::panic::catch_unwind(|| crate::m1::str_expr_def(v, &ctx, index))
             .ok()
@@ -6381,7 +5981,6 @@ pub fn str_expr_threaded_copyfn(
     Some((got, temp, deflen + append.raw.len() as i64))
 }
 
-/// Twin of `disasm.str_expr_threaded_append`.
 pub fn str_expr_threaded_append(
     v: &[MInsn],
     index: i64,
@@ -6420,7 +6019,6 @@ pub fn str_expr_threaded_append(
     Some(((ckind, ident, adjust), temp, length))
 }
 
-/// Twin of `disasm.reset_rewrite_call`.
 pub fn reset_rewrite_call(
     v: &[MInsn],
     index: i64,
@@ -6461,7 +6059,6 @@ pub fn reset_rewrite_call(
     Some((file_off, is_rewrite, length))
 }
 
-/// Twin of `disasm.str_const_assign`.
 pub fn str_const_assign(
     v: &[MInsn],
     index: i64,
@@ -6511,7 +6108,6 @@ pub fn str_const_assign(
     Some((variable, literal, maxlen, length))
 }
 
-/// Twin of `disasm.str_charelem_cmp`.
 pub fn str_charelem_cmp(
     v: &[MInsn],
     index: i64,
@@ -6586,7 +6182,6 @@ pub fn str_charelem_cmp(
 /// One `repeat_cond_or_end` test: the mem-form 8-tuple.
 pub type OrEndTest = (&'static str, i64, i64, bool, i64, String, i64, i64);
 
-/// Twin of `disasm.repeat_cond_or_end`.
 pub fn repeat_cond_or_end(
     v: &[MInsn],
     index: i64,
@@ -6684,7 +6279,6 @@ pub fn repeat_cond_or_end(
     }
 }
 
-/// Twin of `disasm.reset_rewrite_sized_call`.
 pub fn reset_rewrite_sized_call(
     v: &[MInsn],
     index: i64,
@@ -6749,7 +6343,6 @@ pub fn reset_rewrite_sized_call(
     Some((file_off, is_rewrite, size, length))
 }
 
-/// Twin of `disasm.random_byte_self_op`.
 pub fn random_byte_self_op(
     v: &[MInsn],
     index: i64,
@@ -6784,7 +6377,7 @@ pub fn random_byte_self_op(
         return None;
     }
     let cell = self_op_cell(&load.raw)?;
-    // `raw[0]` indexes like Python (reached only when `cell` hits).
+    // Never empty when `cell` hits.
     if load.raw[0] != 0xa0 && load.raw[0] != 0x8a {
         return None;
     }
@@ -6813,7 +6406,6 @@ pub fn random_byte_self_op(
     Some((cell.0, cell.1, limit, op, length))
 }
 
-/// Twin of `disasm.read_int_plaintable_call`.
 pub fn read_int_plaintable_call(
     v: &[MInsn],
     index: i64,
@@ -6837,7 +6429,7 @@ pub fn read_int_plaintable_call(
     if park.raw.as_slice() != b"\x8b\xd0" || park.reloc {
         return None;
     }
-    // Python wraps this call in try/except Exception -> None.
+    // A panic in the nested matcher is a miss.
     let ((space, ident), arm_len) =
         std::panic::catch_unwind(|| plaintable_byte_arm(v, pos + 2))
             .ok()
@@ -6883,7 +6475,6 @@ pub fn read_int_plaintable_call(
     Some((file_off, (space, ident, 0, 2, base), terminator, length))
 }
 
-/// Twin of `disasm.read_int_wordcell_call`.
 pub fn read_int_wordcell_call(
     v: &[MInsn],
     index: i64,
@@ -6907,7 +6498,7 @@ pub fn read_int_wordcell_call(
     if park.raw.as_slice() != b"\x8b\xc8" || park.reloc {
         return None;
     }
-    // Python wraps this call in try/except Exception -> None.
+    // A panic in the nested matcher is a miss.
     let (inner, factor, end) =
         std::panic::catch_unwind(|| crate::m1::ifield_scaled(v, pos + 2, total))
             .ok()
@@ -6958,7 +6549,6 @@ pub fn read_int_wordcell_call(
     Some((file_off, (inner, factor, disp, 2), terminator, length))
 }
 
-/// Twin of `disasm.indexed_str_assign`.
 pub fn indexed_str_assign(
     v: &[MInsn],
     index: i64,
@@ -7053,7 +6643,6 @@ pub fn indexed_str_assign(
     Some((litval, counter, factor, base, maxlen, length))
 }
 
-/// Twin of `disasm.random_int_self_op`.
 pub fn random_int_self_op(
     v: &[MInsn],
     index: i64,
@@ -7120,7 +6709,6 @@ pub fn random_int_self_op(
     Some((cell.0, cell.1, limit, op, length))
 }
 
-/// Twin of `disasm.read_char_call`.
 pub fn read_char_call(
     v: &[MInsn],
     index: i64,
@@ -7197,7 +6785,6 @@ pub fn read_char_call(
     Some((file_off, dest, terminator, length))
 }
 
-/// Twin of `disasm.string_op_text`.
 pub fn string_op_text(ins: &MInsn) -> Option<String> {
     let (prefix, m) = bare_string_mnemonic(&ins.mnemonic);
     let op: u8 = match m.as_str() {
@@ -7234,7 +6821,6 @@ pub fn string_op_text(ins: &MInsn) -> Option<String> {
     })
 }
 
-/// Twin of `disasm.word_const_assign`.
 pub fn word_const_assign(ins: &MInsn) -> Option<(i64, i64)> {
     if ins.reloc || ins.id != X86_INS_MOV || !ins.raw.starts_with(b"\xc7\x06") {
         return None;
@@ -7245,7 +6831,6 @@ pub fn word_const_assign(ins: &MInsn) -> Option<(i64, i64)> {
     Some((u_le(&ins.raw[2..4]), u_le(&ins.raw[4..6])))
 }
 
-/// Twin of `disasm.trivial_arg_text`.
 pub fn trivial_arg_text(
     args: &[(String, i64)],
     word_names: &HashMap<i64, (String, String)>,
@@ -7270,7 +6855,6 @@ pub fn trivial_arg_text(
     Some(entry.0.clone())
 }
 
-/// Twin of `disasm.str_expr_calldef`.
 pub fn str_expr_calldef(
     v: &[MInsn],
     index: i64,
@@ -7285,12 +6869,8 @@ pub fn str_expr_calldef(
         span_starts: span_starts.clone(),
         ret_bytes: ret_plus.clone(),
         cross_bytes: None,
-        helpers_id: 0,
-        starts_id: 0,
-        ret_id: 0,
-        cross_id: None,
     };
-    // Python wraps this call in try/except Exception -> None.
+    // A panic in the nested matcher is a miss.
     let (target, args, length) =
         std::panic::catch_unwind(|| {
             crate::m1::call_with_args(v, &ctx, index, paragraph, false, 0)
@@ -7303,7 +6883,6 @@ pub fn str_expr_calldef(
     Some((temp, target, args, length))
 }
 
-/// Twin of `disasm.str_pair_cmp`.
 pub fn str_pair_cmp(
     v: &[MInsn],
     index: i64,
@@ -7372,7 +6951,6 @@ fn operand_arm_used(arm: &crate::m1::OperandArm) -> i64 {
     }
 }
 
-/// Twin of `disasm.writeln_call`.
 pub fn writeln_call(
     v: &[MInsn],
     index: i64,
@@ -7423,7 +7001,6 @@ pub fn writeln_call(
     Some((text_var, literal, length))
 }
 
-/// Twin of `disasm.word_table_idx_cmp`.
 pub fn word_table_idx_cmp(
     v: &[MInsn],
     index: i64,
@@ -7524,7 +7101,6 @@ pub(crate) fn word_table_continue(v: &[MInsn], pos: usize) -> Option<(i64, i64, 
     Some((base, bound, target))
 }
 
-/// Twin of `disasm.sweep_table_uses`.
 pub fn sweep_table_uses(
     v: &[MInsn],
     scope: Option<String>,
@@ -7626,7 +7202,6 @@ pub enum ValSource {
     Char(i64, &'static str, i64, i64),
 }
 
-/// Twin of `disasm.val_call`.
 pub fn val_call(
     v: &[MInsn],
     index: i64,
@@ -7707,83 +7282,6 @@ pub(crate) fn val_tail(
     Some(((vkind, vident), code, source, length))
 }
 
-/// Twin of `disasm.write_mixed_call`.
-pub fn write_mixed_call(
-    v: &[MInsn],
-    index: i64,
-    helper_names: &HashMap<i64, String>,
-) -> Option<(i64, i64, i64, i64, i64, i64)> {
-    let file_setup: [(i64, &[u8], usize); 3] =
-        [(X86_INS_MOV, b"\xbf", 3), (X86_INS_PUSH, b"\x1e", 1), (X86_INS_PUSH, b"\x57", 1)];
-    let long_setup: [(i64, &[u8], usize); 6] = [
-        (X86_INS_MOV, b"\xa1", 3),
-        (X86_INS_CDQ, b"\x99", 1),
-        (X86_INS_PUSH, b"\x52", 1),
-        (X86_INS_PUSH, b"\x50", 1),
-        (X86_INS_XOR, b"\x31\xc0", 2),
-        (X86_INS_PUSH, b"\x50", 1),
-    ];
-    let lit_setup: [(i64, &[u8], usize); 5] = [
-        (X86_INS_MOV, b"\xbf", 3),
-        (X86_INS_PUSH, b"\x0e", 1),
-        (X86_INS_PUSH, b"\x57", 1),
-        (X86_INS_XOR, b"\x31\xc0", 2),
-        (X86_INS_PUSH, b"\x50", 1),
-    ];
-    let char_setup: [(i64, &[u8], usize); 4] = [
-        (X86_INS_MOV, b"\xb0", 2),
-        (X86_INS_PUSH, b"\x50", 1),
-        (X86_INS_XOR, b"\x31\xc0", 2),
-        (X86_INS_PUSH, b"\x50", 1),
-    ];
-    let names = [
-        "text_write_long",
-        "text_write_str",
-        "text_write_long",
-        "text_write_char",
-        "text_write_close",
-        "io_check",
-    ];
-    let need: i64 = 3 + 6 + 1 + 5 + 1 + 6 + 1 + 4 + 1 + 1 + 1;
-    if index + need > v.len() as i64 {
-        return None;
-    }
-    let window = slice_span(v, index, index + need);
-    let parts: [&[MInsn]; 5] =
-        [&window[0..3], &window[3..9], &window[10..15], &window[16..22], &window[23..27]];
-    let wants: [&[(i64, &[u8], usize)]; 5] =
-        [&file_setup, &long_setup, &lit_setup, &long_setup, &char_setup];
-    for (part, want) in parts.iter().zip(wants.iter()) {
-        for (ins, (want, opcode, size)) in part.iter().zip(want.iter()) {
-            if ins.id != *want
-                || ins.reloc
-                || !ins.raw.starts_with(opcode)
-                || ins.raw.len() != *size
-            {
-                return None;
-            }
-        }
-    }
-    let calls = [&window[9], &window[15], &window[22], &window[27], &window[28], &window[29]];
-    for (call, name) in calls.iter().zip(names.iter()) {
-        if call.far_call.is_none() || call.id != X86_INS_LCALL {
-            return None;
-        }
-        match helper_names.get(&call.far_call.unwrap().1) {
-            Some(found) if found == name => {}
-            _ => return None,
-        }
-    }
-    let file_off = u_le(&window[0].raw[1..3]);
-    let long1_off = u_le(&window[3].raw[1..3]);
-    let lit_off = u_le(&window[10].raw[1..3]);
-    let long2_off = u_le(&window[16].raw[1..3]);
-    let char_byte = window[23].raw[1] as i64;
-    let length: i64 = window.iter().map(|m| m.raw.len() as i64).sum();
-    Some((file_off, long1_off, lit_off, long2_off, char_byte, length))
-}
-
-/// Twin of `disasm.read_str_tablecell_call`.
 pub fn read_str_tablecell_call(
     v: &[MInsn],
     index: i64,
@@ -7791,7 +7289,7 @@ pub fn read_str_tablecell_call(
 ) -> Option<(i64, (&'static str, i64, i64, i64, i64), i64, bool, i64)> {
     let (file_off, setup_len) = crate::m1::text_file_arm(v, index)?;
     let total = v.len() as i64;
-    // Python wraps this call in try/except Exception -> None.
+    // A panic in the nested matcher is a miss.
     let (inner, factor, end) =
         std::panic::catch_unwind(|| crate::m1::ifield_scaled(v, index + setup_len, total))
             .ok()
@@ -7869,7 +7367,6 @@ pub fn read_str_tablecell_call(
     Some((file_off, (space, ident, adjust, factor, base), maxlen, terminator, length))
 }
 
-/// Twin of `disasm.write_int_plaintable_call`.
 pub fn write_int_plaintable_call(
     v: &[MInsn],
     index: i64,
@@ -7878,7 +7375,7 @@ pub fn write_int_plaintable_call(
     let (file_off, setup_len) = crate::m1::text_file_arm(v, index)?;
     let pos = index + setup_len;
     let total = v.len() as i64;
-    // Python wraps this call in try/except Exception -> None.
+    // A panic in the nested matcher is a miss.
     let ((space, ident), arm_len) =
         std::panic::catch_unwind(|| plaintable_byte_arm(v, pos))
             .ok()
@@ -7961,7 +7458,6 @@ pub fn write_int_plaintable_call(
     ))
 }
 
-/// Twin of `disasm.param_copy_sequence`.
 pub fn param_copy_sequence(
     v: &[MInsn],
     index: i64,
@@ -8044,7 +7540,6 @@ pub enum ArithOp {
     Mul(i64),
 }
 
-/// Twin of `disasm.random_arith_tail`.
 pub fn random_arith_tail(
     v: &[MInsn],
     index: i64,
@@ -8123,7 +7618,6 @@ pub fn random_arith_tail(
     Some((ops, length))
 }
 
-/// Twin of `disasm.read_int_call`.
 pub fn read_int_call(
     v: &[MInsn],
     index: i64,
@@ -8218,7 +7712,6 @@ pub fn read_int_call(
     Some((file_off, dest, terminator, length))
 }
 
-/// Twin of `disasm._pas_text`.
 pub fn pas_text(ins: &MInsn) -> String {
     let (m, o) = (&ins.mnemonic, &ins.op_str);
     if ins.id == X86_INS_CDQ && ins.raw.as_slice() == b"\x99" {
@@ -8243,7 +7736,6 @@ pub fn pas_text(ins: &MInsn) -> String {
     format!("{m} {}", strip_bare_ptr(o)).trim().to_string()
 }
 
-/// Twin of `disasm.long_const_assign`.
 pub fn long_const_assign(v: &[MInsn], idx: i64) -> Option<(i64, i64, i64)> {
     if idx + 1 >= v.len() as i64 {
         return None;
@@ -8260,7 +7752,6 @@ pub fn long_const_assign(v: &[MInsn], idx: i64) -> Option<(i64, i64, i64)> {
     Some((lo_off, value, at(v, idx).raw.len() as i64 + at(v, idx + 1).raw.len() as i64))
 }
 
-/// Twin of `disasm.str_expr_append_calldef`.
 pub fn str_expr_append_calldef(
     v: &[MInsn],
     index: i64,
@@ -8269,7 +7760,7 @@ pub fn str_expr_append_calldef(
     helper_names: &HashMap<i64, String>,
     paragraph: Option<i64>,
 ) -> Option<((String, i64, Vec<(&'static str, i64, i64)>), i64)> {
-    // Python wraps this call in try/except Exception -> None.
+    // A panic in the nested matcher is a miss.
     let hit = std::panic::catch_unwind(|| {
         str_expr_calldef(v, index, span_starts, ret_plus, helper_names, paragraph)
     })
@@ -8291,7 +7782,6 @@ pub fn str_expr_append_calldef(
     Some((("call".to_string(), target, args), deflen + call.raw.len() as i64))
 }
 
-/// Twin of `disasm.param_copy_prologue`.
 pub fn param_copy_prologue(
     v: &[MInsn],
     index: i64,
@@ -8328,7 +7818,6 @@ pub fn param_copy_prologue(
     Some((copies, length))
 }
 
-/// Twin of `disasm.str_callres_cmp`.
 pub fn str_callres_cmp(
     v: &[MInsn],
     index: i64,
@@ -8348,7 +7837,7 @@ pub fn str_callres_cmp(
 )> {
     let left = crate::m1::str_operand_arm(v, index)?;
     let call_pos = index + operand_arm_used(&left);
-    // Python wraps this call in try/except Exception -> None.
+    // A panic in the nested matcher is a miss.
     let (temp, target, args, deflen) = std::panic::catch_unwind(|| {
         str_expr_calldef(v, call_pos, span_starts, ret_plus, helper_names, paragraph)
     })
@@ -8382,7 +7871,6 @@ pub fn str_callres_cmp(
     Some((left, temp, target, args, call_pos, jump.branch_target.unwrap(), length, text))
 }
 
-/// Twin of `disasm.db_note`.
 pub fn db_note(
     ins: &MInsn,
     labels: &HashMap<i64, String>,
@@ -8418,7 +7906,6 @@ pub fn db_note(
     None
 }
 
-/// Twin of `disasm.basm`.
 pub fn basm(
     ins: &MInsn,
     labels: &HashMap<i64, String>,
@@ -8483,7 +7970,6 @@ pub fn basm(
     text
 }
 
-/// Twin of `disasm._form_db_reason`.
 pub fn form_db_reason(ins: &MInsn) -> Option<String> {
     // BASM assembles its own form of a rewritten instruction.
     let (raw, op_str, m) = (ins.encoded(), &ins.op_str, &ins.mnemonic);
@@ -8647,7 +8133,7 @@ pub fn form_db_reason(ins: &MInsn) -> Option<String> {
     None
 }
 
-/// Opcode byte for a string mnemonic, if any (twin of `_STR_OPCODES`).
+/// Opcode byte for a string mnemonic, if any.
 fn string_opcode(m: &str) -> Option<u8> {
     Some(match m {
         "movsb" => 0xa4,
@@ -8668,7 +8154,7 @@ fn string_opcode(m: &str) -> Option<u8> {
     })
 }
 
-/// Segment name for a prefix byte, if any (twin of `_SEG_PREFIX`).
+/// Segment name for a prefix byte, if any.
 fn seg_prefix_name(first: u8) -> Option<&'static str> {
     Some(match first {
         0x26 => "es",
@@ -8679,7 +8165,6 @@ fn seg_prefix_name(first: u8) -> Option<&'static str> {
     })
 }
 
-/// Twin of `disasm.seek_const_call`.
 pub fn seek_const_call(
     v: &[MInsn],
     index: i64,
@@ -8827,7 +8312,6 @@ pub(crate) fn delete_destination(
     Some((dst_kind, dst, pos))
 }
 
-/// Twin of `disasm.delete_call`.
 pub fn delete_call(
     v: &[MInsn],
     index: i64,
@@ -8862,7 +8346,6 @@ pub fn delete_call(
     Some((dst_kind, dst, index_arg, count_arg, length))
 }
 
-/// Twin of `disasm.sweep_table_bounds`.
 pub fn sweep_table_bounds(
     v: &[MInsn],
     scope: Option<String>,
@@ -8905,7 +8388,7 @@ fn table_loop_test(
     (space == "global" || framed && offset > 0).then_some((space, offset, value))
 }
 
-/// Twin of `unit_reconstruct._loop_bound_after` for a scoped table use.
+/// The bound of the enclosing loop for a scoped table use.
 pub(crate) fn table_enclosing_bound(
     body: &[MInsn], end: usize, space: &str, offset: i64, framed: bool,
 ) -> Option<i64> {
@@ -8934,7 +8417,6 @@ pub(crate) fn biased_byte_bound(
     })
 }
 
-/// Twin of `disasm.read_int_tablecell_call`.
 pub fn read_int_tablecell_call(
     v: &[MInsn],
     index: i64,
@@ -9042,7 +8524,6 @@ pub fn read_int_tablecell_call(
     Some((file_off, (space, ident, 0, factor, base), terminator, length))
 }
 
-/// Twin of `disasm.long_arith_assign`.
 pub fn long_arith_assign(
     v: &[MInsn],
     index: i64,
@@ -9170,7 +8651,6 @@ pub fn long_arith_assign(
 /// One `expr_store_assign` op: (name, optional operand).
 pub type ExprOp = (&'static str, Option<i64>);
 
-/// Twin of `disasm.expr_store_assign`.
 pub fn expr_store_assign(
     v: &[MInsn],
     index: i64,
@@ -9261,7 +8741,6 @@ pub fn expr_store_assign(
     None
 }
 
-/// Twin of `disasm.real_trunc_group`.
 pub fn real_trunc_group(
     v: &[MInsn],
     index: i64,
@@ -9406,7 +8885,7 @@ pub fn real_trunc_group(
     ))
 }
 
-/// The callee transfer of a `_random_head` hit.
+/// The callee transfer of a `random_head` hit.
 pub enum RandomCallee {
     Helper(String),
     Far(i64, i64),
@@ -9421,7 +8900,6 @@ impl RandomCallee {
     }
 }
 
-/// Twin of `disasm._random_head`.
 pub fn random_head(
     v: &[MInsn],
     index: i64,
@@ -9497,7 +8975,7 @@ pub fn random_head(
     random_head_rest(v, index, total, kind, value, pos, helper_names)
 }
 
-/// The shared tail of `_random_head` after the limit parses.
+/// The shared tail of `random_head` after the limit parses.
 fn random_head_rest(
     v: &[MInsn],
     index: i64,
@@ -9616,7 +9094,6 @@ fn random_head_end(v: &[MInsn], index: i64, head_len: i64) -> Option<i64> {
     Some(pos)
 }
 
-/// Twin of `disasm._long_random_leaf`.
 pub fn long_random_leaf(
     v: &[MInsn],
     index: i64,
@@ -9669,7 +9146,6 @@ pub fn long_random_leaf(
     Some((kind, value, doublings, computed, addend, length))
 }
 
-/// Twin of `disasm._stashed_random`.
 pub fn stashed_random(
     v: &[MInsn],
     index: i64,
@@ -9699,7 +9175,6 @@ pub fn stashed_random(
     Some((kind, value, doublings, callee, length))
 }
 
-/// Twin of `disasm.far_slot_random`.
 pub fn far_slot_random(
     v: &[MInsn],
     index: i64,
@@ -9743,7 +9218,6 @@ pub fn far_slot_random(
     ))
 }
 
-/// Twin of `disasm.random_call`.
 pub fn random_call(
     v: &[MInsn],
     index: i64,
@@ -9774,7 +9248,6 @@ pub fn random_call(
     Some((var_off, limit, kind == "varpush", addend, callee, length))
 }
 
-/// Twin of `disasm.random_call_push`.
 pub fn random_call_push(
     v: &[MInsn],
     index: i64,
@@ -9796,7 +9269,6 @@ pub fn random_call_push(
     Some((kind, value, addend, length))
 }
 
-/// Twin of `disasm.random_cond_cmp`.
 pub fn random_cond_cmp(
     v: &[MInsn],
     index: i64,
@@ -9822,7 +9294,6 @@ pub fn random_cond_cmp(
     Some((kind, value, addend, u_le(&cmp_.raw[1..3]), length))
 }
 
-/// Twin of `disasm.random_divmod`.
 pub fn random_divmod(
     v: &[MInsn],
     index: i64,
@@ -9874,7 +9345,6 @@ pub fn random_divmod(
     Some((kind, value, addend, form, divisor, length))
 }
 
-/// Twin of `disasm.random_feed_trunc`.
 pub fn random_feed_trunc(
     v: &[MInsn],
     index: i64,
@@ -9900,7 +9370,6 @@ pub fn random_feed_trunc(
     Some((value, kind == "varpush", addend, length))
 }
 
-/// Twin of `disasm.random_frame_call`.
 pub fn random_frame_call(
     v: &[MInsn],
     index: i64,
@@ -9943,7 +9412,6 @@ pub fn random_frame_call(
     Some((-depth, width, lkind, limit, addend, length))
 }
 
-/// Twin of `disasm.random_rev_sub`.
 pub fn random_rev_sub(
     v: &[MInsn],
     index: i64,
@@ -10004,7 +9472,6 @@ pub fn random_rev_sub(
     Some((kind, value, subtr, op, length))
 }
 
-/// Twin of `disasm.random_seed_store`.
 pub fn random_seed_store(
     v: &[MInsn],
     index: i64,
@@ -10045,7 +9512,6 @@ pub fn random_seed_store(
     Some((off, kind, limit, addend, length))
 }
 
-/// Twin of `disasm.random_two_call`.
 pub fn random_two_call(
     v: &[MInsn],
     index: i64,
@@ -10107,66 +9573,6 @@ pub fn random_two_call(
     Some(((kind1, value1, addend1), (kind2, value2, addend2), op, length))
 }
 
-/// Twin of `disasm.long_random_assign`.
-pub fn long_random_assign(
-    v: &[MInsn],
-    index: i64,
-    helper_names: &HashMap<i64, String>,
-) -> Option<(i64, i64, RandomCallee, i64)> {
-    let (rkind, lim, doublings, callee, rlen) =
-        stashed_random(v, index, helper_names)?;
-    if rkind != "mem" || doublings != 1 {
-        return None;
-    }
-    let total = v.len() as i64;
-    let mut pos = index;
-    let mut seen = 0;
-    while pos < total && seen < rlen {
-        seen += at(v, pos).raw.len() as i64;
-        pos += 1;
-    }
-    if seen != rlen {
-        return None;
-    }
-    let (mem, op, _, mlen) = widened_minteger(v, pos)?;
-    if op != "" {
-        return None;
-    }
-    let mut seen = 0;
-    while pos < total && seen < mlen {
-        seen += at(v, pos).raw.len() as i64;
-        pos += 1;
-    }
-    if seen != mlen {
-        return None;
-    }
-    for (raw, want) in [(b"\x03\xc1".as_slice(), "add"), (b"\x13\xd3".as_slice(), "adc")] {
-        if pos >= total || at(v, pos).reloc || at(v, pos).mnemonic != want || at(v, pos).raw.as_slice() != raw {
-            return None;
-        }
-        pos += 1;
-    }
-    if pos >= total
-        || at(v, pos).reloc
-        || at(v, pos).id != X86_INS_MOV
-        || at(v, pos).raw.len() != 3
-        || at(v, pos).raw.first() != Some(&0xa3)
-    {
-        return None;
-    }
-    let dst = u_le(&at(v, pos).raw[1..3]);
-    if mem != dst {
-        return None;
-    }
-    pos += 1;
-    let length: i64 = slice_span(v, index, pos)
-        .iter()
-        .map(|m| m.raw.len() as i64)
-        .sum();
-    Some((dst, lim, callee, length))
-}
-
-/// Twin of `disasm.long_sub_call_assign`.
 pub fn long_sub_call_assign(
     v: &[MInsn],
     index: i64,
@@ -10245,98 +9651,6 @@ pub fn long_sub_call_assign(
     Some((dst, kind, value, callee, length))
 }
 
-/// Twin of `disasm.long_sub_random_assign`.
-pub fn long_sub_random_assign(
-    v: &[MInsn],
-    index: i64,
-    helper_names: &HashMap<i64, String>,
-) -> Option<(
-    i64,
-    &'static str,
-    i64,
-    i64,
-    &'static str,
-    i64,
-    i64,
-    RandomCallee,
-    i64,
-    i64,
-    i64,
-)> {
-    let (byteoff, factor, alen) = widened_byteprod(v, index)?;
-    let total = v.len() as i64;
-    let mut pos = index;
-    let mut seen = 0;
-    while pos < total && seen < alen {
-        seen += at(v, pos).raw.len() as i64;
-        pos += 1;
-    }
-    if seen != alen {
-        return None;
-    }
-    for raw in [b"\x52".as_slice(), b"\x50".as_slice()] {
-        if pos >= total {
-            return None;
-        }
-        let ins = at(v, pos);
-        if ins.reloc || ins.id != X86_INS_PUSH || ins.raw.as_slice() != raw {
-            return None;
-        }
-        pos += 1;
-    }
-    let (r_kind, r_val, r_shl, r_callee, rlen) = stashed_random(v, pos, helper_names)?;
-    let mut seen = 0;
-    while pos < total && seen < rlen {
-        seen += at(v, pos).raw.len() as i64;
-        pos += 1;
-    }
-    if seen != rlen {
-        return None;
-    }
-    let (m_mem, m_op, m_const, mlen) = widened_minteger(v, pos)?;
-    let mut seen = 0;
-    while pos < total && seen < mlen {
-        seen += at(v, pos).raw.len() as i64;
-        pos += 1;
-    }
-    if seen != mlen {
-        return None;
-    }
-    for (raw, want) in [
-        (b"\x03\xc1".as_slice(), "add"),
-        (b"\x13\xd3".as_slice(), "adc"),
-        (b"\x59".as_slice(), "pop"),
-        (b"\x5b".as_slice(), "pop"),
-        (b"\x2b\xc1".as_slice(), "sub"),
-        (b"\x1b\xd3".as_slice(), "sbb"),
-    ] {
-        if pos >= total {
-            return None;
-        }
-        let ins = at(v, pos);
-        if ins.reloc || ins.mnemonic != want || ins.raw.as_slice() != raw {
-            return None;
-        }
-        pos += 1;
-    }
-    if pos >= total
-        || at(v, pos).reloc
-        || at(v, pos).id != X86_INS_MOV
-        || at(v, pos).raw.len() != 3
-        || at(v, pos).raw.first() != Some(&0xa3)
-    {
-        return None;
-    }
-    let dst = u_le(&at(v, pos).raw[1..3]);
-    pos += 1;
-    let length: i64 = slice_span(v, index, pos)
-        .iter()
-        .map(|m| m.raw.len() as i64)
-        .sum();
-    Some((dst, m_op, m_mem, m_const, r_kind, r_val, r_shl, r_callee, byteoff, factor, length))
-}
-
-/// Twin of `disasm.sweep_byte_uses`.
 pub fn sweep_byte_uses(
     v: &[MInsn],
     scope: Option<String>,
@@ -10448,7 +9762,6 @@ pub fn sweep_byte_uses(
     uses
 }
 
-/// Twin of `disasm.block_transfer_call`.
 pub fn block_transfer_call(
     v: &[MInsn],
     index: i64,
@@ -10549,7 +9862,6 @@ pub(crate) fn block_result_call(
     Some((is_write, res_kind, res_target, pos + 1))
 }
 
-/// Twin of `disasm.case_chain`.
 pub fn case_chain(
     v: &[MInsn],
     index: i64,
@@ -10673,7 +9985,6 @@ pub enum ChainPart {
     CallSrc(i64, Vec<(&'static str, i64, i64)>),
 }
 
-/// Twin of `disasm.str_expr_chain`.
 pub fn str_expr_chain(
     v: &[MInsn],
     index: i64,
@@ -10695,10 +10006,6 @@ pub(crate) fn str_expr_chain_for_dialect(
         span_starts: span_starts.cloned().unwrap_or_default(),
         ret_bytes: ret_plus.cloned().unwrap_or_default(),
         cross_bytes: None,
-        helpers_id: 0,
-        starts_id: 0,
-        ret_id: 0,
-        cross_id: None,
     };
     let got = std::panic::catch_unwind(|| crate::m1::str_expr_def(v, &ctx, index))
         .ok()
@@ -10795,7 +10102,6 @@ pub(crate) fn str_expr_chain_for_dialect(
     Some((temp, parts, dst, maxlen, length))
 }
 
-/// Twin of `disasm.str_eq_cmp`.
 pub fn str_eq_cmp(
     v: &[MInsn],
     index: i64,
@@ -10906,7 +10212,7 @@ pub enum LongNode {
     FuncCall(i64, Vec<(String, i64, i64)>),
 }
 
-/// The captured context of the `_longexpr_funccall` extra leaf.
+/// The captured context of the `longexpr_funccall` extra leaf.
 pub struct FunccallCtx {
     pub span_set: HashSet<i64>,
     pub ret_of: HashMap<i64, i64>,
@@ -10955,7 +10261,6 @@ fn word_byte_call(v: &[MInsn], pos: i64, ctx: &FunccallCtx) -> Option<(i64, Opti
     Some((target, depth, *value))
 }
 
-/// Twin of `unit_reconstruct._longexpr_funccall`.
 pub fn longexpr_funccall(
     v: &[MInsn],
     pos: i64,
@@ -10967,10 +10272,6 @@ pub fn longexpr_funccall(
         span_starts: fctx.span_set.clone(),
         ret_bytes: fctx.ret_of.clone(),
         cross_bytes: fctx.cross_bytes.clone(),
-        helpers_id: 0,
-        starts_id: 0,
-        ret_id: 0,
-        cross_id: None,
     };
     let (target, args, byte_length) =
         match std::panic::catch_unwind(|| {
@@ -11102,7 +10403,6 @@ pub fn longexpr_funccall(
     ))
 }
 
-/// Twin of `disasm.long_expr_chain`.
 pub fn long_expr_chain(
     v: &[MInsn],
     index: i64,
@@ -11408,7 +10708,6 @@ pub fn same_idx_char_cmp(
     Some((idx, lhs, space, rhs, skip.branch_target?))
 }
 
-/// Twin of `disasm.str_idx_char_cmp`.
 pub fn str_idx_char_cmp(
     v: &[MInsn],
     index: i64,
@@ -11433,10 +10732,6 @@ pub fn str_idx_char_cmp(
         span_starts: HashSet::new(),
         ret_bytes: HashMap::new(),
         cross_bytes: None,
-        helpers_id: 0,
-        starts_id: 0,
-        ret_id: 0,
-        cross_id: None,
     };
     let got = std::panic::catch_unwind(|| crate::m1::str_expr_def(v, &ctx, index))
         .ok()
@@ -11588,7 +10883,7 @@ fn str_idx_tail(
     ))
 }
 
-/// One `_computed_value` operand.
+/// One `computed_value` operand.
 pub enum ComputedOperand {
     Mem(i64),
     Imm(i64),
@@ -11621,7 +10916,7 @@ impl ComputedOperand {
     }
 }
 
-/// One `_computed_value` tree.
+/// One `computed_value` tree.
 pub enum ComputedValue {
     Shl(i64),
     Sub(ComputedOperand, ComputedOperand),
@@ -11636,7 +10931,6 @@ pub enum ComputedValue {
     DxShl(ComputedOperand, ComputedOperand, ComputedOperand),
 }
 
-/// Twin of `disasm._computed_value`.
 pub fn computed_value(expr: &[MInsn]) -> Option<ComputedValue> {
     for ins in expr {
         if ins.reloc || ins.far_call.is_some() || ins.branch_target.is_some() {
@@ -11789,7 +11083,6 @@ pub fn computed_value(expr: &[MInsn]) -> Option<ComputedValue> {
 /// One `repeat_cond_near_end` test.
 pub type NearEndTest = (&'static str, i64, i64, bool, i64, String, i64, i64);
 
-/// Twin of `disasm.repeat_cond_near_end`.
 pub fn repeat_cond_near_end(
     v: &[MInsn],
     index: i64,
@@ -11967,7 +11260,6 @@ pub fn repeat_cond_near_end(
     Some((tests, top, nbytes, xfer_term))
 }
 
-/// Twin of `disasm.trivial_call`.
 pub fn trivial_call(
     v: &[MInsn],
     index: i64,
@@ -12105,7 +11397,6 @@ pub fn trivial_call(
     Some((name.clone(), args, length))
 }
 
-/// Twin of `disasm.num_or_chain`.
 pub fn num_or_chain(
     v: &[MInsn],
     index: i64,
@@ -12231,7 +11522,6 @@ pub fn num_or_chain(
     }
 }
 
-/// Twin of `disasm.if_cond_text`.
 pub fn if_cond_text(
     got: (String, i64, i64, bool, i64, String, i64, i64),
     variables: &HashMap<i64, (String, String)>,
@@ -12373,7 +11663,6 @@ pub fn if_cond_text(
     Some(format!("{prefix}{} {rel} {prefix}{}", entry.0, bentry.0))
 }
 
-/// Twin of `disasm.or_rung_text`.
 pub fn or_rung_text(
     got: (String, i64, i64, bool, i64, String, i64, i64),
     variables: &HashMap<i64, (String, String)>,
@@ -12384,7 +11673,6 @@ pub fn or_rung_text(
     if_cond_text((form, a, b, is_imm, width, comp.to_string(), 0, 0), variables, prefix)
 }
 
-/// Twin of `disasm.repeat_exit_text`.
 pub fn repeat_exit_text(
     got: (String, i64, i64, i64, String, i64, i64, i64),
     variables: &HashMap<i64, (String, String)>,
@@ -12415,7 +11703,6 @@ pub enum TruncRef {
     FramePlus(i64),
 }
 
-/// Twin of `disasm.random_pushed_trunc_long`.
 pub fn random_pushed_trunc_long(
     v: &[MInsn],
     index: i64,
@@ -12648,7 +11935,7 @@ pub fn random_pushed_trunc_long(
     Some((rf, signed, const0, const1, addend, combine.raw.as_slice() == b"\x03\xc1", length))
 }
 
-/// Trunc-cell equality (`ref2 != ref` in Python compares tuples).
+/// Trunc-cell equality.
 fn trunc_ref_eq(a: &TruncRef, b: &TruncRef) -> bool {
     match (a, b) {
         (TruncRef::Mem(x), TruncRef::Mem(y)) => x == y,
@@ -12665,7 +11952,6 @@ pub enum OrGuard {
     Str((i64, i64, i64, i64, String)),
 }
 
-/// Twin of `disasm.or_ands_chain`.
 pub fn or_ands_chain(
     v: &[MInsn],
     index: i64,
@@ -12680,8 +11966,7 @@ pub fn or_ands_chain(
     while pos < v.len() as i64 {
         let mut got = num_cond(v, pos, false).map(OrGuard::Num);
         let mut kind = "num";
-        // NOTE: `or` binds looser than `and`, mirroring the
-        // original's precedence exactly.
+        // NOTE: `or` binds looser than `and`.
         let num_ok = match &got {
             Some(OrGuard::Num((form, _, _, _, _, jcc, _, _))) => {
                 (form == "mem" || form == "reg")
@@ -12839,7 +12124,6 @@ pub fn or_ands_chain(
     Some((disjuncts, body, end, body - first_addr))
 }
 
-/// Twin of `disasm.or_chain`.
 pub fn or_chain(
     v: &[MInsn],
     index: i64,
@@ -12923,7 +12207,6 @@ pub fn or_chain(
     None
 }
 
-/// Twin of `disasm.long_cond`.
 pub fn long_cond(
     v: &[MInsn],
     index: i64,
@@ -13160,7 +12443,7 @@ pub fn long_cond(
         let nxt = if index + 5 < total { Some(at(v, index + 5)) } else { None };
         if (long_jcc(jcc1, X86_INS_JNE) && !has_pfx(&jcc1.raw, &[0xF2])) && jcc1.branch_target.is_some() {
             // NOTE: `lotest` reloc/mnemonic are NOT checked here
-            // (only `_long_cmp` gates it), mirroring the source.
+            // (only `long_cmp` gates it).
             if let Some((lo2, lov2)) = long_cmp(lotest) {
                 if lo2 + 2 == hi
                     && (long_jcc(lojcc, X86_INS_JNE) && !has_pfx(&lojcc.raw, &[0xF2]))
@@ -13293,7 +12576,7 @@ pub enum WriteGroup {
     RealTruncX(i64, i64, i64),
 }
 
-/// Lowercase hex of raw bytes (twin of `bytes.hex()`).
+/// Lowercase hex of raw bytes.
 fn hex_raw(raw: &[u8]) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(raw.len() * 2);
@@ -13304,7 +12587,6 @@ fn hex_raw(raw: &[u8]) -> String {
     out
 }
 
-/// Twin of `disasm.write_stmt`.
 pub fn write_stmt(
     v: &[MInsn],
     index: i64,
@@ -13382,10 +12664,6 @@ pub(crate) fn write_stmt_in_segment<'a>(
                 span_starts: call_spans.unwrap().clone(),
                 ret_bytes: call_rets.unwrap().clone(),
                 cross_bytes: cross_bytes.cloned(),
-                helpers_id: 0,
-                starts_id: 0,
-                ret_id: 0,
-                cross_id: None,
             };
             let hit = std::panic::catch_unwind(|| {
                 crate::m1::call_with_args(v, &ctx, pos, paragraph, false, 0)
@@ -14409,7 +13687,7 @@ pub(crate) fn write_stmt_in_segment<'a>(
                 break;
             }
             // NOTE: zip stops at the shorter side, so a short tail
-            // compares vacuously exactly like the original.
+            // compares vacuously.
             let tail = slice_span(v, stop, stop + 4);
             let shape = [
                 (X86_INS_CDQ, b"\x99".as_slice(), 1),
@@ -14556,5353 +13834,7 @@ pub(crate) fn write_stmt_in_segment<'a>(
     None
 }
 
-/// Test-only probes (differential tests call these directly;
-/// the engine calls twins internally - no `_accel` shims).
-#[cfg(feature = "python")]
-pub mod probe {
-    use pyo3::prelude::*;
-    use pyo3::types::{PyDict, PyList, PyTuple};
-
-    use super as twin;
-    use crate::model::SigMin;
-    use crate::span::{SpanView, Val, at};
-    use std::collections::HashMap;
-
-    #[pyfunction]
-    fn probe_long_jcc(view: &SpanView, pos: i64, want: i64) -> bool {
-        twin::long_jcc(at(&view.insns, pos), want)
-    }
-
-    #[pyfunction]
-    fn push_acc(view: &SpanView, pos: i64) -> bool {
-        twin::push_acc(&view.insns, pos)
-    }
-
-    #[pyfunction]
-    fn pop_arg(view: &SpanView, pos: i64) -> bool {
-        twin::pop_arg(&view.insns, pos)
-    }
-
-    #[pyfunction]
-    fn bp_operands(view: &SpanView, pos: i64) -> Val {
-        let m = at(&view.insns, pos);
-        Val::List(
-            twin::bp_operands(m.id, &m.op_str)
-                .into_iter()
-                .map(|(off, width)| {
-                    Val::Tuple(vec![Val::Int(off), Val::Int(width)])
-                })
-                .collect(),
-        )
-    }
-
-    #[pyfunction]
-    fn value_operand(raw: &Bound<'_, PyAny>) -> PyResult<Option<Val>> {
-        use pyo3::types::{PyByteArray, PyBytes};
-        // NOTE: bytes-like only (a list would compare by value
-        // where `_py` compares by type).
-        if !raw.is_instance_of::<PyBytes>()
-            && !raw.is_instance_of::<PyByteArray>()
-        {
-            return Err(pyo3::exceptions::PyTypeError::new_err(
-                format!(
-                    "expected bytes or bytearray, got {}",
-                    raw.get_type().name()?
-                ),
-            ));
-        }
-        let raw: Vec<u8> = raw.extract()?;
-        Ok(twin::value_operand(&raw).map(|(kind, v)| {
-            Val::Tuple(vec![
-                Val::Str(kind.to_string()),
-                Val::Int(v),
-            ])
-        }))
-    }
-
-    #[pyfunction]
-    fn array_element(pairs: &Bound<PyList>, offset: i64) -> Option<Val> {
-        let mut rows = Vec::with_capacity(pairs.len());
-        for row in pairs.iter() {
-            let row = row.cast::<PyTuple>().ok()?;
-            let base: i64 = row.get_item(0).ok()?.extract().ok()?;
-            let inner_bound = row.get_item(1).ok()?;
-            let inner = inner_bound.cast::<PyTuple>().ok()?;
-            let name: String = inner.get_item(0).ok()?.extract().ok()?;
-            let size: i64 = inner.get_item(1).ok()?.extract().ok()?;
-            rows.push((base, (name, size)));
-        }
-        twin::array_element(&rows, offset).map(|(name, index)| {
-            Val::Tuple(vec![Val::Str(name), Val::Int(index)])
-        })
-    }
-
-    #[pyfunction]
-    fn long_imm(
-        raw: &Bound<'_, PyAny>,
-        width: i64,
-    ) -> PyResult<Option<i64>> {
-        use pyo3::types::{PyByteArray, PyBytes};
-        // NOTE: bytes-like only, like the other raw twins.
-        if !raw.is_instance_of::<PyBytes>()
-            && !raw.is_instance_of::<PyByteArray>()
-        {
-            return Err(pyo3::exceptions::PyTypeError::new_err(
-                format!(
-                    "expected bytes or bytearray, got {}",
-                    raw.get_type().name()?
-                ),
-            ));
-        }
-        let raw: Vec<u8> = raw.extract()?;
-        Ok(twin::long_imm(&raw, width))
-    }
-
-    #[pyfunction]
-    fn param_slot_name(index: i64) -> String {
-        twin::param_slot_name(index)
-    }
-
-    #[pyfunction]
-    fn char_literal(byte: i64) -> String {
-        twin::char_literal(byte)
-    }
-
-    #[pyfunction]
-    fn reg_zero(view: &SpanView, pos: i64) -> Option<i64> {
-        twin::reg_zero(at(&view.insns, pos))
-    }
-
-    #[pyfunction]
-    fn wordmul_text(site: (i64, i64, i64, i64, i64), names: &Bound<PyDict>) -> Option<String> {
-        let mut var_names = indexmap::IndexMap::with_capacity(names.len());
-        for (key, value) in names.iter() {
-            let off: i64 = key.extract().ok()?;
-            let pair = value.cast::<PyTuple>().ok()?;
-            let name: String = pair.get_item(0).ok()?.extract().ok()?;
-            let kind: String = pair.get_item(1).ok()?.extract().ok()?;
-            var_names.insert(off, (name, kind));
-        }
-        twin::wordmul_text(site, &var_names)
-    }
-
-    #[pyfunction]
-    fn probe_boolean_call(sigs: &Bound<PyDict>, seg: i64, off: i64) -> Option<String> {
-        let outer: HashMap<i64, HashMap<i64, (String, bool)>> =
-            sigs.extract().ok()?;
-        let mut maps = HashMap::with_capacity(outer.len());
-        for (seg_key, inner) in &outer {
-            let mut typed = HashMap::with_capacity(inner.len());
-            for (off_key, (name, returns_bool)) in inner {
-                typed.insert(*off_key, SigMin {
-                    name: name.clone(),
-                    returns_bool: *returns_bool,
-                });
-            }
-            maps.insert(*seg_key, typed);
-        }
-        twin::boolean_call(&maps, seg, off)
-    }
-
-    #[pyfunction]
-    fn probe_word_index_load(
-        view: &SpanView,
-        pos: i64,
-        scope: Option<String>,
-    ) -> Option<Val> {
-        twin::word_index_load(at(&view.insns, pos), scope).map(
-            |(scope, kind, ident)| {
-                Val::Tuple(vec![
-                    scope.map(Val::Str).unwrap_or(Val::None),
-                    Val::Str(kind.to_string()),
-                    Val::Int(ident),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn real_prec(
-        ltext: &str,
-        lprec: i64,
-        op: &str,
-        rtext: &str,
-        rprec: i64,
-    ) -> Val {
-        let (text, prec) = twin::real_prec(ltext, lprec, op, rtext, rprec);
-        Val::Tuple(vec![Val::Str(text), Val::Int(prec)])
-    }
-
-    #[pyfunction]
-    fn probe_byte_const_assign(view: &SpanView, pos: i64) -> Option<Val> {
-        twin::byte_const_assign(at(&view.insns, pos)).map(|(a, v)| {
-            Val::Tuple(vec![Val::Int(a), Val::Int(v)])
-        })
-    }
-
-    #[pyfunction]
-    fn upcase_text(entry: Option<(String, String)>) -> Option<String> {
-        twin::upcase_text(entry)
-    }
-
-    #[pyfunction]
-    fn arith_operand(
-        raw: &Bound<'_, PyAny>,
-        op: &str,
-    ) -> PyResult<Option<Val>> {
-        use pyo3::exceptions::PyKeyError;
-        use pyo3::types::{PyByteArray, PyBytes};
-        // NOTE: bytes-like only (lists would compare by value
-        // where `_py` compares by type); unknown ops raise
-        // KeyError exactly like `_py` (routable since D1b).
-        if !raw.is_instance_of::<PyBytes>()
-            && !raw.is_instance_of::<PyByteArray>()
-        {
-            return Err(pyo3::exceptions::PyTypeError::new_err(
-                format!(
-                    "expected bytes or bytearray, got {}",
-                    raw.get_type().name()?
-                ),
-            ));
-        }
-        if op != "add" && op != "sub" {
-            return Err(PyKeyError::new_err(op.to_string()));
-        }
-        let raw: Vec<u8> = raw.extract()?;
-        Ok(twin::arith_operand(&raw, op).map(|(kind, v)| {
-            Val::Tuple(vec![
-                Val::Str(kind.to_string()),
-                Val::Int(v),
-            ])
-        }))
-    }
-
-    #[pyfunction]
-    fn probe_const_word_push(view: &SpanView, pos: i64) -> Option<Val> {
-        twin::const_word_push(&view.insns, pos).map(|(v, n)| {
-            Val::Tuple(vec![Val::Int(v), Val::Int(n)])
-        })
-    }
-
-    #[pyfunction]
-    fn probe_fill_value_word(view: &SpanView, pos: i64) -> Option<Val> {
-        twin::fill_value_word(&view.insns, pos).map(|(v, end)| {
-            Val::Tuple(vec![Val::Int(v), Val::Int(end)])
-        })
-    }
-
-    #[pyfunction]
-    fn long_constside_leaf(view: &SpanView, index: i64) -> Option<Val> {
-        twin::long_constside_leaf(&view.insns, index).map(|(v, len)| {
-            Val::Tuple(vec![Val::Int(v), Val::Int(len)])
-        })
-    }
-
-    #[pyfunction]
-    fn pas_string_parts(text: Vec<u8>) -> Val {
-        Val::List(
-            twin::pas_string_parts(&text)
-                .into_iter()
-                .map(Val::Str)
-                .collect(),
-        )
-    }
-
-    #[pyfunction]
-    fn string_chain_levels(parts: &Bound<PyList>) -> PyResult<i64> {
-        let mut vals = Vec::with_capacity(parts.len());
-        for item in parts.iter() {
-            vals.push(crate::span::val_from_py(&item)?);
-        }
-        Ok(twin::string_chain_levels(&vals))
-    }
-
-    fn slot_mirror(obj: &Bound<PyAny>) -> PyResult<crate::model::ParamSlotMirror> {
-        Ok(crate::model::ParamSlotMirror {
-            offset: obj.getattr("offset")?.extract()?,
-            size: obj.getattr("size")?.extract()?,
-            is_var: obj.getattr("is_var")?.extract()?,
-            typename: obj.getattr("typename")?.extract()?,
-            capacity: obj.getattr("capacity")?.extract()?,
-            is_link: obj.getattr("is_link")?.extract()?,
-            is_result: obj.getattr("is_result")?.extract()?,
-        })
-    }
-
-    #[pyfunction]
-    fn frame_temp_bytes(slots: &Bound<PyList>) -> PyResult<i64> {
-        let mut mirrors = Vec::with_capacity(slots.len());
-        for item in slots.iter() {
-            mirrors.push(slot_mirror(&item)?);
-        }
-        Ok(twin::frame_temp_bytes(&mirrors))
-    }
-
-    #[pyfunction]
-    fn len_cond(view: &SpanView, index: i64) -> Option<Val> {
-        twin::len_cond(&view.insns, index).map(
-            |(form, off, imm, is_imm, width, jcc, target, len)| {
-                Val::Tuple(vec![
-                    Val::Str(form.to_string()),
-                    Val::Int(off),
-                    Val::Int(imm),
-                    Val::Bool(is_imm),
-                    Val::Int(width),
-                    Val::Str(jcc),
-                    Val::Int(target),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn arith_guard_text(
-        got: (String, i64, i64, i64, String, i64, i64),
-        role: &str,
-        names: &Bound<PyDict>,
-        prefix: &str,
-    ) -> Option<String> {
-        let mut var_names = HashMap::with_capacity(names.len());
-        for (key, value) in names.iter() {
-            let off: i64 = key.extract().ok()?;
-            let pair_bound = value.cast::<PyTuple>().ok()?;
-            let name: String = pair_bound.get_item(0).ok()?.extract().ok()?;
-            let kind: String = pair_bound.get_item(1).ok()?.extract().ok()?;
-            var_names.insert(off, (name, kind));
-        }
-        twin::arith_guard_text(got, role, &var_names, prefix)
-    }
-
-    #[pyfunction]
-    fn layout_lo(obj: &Bound<PyAny>) -> i64 {
-        let lo: Option<i64> =
-            obj.getattr("lo").ok().and_then(|v| v.extract().ok());
-        twin::layout_lo(lo)
-    }
-
-    #[pyfunction]
-    fn probe_move_count_word(view: &SpanView, pos: i64) -> Option<Val> {
-        twin::move_count_word(&view.insns, pos).map(|(v, end)| {
-            Val::Tuple(vec![Val::Int(v), Val::Int(end)])
-        })
-    }
-
-    #[pyfunction]
-    fn result_temp_bytes(
-        funct: Option<String>,
-        slots: &Bound<PyList>,
-    ) -> PyResult<Option<i64>> {
-        let mut mirrors = Vec::with_capacity(slots.len());
-        for item in slots.iter() {
-            mirrors.push(slot_mirror(&item)?);
-        }
-        Ok(twin::result_temp_bytes(funct, &mirrors))
-    }
-
-    #[pyfunction]
-    fn probe_byte_add_word(view: &SpanView, index: i64) -> Option<Val> {
-        twin::byte_add_word(&view.insns, index).map(|(a, b, c, len)| {
-            Val::Tuple(vec![
-                Val::Int(a),
-                Val::Int(b),
-                Val::Int(c),
-                Val::Int(len),
-            ])
-        })
-    }
-
-    #[pyfunction]
-    fn probe_frame_byte_const(view: &SpanView, pos: i64) -> Option<Val> {
-        twin::frame_byte_const(at(&view.insns, pos)).map(|(d, v, len)| {
-            Val::Tuple(vec![
-                Val::Int(d),
-                Val::Int(v),
-                Val::Int(len),
-            ])
-        })
-    }
-
-    #[pyfunction]
-    fn probe_randomize_call(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-    ) -> Option<i64> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        twin::randomize_call(&view.insns, index, &names)
-    }
-
-    #[pyfunction]
-    fn word_zero_assign(view: &SpanView, index: i64) -> Option<Val> {
-        twin::word_zero_assign(&view.insns, index).map(|(dst, len)| {
-            Val::Tuple(vec![Val::Int(dst), Val::Int(len)])
-        })
-    }
-
-    #[pyfunction]
-    fn probe_block_mem_ptr(view: &SpanView, pos: i64) -> Option<Val> {
-        twin::block_mem_ptr(&view.insns, pos).map(|(seg, off, skip)| {
-            Val::Tuple(vec![
-                Val::Int(seg),
-                Val::Int(off),
-                Val::Int(skip),
-            ])
-        })
-    }
-
-    #[pyfunction]
-    fn reg_load(view: &SpanView, pos: i64) -> Option<Val> {
-        twin::reg_load(at(&view.insns, pos)).map(|(reg, (space, v))| {
-            Val::Tuple(vec![
-                Val::Int(reg),
-                Val::Tuple(vec![
-                    Val::Str(space.to_string()),
-                    Val::Int(v),
-                ]),
-            ])
-        })
-    }
-
-    #[pyfunction]
-    fn probe_byte_copy(view: &SpanView, index: i64) -> Option<Val> {
-        twin::byte_copy(&view.insns, index).map(|(dst, src, len)| {
-            Val::Tuple(vec![
-                Val::Int(dst),
-                Val::Int(src),
-                Val::Int(len),
-            ])
-        })
-    }
-
-    #[pyfunction]
-    #[pyo3(signature = (opener, items, closer=");", trail=",", limit=100, single_cap=127))]
-    fn fold_call(
-        opener: &str,
-        items: Vec<String>,
-        closer: &str,
-        trail: &str,
-        limit: i64,
-        single_cap: i64,
-    ) -> Val {
-        Val::List(
-            twin::fold_call(opener, &items, closer, trail, limit, single_cap)
-                .into_iter()
-                .map(Val::Str)
-                .collect(),
-        )
-    }
-
-    #[pyfunction]
-    fn self_op_cell(raw: &Bound<'_, PyAny>) -> PyResult<Option<Val>> {
-        use pyo3::types::{PyByteArray, PyBytes};
-        // NOTE: bytes-like only (a list would compare by value
-        // where `_py` compares by type).
-        if !raw.is_instance_of::<PyBytes>()
-            && !raw.is_instance_of::<PyByteArray>()
-        {
-            return Err(pyo3::exceptions::PyTypeError::new_err(
-                format!(
-                    "expected bytes or bytearray, got {}",
-                    raw.get_type().name()?
-                ),
-            ));
-        }
-        let raw: Vec<u8> = raw.extract()?;
-        Ok(twin::self_op_cell(&raw).map(|(space, ident)| {
-            Val::Tuple(vec![
-                Val::Str(space.to_string()),
-                Val::Int(ident),
-            ])
-        }))
-    }
-
-    #[pyfunction]
-    fn probe_frame_word_const(view: &SpanView, pos: i64) -> Option<Val> {
-        twin::frame_word_const(at(&view.insns, pos)).map(|(d, v, len)| {
-            Val::Tuple(vec![
-                Val::Int(d),
-                Val::Int(v),
-                Val::Int(len),
-            ])
-        })
-    }
-
-    #[pyfunction]
-    fn probe_real_const_triple(view: &SpanView, index: i64) -> Option<Val> {
-        twin::real_const_triple(&view.insns, index).map(|(bytes, end)| {
-            Val::Tuple(vec![Val::Bytes(bytes), Val::Int(end)])
-        })
-    }
-
-    #[pyfunction]
-    fn bytefed_cond(view: &SpanView, index: i64) -> Option<Val> {
-        twin::bytefed_cond(&view.insns, index).map(
-            |(form, boff, woff, is_imm, width, jcc, target, len)| {
-                Val::Tuple(vec![
-                    Val::Str(form.to_string()),
-                    Val::Int(boff),
-                    Val::Int(woff),
-                    Val::Bool(is_imm),
-                    Val::Int(width),
-                    Val::Str(jcc),
-                    Val::Int(target),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn probe_word_copy(view: &SpanView, index: i64) -> Option<Val> {
-        twin::word_copy(&view.insns, index).map(|(dst, src, len)| {
-            Val::Tuple(vec![
-                Val::Int(dst),
-                Val::Int(src),
-                Val::Int(len),
-            ])
-        })
-    }
-
-    #[pyfunction]
-    fn case_test(view: &SpanView, index: i64) -> Option<Val> {
-        twin::case_test(&view.insns, index).map(
-            |(value, char_form, next, addr, target)| {
-                Val::Tuple(vec![
-                    Val::Int(value),
-                    Val::Bool(char_form),
-                    Val::Int(next),
-                    Val::Int(addr),
-                    Val::Int(target),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn probe_string_ptr_arm(view: &SpanView, index: i64) -> Option<Val> {
-        twin::string_ptr_arm(&view.insns, index).map(|(space, v, n)| {
-            Val::Tuple(vec![
-                Val::Str(space.to_string()),
-                Val::Int(v),
-                Val::Int(n),
-            ])
-        })
-    }
-
-    #[pyfunction]
-    fn probe_les_ptr_load(view: &SpanView, index: i64) -> Option<Val> {
-        twin::les_ptr_load(&view.insns, index).map(
-            |(ptr, field, indexed, len)| {
-                Val::Tuple(vec![
-                    Val::Int(ptr),
-                    Val::Int(field),
-                    Val::Bool(indexed),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn probe_long_paramside_leaf(view: &SpanView, index: i64) -> Option<Val> {
-        twin::long_paramside_leaf(&view.insns, index).map(
-            |(disp, op, constant, len)| {
-                Val::Tuple(vec![
-                    Val::Int(disp),
-                    Val::Str(op.to_string()),
-                    Val::Int(constant),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn probe_widened_minteger(view: &SpanView, index: i64) -> Option<Val> {
-        twin::widened_minteger(&view.insns, index).map(
-            |(mem, op, constant, len)| {
-                Val::Tuple(vec![
-                    Val::Int(mem),
-                    Val::Str(op.to_string()),
-                    Val::Int(constant),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn and_head(view: &SpanView, pos: i64) -> Option<Val> {
-        twin::and_head(&view.insns, pos).map(
-            |((form, dest, value, is_imm, width, jcc, t1, nbytes), end, join)| {
-                Val::Tuple(vec![
-                    Val::Tuple(vec![
-                        Val::Str(form.to_string()),
-                        Val::Int(dest),
-                        Val::Int(value),
-                        Val::Bool(is_imm),
-                        Val::Int(width),
-                        Val::Str(jcc),
-                        Val::Int(t1),
-                        Val::Int(nbytes),
-                    ]),
-                    Val::Int(end),
-                    Val::Int(join),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn expr_text(site: &Bound<PyAny>, names: &Bound<PyDict>) -> Option<String> {
-        let site = crate::span::val_from_py(site).ok()?;
-        let (dst, start, ops) = match &site {
-            Val::Tuple(items) if items.len() == 4 => {
-                (items[0].clone(), items[1].clone(), &items[2])
-            }
-            Val::List(items) if items.len() == 4 => {
-                (items[0].clone(), items[1].clone(), &items[2])
-            }
-            _ => panic!("bad site shape"),
-        };
-        let ops = match ops {
-            Val::List(ops) => ops
-                .iter()
-                .map(|op| match op {
-                    Val::Tuple(pair) if pair.len() == 2 => {
-                        (pair[0].clone(), pair[1].clone())
-                    }
-                    Val::List(pair) if pair.len() == 2 => {
-                        (pair[0].clone(), pair[1].clone())
-                    }
-                    _ => panic!("bad op shape"),
-                })
-                .collect::<Vec<_>>(),
-            _ => panic!("bad ops shape"),
-        };
-        let mut var_names = indexmap::IndexMap::with_capacity(names.len());
-        for (key, value) in names.iter() {
-            let off: i64 = key.extract().ok()?;
-            let pair_bound = value.cast::<PyTuple>().ok()?;
-            let name: String = pair_bound.get_item(0).ok()?.extract().ok()?;
-            let kind: String = pair_bound.get_item(1).ok()?.extract().ok()?;
-            var_names.insert(off, (name, kind));
-        }
-        twin::expr_text((dst, start, ops, Val::None), &var_names)
-    }
-
-    #[pyfunction]
-    fn widen_operand(raw: Vec<u8>, is_load: bool, word_load: bool) -> Option<Val> {
-        twin::widen_operand(&raw, is_load, word_load).map(|(scope, key)| {
-            Val::Tuple(vec![
-                Val::Str(scope.to_string()),
-                Val::Int(key),
-            ])
-        })
-    }
-
-    #[pyfunction]
-    fn probe_byte_self_arith(view: &SpanView, index: i64) -> Option<Val> {
-        twin::byte_self_arith(&view.insns, index).map(|(addr, op, arg, len)| {
-            Val::Tuple(vec![
-                Val::Int(addr),
-                Val::Str(op.to_string()),
-                Val::Int(arg),
-                Val::Int(len),
-            ])
-        })
-    }
-
-    #[pyfunction]
-    fn probe_upcase_assign(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-    ) -> Option<Val> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        twin::upcase_assign(&view.insns, index, &names).map(|(kind, v, len)| {
-            Val::Tuple(vec![
-                Val::Str(kind.to_string()),
-                Val::Int(v),
-                Val::Int(len),
-            ])
-        })
-    }
-
-    #[pyfunction]
-    fn near_call_pair(
-        view: &SpanView,
-        index: i64,
-        starts: &Bound<PyAny>,
-        declined: &Bound<PyAny>,
-    ) -> Option<Val> {
-        let mut span_starts = std::collections::HashSet::new();
-        for item in starts.try_iter().ok()? {
-            span_starts.insert(item.ok()?.extract::<i64>().ok()?);
-        }
-        let mut dec = HashMap::new();
-        if !declined.is_none() {
-            let dict = declined.cast::<PyDict>().ok()?;
-            for (key, value) in dict.iter() {
-                dec.insert(
-                    key.extract::<i64>().ok()?,
-                    value.extract::<i64>().ok()?,
-                );
-            }
-        }
-        twin::near_call_pair(&view.insns, index, &span_starts, &dec).map(
-            |(target, len)| {
-                Val::Tuple(vec![Val::Int(target), Val::Int(len)])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn probe_dword_copy(view: &SpanView, index: i64) -> Option<Val> {
-        twin::dword_copy(&view.insns, index).map(|(dst, src, len)| {
-            Val::Tuple(vec![
-                Val::Int(dst),
-                Val::Int(src),
-                Val::Int(len),
-            ])
-        })
-    }
-
-    #[pyfunction]
-    fn probe_word_mod_assign(view: &SpanView, index: i64) -> Option<Val> {
-        twin::word_mod_assign(&view.insns, index).map(|(dst, src, div, len)| {
-            Val::Tuple(vec![
-                Val::Int(dst),
-                Val::Int(src),
-                Val::Int(div),
-                Val::Int(len),
-            ])
-        })
-    }
-
-    #[pyfunction]
-    fn probe_byte_counter_load(
-        view: &SpanView,
-        index: i64,
-        scope: Option<String>,
-    ) -> Option<Val> {
-        twin::byte_counter_load(&view.insns, index, scope).map(
-            |((scope, space, ident), widened, end)| {
-                Val::Tuple(vec![
-                    Val::Tuple(vec![
-                        scope.map(Val::Str).unwrap_or(Val::None),
-                        Val::Str(space.to_string()),
-                        Val::Int(ident),
-                    ]),
-                    Val::Bool(widened),
-                    Val::Int(end),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn local_cmp_cond(view: &SpanView, index: i64) -> Option<Val> {
-        twin::local_cmp_cond(&view.insns, index).map(
-            |(mem, depth, value, is_imm, width, jcc, target, len)| {
-                Val::Tuple(vec![
-                    Val::Str(mem.to_string()),
-                    Val::Int(depth),
-                    Val::Int(value),
-                    Val::Bool(is_imm),
-                    Val::Int(width),
-                    Val::Str(jcc),
-                    Val::Int(target),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn probe_random_index_use(view: &SpanView, index: i64) -> Option<Val> {
-        twin::random_index_use(&view.insns, index).map(|(form, a, b, len)| {
-            Val::Tuple(vec![
-                Val::Str(form.to_string()),
-                Val::Int(a),
-                Val::Int(b),
-                Val::Int(len),
-            ])
-        })
-    }
-
-    #[pyfunction]
-    fn probe_word_div_assign(view: &SpanView, index: i64) -> Option<Val> {
-        twin::word_div_assign(&view.insns, index).map(|(dst, src, div, len)| {
-            Val::Tuple(vec![
-                Val::Int(dst),
-                Val::Int(src),
-                Val::Int(div),
-                Val::Int(len),
-            ])
-        })
-    }
-
-    #[pyfunction]
-    fn probe_random_word_sink(view: &SpanView, index: i64) -> Option<Val> {
-        twin::random_word_sink(&view.insns, index).map(
-            |(kind, value, width, len)| {
-                Val::Tuple(vec![
-                    Val::Str(kind.to_string()),
-                    Val::Int(value),
-                    Val::Int(width),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn probe_plaintable_byte_arm(view: &SpanView, pos: i64) -> Option<Val> {
-        twin::plaintable_byte_arm(&view.insns, pos).map(|((space, ident), n)| {
-            Val::Tuple(vec![
-                Val::Tuple(vec![
-                    Val::Str(space.to_string()),
-                    Val::Int(ident),
-                ]),
-                Val::Int(n),
-            ])
-        })
-    }
-
-    #[pyfunction]
-    fn probe_word_sub_mul_assign(view: &SpanView, index: i64) -> Option<Val> {
-        twin::word_sub_mul_assign(&view.insns, index).map(
-            |(word, a, b, mul, len)| {
-                Val::Tuple(vec![
-                    Val::Int(word),
-                    Val::Int(a),
-                    Val::Int(b),
-                    Val::Int(mul),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn probe_word_shr_div_assign(view: &SpanView, index: i64) -> Option<Val> {
-        twin::word_shr_div_assign(&view.insns, index).map(|(dst, src, div, len)| {
-            Val::Tuple(vec![
-                Val::Int(dst),
-                Val::Int(src),
-                Val::Int(div),
-                Val::Int(len),
-            ])
-        })
-    }
-
-    #[pyfunction]
-    fn long_byteprod_leaf(view: &SpanView, index: i64) -> Option<Val> {
-        twin::long_byteprod_leaf(&view.insns, index).map(
-            |(off, factor, signed, len)| {
-                Val::Tuple(vec![
-                    Val::Int(off),
-                    Val::Int(factor),
-                    Val::Bool(signed),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn probe_long_div_assign(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-    ) -> Option<Val> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        twin::long_div_assign(&view.insns, index, &names).map(|(dst, src, len)| {
-            Val::Tuple(vec![
-                Val::Int(dst),
-                Val::Int(src),
-                Val::Int(len),
-            ])
-        })
-    }
-
-    #[pyfunction]
-    fn probe_upcase_indexed_assign(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-    ) -> Option<Val> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        twin::upcase_indexed_assign(&view.insns, index, &names).map(
-            |(kind, operand, base, len)| {
-                Val::Tuple(vec![
-                    Val::Str(kind.to_string()),
-                    Val::Int(operand),
-                    Val::Int(base),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn arith_cond_text(
-        got: (String, i64, i64, i64, String, i64, i64),
-        names: &Bound<PyDict>,
-        prefix: &str,
-        taken: bool,
-    ) -> Option<String> {
-        let mut var_names = HashMap::with_capacity(names.len());
-        for (key, value) in names.iter() {
-            let off: i64 = key.extract().ok()?;
-            let pair_bound = value.cast::<PyTuple>().ok()?;
-            let name: String = pair_bound.get_item(0).ok()?.extract().ok()?;
-            let kind: String = pair_bound.get_item(1).ok()?.extract().ok()?;
-            var_names.insert(off, (name, kind));
-        }
-        twin::arith_cond_text(got, &var_names, prefix, taken)
-    }
-
-    #[pyfunction]
-    fn probe_word_sub_byte_assign(view: &SpanView, index: i64) -> Option<Val> {
-        twin::word_sub_byte_assign(&view.insns, index).map(
-            |(word, byte, doubled, arg, imm_first, len)| {
-                Val::Tuple(vec![
-                    Val::Int(word),
-                    Val::Int(byte),
-                    Val::Bool(doubled),
-                    Val::Int(arg),
-                    Val::Bool(imm_first),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn byte_expr_word(view: &SpanView, index: i64) -> Option<Val> {
-        twin::byte_expr_word(&view.insns, index).map(
-            |(byte, mul, word, op, arg, len)| {
-                Val::Tuple(vec![
-                    Val::Int(byte),
-                    mul.map(Val::Int).unwrap_or(Val::None),
-                    Val::Int(word),
-                    Val::Str(op),
-                    Val::Int(arg),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn random_add_call(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-    ) -> Option<Val> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        twin::random_add_call(&view.insns, index, &names).map(
-            |(dst, byte, constant, len)| {
-                Val::Tuple(vec![
-                    Val::Int(dst),
-                    Val::Int(byte),
-                    Val::Int(constant),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn byte_arith_test(view: &SpanView, index: i64) -> Option<Val> {
-        twin::byte_arith_test(&view.insns, index).map(
-            |(kind, byte, imm, word, jcc, target, len)| {
-                Val::Tuple(vec![
-                    Val::Str(kind.to_string()),
-                    Val::Int(byte),
-                    Val::Int(imm),
-                    Val::Int(word),
-                    Val::Str(jcc),
-                    Val::Int(target),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn random_sub_call(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-    ) -> Option<Val> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        twin::random_sub_call(&view.insns, index, &names).map(
-            |(dst, limit, sub, len)| {
-                Val::Tuple(vec![
-                    Val::Int(dst),
-                    Val::Int(limit),
-                    Val::Int(sub),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn word_arith_assign(view: &SpanView, index: i64) -> Option<Val> {
-        twin::word_arith_assign(&view.insns, index).map(
-            |(dst, src, op, arg, is_imm, len)| {
-                Val::Tuple(vec![
-                    Val::Int(dst),
-                    Val::Int(src),
-                    Val::Str(op),
-                    Val::Int(arg),
-                    Val::Bool(is_imm),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn repeat_cond_end(view: &SpanView, index: i64) -> Option<Val> {
-        twin::repeat_cond_end(&view.insns, index).map(
-            |(form, dest, value, width, jcc, top, exit, len)| {
-                Val::Tuple(vec![
-                    Val::Str(form),
-                    Val::Int(dest),
-                    Val::Int(value),
-                    Val::Int(width),
-                    Val::Str(jcc),
-                    Val::Int(top),
-                    Val::Int(exit),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn arith_test(view: &SpanView, index: i64) -> Option<Val> {
-        twin::arith_test(&view.insns, index).map(
-            |(kind, a, b, c, jcc, target, len)| {
-                Val::Tuple(vec![
-                    Val::Str(kind),
-                    Val::Int(a),
-                    Val::Int(b),
-                    Val::Int(c),
-                    Val::Str(jcc),
-                    Val::Int(target),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn val_store(view: &SpanView, index: i64) -> Option<Val> {
-        twin::val_store(&view.insns, index).map(|((kind, ident), count)| {
-            Val::Tuple(vec![
-                Val::Tuple(vec![
-                    Val::Str(kind),
-                    Val::Int(ident),
-                ]),
-                Val::Int(count),
-            ])
-        })
-    }
-
-    #[pyfunction]
-    fn num_cond(view: &SpanView, index: i64, over_ok: bool) -> Option<Val> {
-        twin::num_cond(&view.insns, index, over_ok).map(
-            |(form, a, b, is_imm, width, jcc, target, len)| {
-                Val::Tuple(vec![
-                    Val::Str(form),
-                    Val::Int(a),
-                    Val::Int(b),
-                    Val::Bool(is_imm),
-                    Val::Int(width),
-                    Val::Str(jcc),
-                    Val::Int(target),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn probe_byte_index_load(
-        view: &SpanView,
-        pos: i64,
-        scope: Option<String>,
-    ) -> Option<Val> {
-        twin::byte_index_load(at(&view.insns, pos), scope).map(
-            |(scope, kind, ident)| {
-                Val::Tuple(vec![
-                    scope.map(Val::Str).unwrap_or(Val::None),
-                    Val::Str(kind.to_string()),
-                    Val::Int(ident),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn file_argument(
-        standard: std::collections::HashSet<i64>,
-        name: &str,
-        offset: i64,
-    ) -> String {
-        twin::file_argument(&standard, name, offset)
-    }
-
-    #[pyfunction]
-    fn probe_ifield_mul_consumer(
-        view: &SpanView,
-        pos: i64,
-        total: i64,
-    ) -> Option<Val> {
-        twin::ifield_mul_consumer(&view.insns, pos, total).map(
-            |(mult, disp, end)| {
-                Val::Tuple(vec![
-                    Val::Int(mult),
-                    Val::Int(disp),
-                    Val::Int(end),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn probe_block_abs_ptr(view: &SpanView, pos: i64) -> Option<Val> {
-        twin::block_abs_ptr(&view.insns, pos).map(|(seg, off, skip)| {
-            Val::Tuple(vec![
-                Val::Int(seg),
-                Val::Int(off),
-                Val::Int(skip),
-            ])
-        })
-    }
-
-    #[pyfunction]
-    fn leaf_prec(text: &str) -> i64 {
-        twin::leaf_prec(text)
-    }
-
-    #[pyfunction]
-    fn walk_stop(view: &SpanView, pos: i64, bytelen: i64) -> Option<i64> {
-        twin::walk_stop(&view.insns, pos, bytelen)
-    }
-
-    #[pyfunction]
-    fn probe_far_slot_ptr_load(view: &SpanView, index: i64) -> Option<Val> {
-        twin::far_slot_ptr_load(&view.insns, index).map(|(depth, len)| {
-            Val::Tuple(vec![Val::Int(depth), Val::Int(len)])
-        })
-    }
-
-    #[pyfunction]
-    fn wordsub_text(
-        site: (i64, i64, bool, i64, bool, i64),
-        names: &Bound<PyDict>,
-    ) -> Option<String> {
-        let mut var_names = indexmap::IndexMap::with_capacity(names.len());
-        for (key, value) in names.iter() {
-            let off: i64 = key.extract().ok()?;
-            let pair_bound = value.cast::<PyTuple>().ok()?;
-            let name: String = pair_bound.get_item(0).ok()?.extract().ok()?;
-            let kind: String = pair_bound.get_item(1).ok()?.extract().ok()?;
-            var_names.insert(off, (name, kind));
-        }
-        twin::wordsub_text(site, &var_names)
-    }
-
-    #[pyfunction]
-    fn probe_shortenable_jump(view: &SpanView, pos: i64) -> bool {
-        twin::shortenable_jump(at(&view.insns, pos))
-    }
-
-    #[pyfunction]
-    fn long_wordside_leaf(view: &SpanView, index: i64) -> Option<Val> {
-        twin::long_wordside_leaf(&view.insns, index).map(|(mem, len)| {
-            Val::Tuple(vec![Val::Int(mem), Val::Int(len)])
-        })
-    }
-
-    #[pyfunction]
-    fn byte_load(view: &SpanView, pos: i64) -> Option<Val> {
-        twin::byte_load(at(&view.insns, pos)).map(|(kind, v)| {
-            Val::Tuple(vec![
-                Val::Str(kind.to_string()),
-                Val::Int(v),
-            ])
-        })
-    }
-
-    #[pyfunction]
-    fn probe_long_fold_side(view: &SpanView, index: i64) -> Option<Val> {
-        twin::long_fold_side(&view.insns, index).map(|(op, off)| {
-            Val::Tuple(vec![
-                Val::Str(op.to_string()),
-                Val::Int(off),
-            ])
-        })
-    }
-
-    #[pyfunction]
-    fn width_at(view: &SpanView, pos: i64, total: i64) -> Option<Val> {
-        twin::width_at(&view.insns, pos, total).map(|(width, end)| {
-            Val::Tuple(vec![Val::Int(width), Val::Int(end)])
-        })
-    }
-
-    #[pyfunction]
-    fn byteexpr_text(
-        site: (i64, Option<i64>, i64, String, i64, i64),
-        names: &Bound<PyDict>,
-    ) -> Option<String> {
-        let mut var_names = indexmap::IndexMap::with_capacity(names.len());
-        for (key, value) in names.iter() {
-            let off: i64 = key.extract().ok()?;
-            let pair_bound = value.cast::<PyTuple>().ok()?;
-            let name: String = pair_bound.get_item(0).ok()?.extract().ok()?;
-            let kind: String = pair_bound.get_item(1).ok()?.extract().ok()?;
-            var_names.insert(off, (name, kind));
-        }
-        twin::byteexpr_text(site, &var_names)
-    }
-
-    #[pyfunction]
-    fn record_slot_vote(
-        provisional: &Bound<PyList>,
-        variables: &Bound<PyDict>,
-        ckey: (i64, i64),
-        slot: (i64, i64, bool, String, Option<i64>, bool, bool),
-    ) -> Val {
-        let mut votes: Vec<Val> = provisional
-            .iter()
-            .map(|item| crate::span::val_from_py(&item))
-            .collect::<PyResult<_>>()
-            .unwrap();
-        let mut vars = HashMap::with_capacity(variables.len());
-        for (key, value) in variables.iter() {
-            let off: i64 = key.extract().unwrap();
-            let pair_bound = value.cast::<PyTuple>().unwrap();
-            let name: String =
-                pair_bound.get_item(0).unwrap().extract().unwrap();
-            let kind: String =
-                pair_bound.get_item(1).unwrap().extract().unwrap();
-            vars.insert(off, (name, kind));
-        }
-        let mirror = crate::model::ParamSlotMirror {
-            offset: slot.0,
-            size: slot.1,
-            is_var: slot.2,
-            typename: slot.3,
-            capacity: slot.4,
-            is_link: slot.5,
-            is_result: slot.6,
-        };
-        twin::record_slot_vote(&mut votes, &vars, ckey, &mirror);
-        Val::List(votes)
-    }
-
-    #[pyfunction]
-    fn bare_string_mnemonic(mnemonic: &str) -> Val {
-        let (prefix, rest) = twin::bare_string_mnemonic(mnemonic);
-        Val::Tuple(vec![Val::Str(prefix), Val::Str(rest)])
-    }
-
-    #[pyfunction]
-    fn strip_bare_ptr(op_str: &str) -> String {
-        twin::strip_bare_ptr(op_str)
-    }
-
-    #[pyfunction]
-    fn long_cmp(view: &SpanView, pos: i64) -> Option<Val> {
-        twin::long_cmp(at(&view.insns, pos)).map(|(off, value)| {
-            Val::Tuple(vec![Val::Int(off), Val::Int(value)])
-        })
-    }
-
-    #[pyfunction]
-    fn probe_index_di_load(view: &SpanView, pos: i64) -> Option<Val> {
-        twin::index_di_load(at(&view.insns, pos)).map(|(space, ident)| {
-            Val::Tuple(vec![Val::Str(space.to_string()), Val::Int(ident)])
-        })
-    }
-
-    #[pyfunction]
-    fn ptr_byte_store(view: &SpanView, index: i64) -> Option<Val> {
-        twin::ptr_byte_store(&view.insns, index).map(
-            |(ptr, field, disp, value, len)| {
-                Val::Tuple(vec![
-                    Val::Int(ptr),
-                    Val::Int(field),
-                    Val::Int(disp),
-                    Val::Int(value),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn far_slot_store(view: &SpanView, index: i64) -> Option<Val> {
-        twin::far_slot_store(&view.insns, index).map(
-            |(depth, kind, value, len)| {
-                Val::Tuple(vec![
-                    Val::Int(depth),
-                    Val::Str(kind.to_string()),
-                    Val::Int(value),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn long_helpcall_leaf(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-    ) -> Option<Val> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        twin::long_helpcall_leaf(&view.insns, index, &names).map(
-            |(name, op, off, len)| {
-                Val::Tuple(vec![
-                    Val::Str(name.to_string()),
-                    Val::Str(op.to_string()),
-                    Val::Int(off),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn probe_assign_file_depth(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-    ) -> Option<Val> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        twin::assign_file_depth(&view.insns, index, &names).map(Val::Int)
-    }
-
-    #[pyfunction]
-    fn assign_variable_call(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-    ) -> Option<Val> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        twin::assign_variable_call(&view.insns, index, &names).map(
-            |(file_off, space, value, len)| {
-                Val::Tuple(vec![
-                    Val::Int(file_off),
-                    Val::Str(space.to_string()),
-                    Val::Int(value),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn close_call_unchecked(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-    ) -> Option<Val> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        twin::close_call_unchecked(&view.insns, index, &names).map(
-            |(file_off, len)| Val::Tuple(vec![Val::Int(file_off), Val::Int(len)]),
-        )
-    }
-
-    #[pyfunction]
-    fn probe_data_symbol_text(
-        view: &SpanView,
-        pos: i64,
-        text: &str,
-        syms: &Bound<PyDict>,
-        names: &Bound<PyDict>,
-    ) -> String {
-        let mut sym_map = HashMap::with_capacity(syms.len());
-        for (key, value) in syms.iter() {
-            let site: i64 = key.extract().unwrap();
-            let off: i64 = value.extract().unwrap();
-            sym_map.insert(site, off);
-        }
-        let mut name_map = HashMap::with_capacity(names.len());
-        for (key, value) in names.iter() {
-            let off: i64 = key.extract().unwrap();
-            let name: String = value.extract().unwrap();
-            name_map.insert(off, name);
-        }
-        twin::data_symbol_text(at(&view.insns, pos), text, &sym_map, &name_map)
-    }
-
-    #[pyfunction]
-    fn probe_index_counter_load(view: &SpanView, pos: i64) -> Option<Val> {
-        twin::index_counter_load(at(&view.insns, pos)).map(
-            |(space, ident, size)| {
-                Val::Tuple(vec![
-                    Val::Str(space.to_string()),
-                    Val::Int(ident),
-                    Val::Int(size),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn read_frame_array_call(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-        names: Vec<String>,
-    ) -> Option<Val> {
-        let mut helper_names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            helper_names.insert(off, name);
-        }
-        twin::read_frame_array_call(&view.insns, index, &helper_names, &names).map(
-            |(file, folded, stride, (space, ident), maxlen, len)| {
-                Val::Tuple(vec![
-                    Val::Int(file),
-                    Val::Int(folded),
-                    Val::Int(stride),
-                    Val::Tuple(vec![
-                        Val::Str(space.to_string()),
-                        Val::Int(ident),
-                    ]),
-                    Val::Int(maxlen),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn block_far_ptr(view: &SpanView, pos: i64) -> Option<Val> {
-        twin::block_far_ptr(&view.insns, pos).map(|(kind, target, skip)| {
-            Val::Tuple(vec![
-                Val::Str(kind.to_string()),
-                Val::Int(target),
-                Val::Int(skip),
-            ])
-        })
-    }
-
-    #[pyfunction]
-    fn move_buf_ptr(view: &SpanView, pos: i64) -> Option<Val> {
-        twin::move_buf_ptr(&view.insns, pos).map(|(kind, target, skip)| {
-            let target_val = match target {
-                twin::MoveBufTarget::Addr(off) => Val::Int(off),
-                twin::MoveBufTarget::Abs(seg, off) => {
-                    Val::Tuple(vec![Val::Int(seg), Val::Int(off)])
-                }
-            };
-            Val::Tuple(vec![
-                Val::Str(kind.to_string()),
-                target_val,
-                Val::Int(skip),
-            ])
-        })
-    }
-
-    #[pyfunction]
-    fn ptr_table_byte_store(view: &SpanView, index: i64) -> Option<Val> {
-        twin::ptr_table_byte_store(&view.insns, index).map(
-            |(part, field, value, len)| {
-                Val::Tuple(vec![
-                    crate::m1::table_part_val("ptable", part),
-                    Val::Int(field),
-                    Val::Int(value),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn ptr_table_empty_cmp(view: &SpanView, index: i64) -> Option<Val> {
-        twin::ptr_table_empty_cmp(&view.insns, index).map(
-            |(part, field, value, len)| {
-                Val::Tuple(vec![
-                    crate::m1::table_part_val("ptable", part),
-                    Val::Int(field),
-                    Val::Int(value),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn read_bare_call(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-    ) -> Option<Val> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        twin::read_bare_call(&view.insns, index, &names).map(|(file, len)| {
-            Val::Tuple(vec![Val::Int(file), Val::Int(len)])
-        })
-    }
-
-    #[pyfunction]
-    fn close_call(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-    ) -> Option<Val> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        twin::close_call(&view.insns, index, &names).map(|(file, len)| {
-            Val::Tuple(vec![Val::Int(file), Val::Int(len)])
-        })
-    }
-
-    #[pyfunction]
-    fn far_field_dest(
-        view: &SpanView,
-        pos: i64,
-        total: i64,
-    ) -> Option<Val> {
-        twin::far_field_dest(&view.insns, pos, total).map(
-            |((inner, factor, base, field), end)| {
-                let inner_val = match inner {
-                    crate::m1::ScaledInner::Counter(c) => {
-                        crate::m1::counter4_val(c)
-                    }
-                    crate::m1::ScaledInner::Ifield(c, f, disp) => Val::Tuple(vec![
-                        Val::Str("ifield".to_string()),
-                        crate::m1::counter4_val(c),
-                        Val::Int(f),
-                        Val::Int(disp),
-                        Val::Int(2),
-                    ]),
-                };
-                Val::Tuple(vec![
-                    Val::Tuple(vec![
-                        inner_val,
-                        Val::Int(factor),
-                        Val::Int(base),
-                        Val::Int(field),
-                    ]),
-                    Val::Int(end),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn byte_counter_load_adjust(
-        view: &SpanView,
-        index: i64,
-        scope: Option<String>,
-    ) -> Option<Val> {
-        twin::byte_counter_load_adjust(&view.insns, index, scope).map(
-            |((scope, space, ident), widened, adjust, end)| {
-                Val::Tuple(vec![
-                    Val::Tuple(vec![
-                        scope.map(Val::Str).unwrap_or(Val::None),
-                        Val::Str(space.to_string()),
-                        Val::Int(ident),
-                    ]),
-                    Val::Bool(widened),
-                    Val::Int(adjust),
-                    Val::Int(end),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn probe_assign_local_call(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-    ) -> Option<Val> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        twin::assign_local_call(&view.insns, index, &names).map(
-            |(depth, name_off, len)| {
-                Val::Tuple(vec![
-                    Val::Int(depth),
-                    Val::Int(name_off),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn probe_widened_byteprod(view: &SpanView, index: i64) -> Option<Val> {
-        twin::widened_byteprod(&view.insns, index).map(|(off, factor, len)| {
-            Val::Tuple(vec![
-                Val::Int(off),
-                Val::Int(factor),
-                Val::Int(len),
-            ])
-        })
-    }
-
-    #[pyfunction]
-    fn probe_assign_call(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-    ) -> Option<Val> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        twin::assign_call(&view.insns, index, &names).map(
-            |(file_off, name_off, len)| {
-                Val::Tuple(vec![
-                    Val::Int(file_off),
-                    Val::Int(name_off),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn and_chain(view: &SpanView, index: i64) -> Option<Val> {
-        twin::and_chain(&view.insns, index).map(
-            |(disjuncts, body, join, nbytes)| {
-                Val::Tuple(vec![
-                    Val::List(
-                        disjuncts
-                            .into_iter()
-                            .map(
-                                |(
-                                    form,
-                                    dest,
-                                    value,
-                                    is_imm,
-                                    width,
-                                    jcc,
-                                    target,
-                                    len,
-                                )| {
-                                    Val::Tuple(vec![
-                                        Val::Str(form.to_string()),
-                                        Val::Int(dest),
-                                        Val::Int(value),
-                                        Val::Bool(is_imm),
-                                        Val::Int(width),
-                                        Val::Str(jcc),
-                                        Val::Int(target),
-                                        Val::Int(len),
-                                    ])
-                                },
-                            )
-                            .collect(),
-                    ),
-                    Val::Int(body),
-                    Val::Int(join),
-                    Val::Int(nbytes),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn read_local_call(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-        names: Vec<String>,
-    ) -> Option<Val> {
-        let mut helper_names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            helper_names.insert(off, name);
-        }
-        twin::read_local_call(&view.insns, index, &helper_names, &names).map(
-            |(file, depth, maxlen, len)| {
-                Val::Tuple(vec![
-                    Val::Int(file),
-                    Val::Int(depth),
-                    Val::Int(maxlen),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn ptr_str_assign(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-    ) -> Option<Val> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        twin::ptr_str_assign(&view.insns, index, &names).map(
-            |(ptr, field, literal, maxlen, len)| {
-                Val::Tuple(vec![
-                    Val::Int(ptr),
-                    Val::Int(field),
-                    Val::Int(literal),
-                    Val::Int(maxlen),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn check_then_body(
-        view: &SpanView,
-        pos: i64,
-        nhdr: i64,
-        target: i64,
-        body_end: i64,
-        by_addr: &Bound<PyDict>,
-        label_addrs: &Bound<pyo3::types::PyAny>,
-        jumpers: &Bound<PyDict>,
-        exit_ok: bool,
-        past_ok: bool,
-    ) -> Option<Val> {
-        let mut addr_map = HashMap::with_capacity(by_addr.len());
-        for (key, value) in by_addr.iter() {
-            let addr: i64 = key.extract().ok()?;
-            let idx: i64 = value.extract().ok()?;
-            addr_map.insert(addr, idx);
-        }
-        let label_set: std::collections::HashSet<i64> = label_addrs
-            .extract()
-            .or_else(|_| {
-                label_addrs
-                    .extract::<Vec<i64>>()
-                    .map(|addrs| addrs.into_iter().collect())
-            })
-            .ok()?;
-        let mut jumper_map = HashMap::with_capacity(jumpers.len());
-        for (key, value) in jumpers.iter() {
-            let addr: i64 = key.extract().ok()?;
-            let origins: Vec<i64> = value.extract().ok()?;
-            jumper_map.insert(addr, origins);
-        }
-        twin::check_then_body(
-            &view.insns,
-            pos,
-            nhdr,
-            target,
-            body_end,
-            &addr_map,
-            &label_set,
-            &jumper_map,
-            exit_ok,
-            past_ok,
-        )
-        .map(|(fall, stop)| Val::Tuple(vec![Val::Int(fall), Val::Int(stop)]))
-    }
-
-    #[pyfunction]
-    fn ptr_str_source(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-    ) -> Option<Val> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        twin::ptr_str_source(&view.insns, index, &names).map(
-            |(ptr, var, maxlen, len)| {
-                Val::Tuple(vec![
-                    Val::Int(ptr),
-                    Val::Int(var),
-                    Val::Int(maxlen),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    fn move_buf_target_val(target: twin::MoveBufTarget) -> Val {
-        match target {
-            twin::MoveBufTarget::Addr(off) => Val::Int(off),
-            twin::MoveBufTarget::Abs(seg, off) => {
-                Val::Tuple(vec![Val::Int(seg), Val::Int(off)])
-            }
-        }
-    }
-
-    #[pyfunction]
-    fn readln_frame_array_call(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-    ) -> Option<Val> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        twin::readln_frame_array_call(&view.insns, index, &names).map(
-            |(file, folded, stride, (space, ident), maxlen, len)| {
-                Val::Tuple(vec![
-                    Val::Int(file),
-                    Val::Int(folded),
-                    Val::Int(stride),
-                    Val::Tuple(vec![
-                        Val::Str(space.to_string()),
-                        Val::Int(ident),
-                    ]),
-                    Val::Int(maxlen),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn read_str_local_call(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-    ) -> Option<Val> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        twin::read_str_local_call(&view.insns, index, &names).map(
-            |(file, depth, maxlen, len)| {
-                Val::Tuple(vec![
-                    Val::Int(file),
-                    Val::Int(depth),
-                    Val::Int(maxlen),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn readln_local_call(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-    ) -> Option<Val> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        twin::readln_local_call(&view.insns, index, &names).map(
-            |(file, depth, maxlen, len)| {
-                Val::Tuple(vec![
-                    Val::Int(file),
-                    Val::Int(depth),
-                    Val::Int(maxlen),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn repeat_bool_end(view: &SpanView, index: i64) -> Option<Val> {
-        twin::repeat_bool_end(&view.insns, index).map(
-            |(seg, off, top, len, jcc)| {
-                Val::Tuple(vec![
-                    Val::Int(seg),
-                    Val::Int(off),
-                    Val::Int(top),
-                    Val::Int(len),
-                    Val::Str(jcc),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn read_str_call(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-    ) -> Option<Val> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        twin::read_str_call(&view.insns, index, &names).map(
-            |(file, str_off, maxlen, len)| {
-                Val::Tuple(vec![
-                    Val::Int(file),
-                    Val::Int(str_off),
-                    Val::Int(maxlen),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn repeat_bool_far_end(view: &SpanView, index: i64) -> Option<Val> {
-        twin::repeat_bool_far_end(&view.insns, index).map(
-            |(seg, off, top, len, jcc)| {
-                Val::Tuple(vec![
-                    Val::Int(seg),
-                    Val::Int(off),
-                    Val::Int(top),
-                    Val::Int(len),
-                    Val::Str(jcc),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn fillchar_call(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-    ) -> Option<Val> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        twin::fillchar_call(&view.insns, index, &names).map(
-            |(kind, target, number, fill, len)| {
-                Val::Tuple(vec![
-                    Val::Str(kind.to_string()),
-                    move_buf_target_val(target),
-                    Val::Int(number),
-                    Val::Int(fill),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn move_call(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-    ) -> Option<Val> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        twin::move_call(&view.insns, index, &names).map(
-            |(skind, starget, dkind, dtarget, value, len)| {
-                Val::Tuple(vec![
-                    Val::Str(skind.to_string()),
-                    move_buf_target_val(starget),
-                    Val::Str(dkind.to_string()),
-                    move_buf_target_val(dtarget),
-                    Val::Int(value),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn readln_farparam_call(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-    ) -> Option<Val> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        twin::readln_farparam_call(&view.insns, index, &names).map(
-            |(file, depth, maxlen, len)| {
-                Val::Tuple(vec![
-                    Val::Int(file),
-                    Val::Int(depth),
-                    Val::Int(maxlen),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn readln_call(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-    ) -> Option<Val> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        twin::readln_call(&view.insns, index, &names).map(
-            |(file, str_off, maxlen, len)| {
-                Val::Tuple(vec![
-                    Val::Int(file),
-                    Val::Int(str_off),
-                    Val::Int(maxlen),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn far_slot_write_group(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-    ) -> Option<Val> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        twin::far_slot_write_group(&view.insns, index, &names).map(
-            |(depth, width, len)| {
-                Val::Tuple(vec![
-                    Val::Int(depth),
-                    Val::Int(width),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn scaled_index(
-        view: &SpanView,
-        pos: i64,
-        scope: Option<String>,
-    ) -> Option<Val> {
-        twin::scaled_index(&view.insns, pos, scope).map(
-            |((scope, space, ident), factor, end)| {
-                Val::Tuple(vec![
-                    Val::Tuple(vec![
-                        scope.map(Val::Str).unwrap_or(Val::None),
-                        Val::Str(space.to_string()),
-                        Val::Int(ident),
-                    ]),
-                    Val::Int(factor),
-                    Val::Int(end),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn goto_cond(
-        view: &SpanView,
-        index: i64,
-        forward: bool,
-        over_ok: bool,
-    ) -> Option<Val> {
-        twin::goto_cond(&view.insns, index, forward, over_ok).map(
-            |(form, a, b, is_imm, width, jcc, target, len)| {
-                Val::Tuple(vec![
-                    Val::Str(form),
-                    Val::Int(a),
-                    Val::Int(b),
-                    Val::Bool(is_imm),
-                    Val::Int(width),
-                    Val::Str(jcc),
-                    Val::Int(target),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn read_str_farfield_call(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-    ) -> Option<Val> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        twin::read_str_farfield_call(&view.insns, index, &names).map(
-            |(file, part, maxlen, terminator, len)| {
-                Val::Tuple(vec![
-                    Val::Int(file),
-                    crate::m1::ptable7_val(part),
-                    Val::Int(maxlen),
-                    Val::Bool(terminator),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    fn scaled_inner_val(inner: crate::m1::ScaledInner) -> Val {
-        match inner {
-            crate::m1::ScaledInner::Counter(c) => crate::m1::counter4_val(c),
-            crate::m1::ScaledInner::Ifield(c, f, disp) => Val::Tuple(vec![
-                Val::Str("ifield".to_string()),
-                crate::m1::counter4_val(c),
-                Val::Int(f),
-                Val::Int(disp),
-                Val::Int(2),
-            ]),
-        }
-    }
-
-    fn operand_arm_pair(arm: crate::m1::OperandArm) -> (Val, Val) {
-        match arm {
-            crate::m1::OperandArm::Chain(kind, value) => {
-                (Val::Str(kind.to_string()), Val::Int(value))
-            }
-            crate::m1::OperandArm::Table(part, _) => (
-                Val::Str("table".to_string()),
-                crate::m1::table_part_val("table", part),
-            ),
-            crate::m1::OperandArm::Ptable(part, _) => (
-                Val::Str("ptable".to_string()),
-                crate::m1::ptable7_val(part),
-            ),
-        }
-    }
-
-    #[pyfunction]
-    fn scaled_word_mul(view: &SpanView, index: i64) -> Option<Val> {
-        twin::scaled_word_mul(&view.insns, index).map(
-            |((inner, factor, disp, two), mult, len)| {
-                Val::Tuple(vec![
-                    Val::Tuple(vec![
-                        Val::Str("ifield".to_string()),
-                        scaled_inner_val(inner),
-                        Val::Int(factor),
-                        Val::Int(disp),
-                        Val::Int(two),
-                    ]),
-                    Val::Int(mult),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn reset_rewrite_unchecked(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-    ) -> Option<Val> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        twin::reset_rewrite_unchecked(&view.insns, index, &names).map(
-            |(file, is_rewrite, len)| {
-                Val::Tuple(vec![
-                    Val::Int(file),
-                    Val::Bool(is_rewrite),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn probe_str_expr_threaded_copyfn(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-    ) -> Option<Val> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        twin::str_expr_threaded_copyfn(&view.insns, index, &names).map(
-            |(hit, temp, len)| {
-                Val::Tuple(vec![
-                    hit.inputs_val(),
-                    Val::Int(temp),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn str_expr_threaded_append(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-    ) -> Option<Val> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        twin::str_expr_threaded_append(&view.insns, index, &names).map(
-            |((kind, ident, adjust), temp, len)| {
-                Val::Tuple(vec![
-                    Val::Tuple(vec![
-                        Val::Str("char".to_string()),
-                        Val::Str(kind.to_string()),
-                        Val::Int(ident),
-                        Val::Int(adjust),
-                    ]),
-                    Val::Int(temp),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn reset_rewrite_call(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-    ) -> Option<Val> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        twin::reset_rewrite_call(&view.insns, index, &names).map(
-            |(file, is_rewrite, len)| {
-                Val::Tuple(vec![
-                    Val::Int(file),
-                    Val::Bool(is_rewrite),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn str_const_assign(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-    ) -> Option<Val> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        twin::str_const_assign(&view.insns, index, &names).map(
-            |(var, lit, maxlen, len)| {
-                Val::Tuple(vec![
-                    Val::Int(var),
-                    Val::Int(lit),
-                    Val::Int(maxlen),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn str_charelem_cmp(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-    ) -> Option<Val> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        twin::str_charelem_cmp(&view.insns, index, &names).map(
-            |(temp, (kind, ident, adjust), right, target, len, text)| {
-                let (right0, right1) = operand_arm_pair(right);
-                Val::Tuple(vec![
-                    Val::Int(temp),
-                    Val::Tuple(vec![
-                        Val::Str(kind.to_string()),
-                        Val::Int(ident),
-                        Val::Int(adjust),
-                    ]),
-                    Val::Tuple(vec![right0, right1]),
-                    Val::Int(target),
-                    Val::Int(len),
-                    Val::Str(text.to_string()),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn repeat_cond_or_end(view: &SpanView, index: i64) -> Option<Val> {
-        twin::repeat_cond_or_end(&view.insns, index).map(
-            |(tests, top, exit, nbytes)| {
-                Val::Tuple(vec![
-                    Val::List(
-                        tests
-                            .into_iter()
-                            .map(
-                                |(
-                                    form,
-                                    dest,
-                                    value,
-                                    is_imm,
-                                    width,
-                                    jcc,
-                                    target,
-                                    len,
-                                )| {
-                                    Val::Tuple(vec![
-                                        Val::Str(form.to_string()),
-                                        Val::Int(dest),
-                                        Val::Int(value),
-                                        Val::Bool(is_imm),
-                                        Val::Int(width),
-                                        Val::Str(jcc),
-                                        Val::Int(target),
-                                        Val::Int(len),
-                                    ])
-                                },
-                            )
-                            .collect(),
-                    ),
-                    Val::Int(top),
-                    Val::Int(exit),
-                    Val::Int(nbytes),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn reset_rewrite_sized_call(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-    ) -> Option<Val> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        twin::reset_rewrite_sized_call(&view.insns, index, &names).map(
-            |(file, is_rewrite, size, len)| {
-                Val::Tuple(vec![
-                    Val::Int(file),
-                    Val::Bool(is_rewrite),
-                    Val::Int(size),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn random_byte_self_op(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-    ) -> Option<Val> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        twin::random_byte_self_op(&view.insns, index, &names).map(
-            |(space, ident, limit, op, len)| {
-                Val::Tuple(vec![
-                    Val::Str(space.to_string()),
-                    Val::Int(ident),
-                    Val::Int(limit),
-                    Val::Str(op.to_string()),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn read_int_plaintable_call(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-    ) -> Option<Val> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        twin::read_int_plaintable_call(&view.insns, index, &names).map(
-            |(file, part, terminator, len)| {
-                Val::Tuple(vec![
-                    Val::Int(file),
-                    crate::m1::table_part_val("table", part),
-                    Val::Bool(terminator),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn read_int_wordcell_call(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-    ) -> Option<Val> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        twin::read_int_wordcell_call(&view.insns, index, &names).map(
-            |(file, (inner, factor, disp, two), terminator, len)| {
-                Val::Tuple(vec![
-                    Val::Int(file),
-                    Val::Tuple(vec![
-                        Val::Str("ifield".to_string()),
-                        scaled_inner_val(inner),
-                        Val::Int(factor),
-                        Val::Int(disp),
-                        Val::Int(two),
-                    ]),
-                    Val::Bool(terminator),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn indexed_str_assign(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-    ) -> Option<Val> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        twin::indexed_str_assign(&view.insns, index, &names).map(
-            |(lit, (space, ident), factor, base, maxlen, len)| {
-                Val::Tuple(vec![
-                    Val::Int(lit),
-                    Val::Tuple(vec![
-                        Val::Str(space.to_string()),
-                        Val::Int(ident),
-                    ]),
-                    Val::Int(factor),
-                    Val::Int(base),
-                    Val::Int(maxlen),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn random_int_self_op(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-    ) -> Option<Val> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        twin::random_int_self_op(&view.insns, index, &names).map(
-            |(space, ident, limit, op, len)| {
-                Val::Tuple(vec![
-                    Val::Str(space.to_string()),
-                    Val::Int(ident),
-                    Val::Int(limit),
-                    Val::Str(op.to_string()),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn string_op_text(view: &SpanView, pos: i64) -> Option<String> {
-        twin::string_op_text(at(&view.insns, pos))
-    }
-
-    #[pyfunction]
-    fn probe_word_const_assign(view: &SpanView, pos: i64) -> Option<Val> {
-        twin::word_const_assign(at(&view.insns, pos)).map(|(addr, value)| {
-            Val::Tuple(vec![Val::Int(addr), Val::Int(value)])
-        })
-    }
-
-    #[pyfunction]
-    fn trivial_arg_text(
-        args: Vec<(String, i64)>,
-        word_names: &Bound<PyDict>,
-    ) -> Option<String> {
-        let mut names = HashMap::with_capacity(word_names.len());
-        for (key, value) in word_names.iter() {
-            let off: i64 = key.extract().ok()?;
-            let pair: (String, String) = value.extract().ok()?;
-            names.insert(off, pair);
-        }
-        twin::trivial_arg_text(&args, &names)
-    }
-
-    #[pyfunction]
-    fn str_expr_calldef(
-        view: &SpanView,
-        index: i64,
-        span_starts: &Bound<pyo3::types::PyAny>,
-        ret_plus: &Bound<PyDict>,
-        helpers: &Bound<PyDict>,
-        paragraph: Option<i64>,
-    ) -> Option<Val> {
-        let starts: std::collections::HashSet<i64> = span_starts
-            .extract()
-            .or_else(|_| {
-                span_starts
-                    .extract::<Vec<i64>>()
-                    .map(|addrs| addrs.into_iter().collect())
-            })
-            .ok()?;
-        let mut rets = HashMap::with_capacity(ret_plus.len());
-        for (key, value) in ret_plus.iter() {
-            let addr: i64 = key.extract().ok()?;
-            let count: i64 = value.extract().ok()?;
-            rets.insert(addr, count);
-        }
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        twin::str_expr_calldef(&view.insns, index, &starts, &rets, &names, paragraph).map(
-            |(temp, target, args, len)| {
-                Val::Tuple(vec![
-                    Val::Int(temp),
-                    Val::Int(target),
-                    Val::List(
-                        args.into_iter()
-                            .map(|(kind, count, start)| {
-                                Val::Tuple(vec![
-                                    Val::Str(kind.to_string()),
-                                    Val::Int(count),
-                                    Val::Int(start),
-                                ])
-                            })
-                            .collect(),
-                    ),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn str_pair_cmp(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-    ) -> Option<Val> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        twin::str_pair_cmp(&view.insns, index, &names).map(
-            |(left, right, target, len, text)| {
-                let (left0, left1) = operand_arm_pair(left);
-                let (right0, right1) = operand_arm_pair(right);
-                Val::Tuple(vec![
-                    Val::Tuple(vec![left0, left1]),
-                    Val::Tuple(vec![right0, right1]),
-                    Val::Int(target),
-                    Val::Int(len),
-                    Val::Str(text.to_string()),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn probe_writeln_call(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-    ) -> Option<Val> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        twin::writeln_call(&view.insns, index, &names).map(
-            |(file, lit, len)| {
-                Val::Tuple(vec![
-                    Val::Int(file),
-                    Val::Int(lit),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn word_table_idx_cmp(view: &SpanView, index: i64) -> Option<Val> {
-        twin::word_table_idx_cmp(&view.insns, index).map(
-            |(depth, widened, width, base, imm, target, cond, jcc, len)| {
-                Val::Tuple(vec![
-                    Val::Int(depth),
-                    Val::Bool(widened),
-                    Val::Str(width.to_string()),
-                    Val::Int(base),
-                    Val::Int(imm),
-                    Val::Int(target),
-                    Val::Str(cond.to_string()),
-                    Val::Str(jcc),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn sweep_table_uses(view: &SpanView, scope: Option<String>) -> Val {
-        Val::List(
-            twin::sweep_table_uses(&view.insns, scope)
-                .into_iter()
-                .map(|((scope, space, ident), factor, base, end)| {
-                    Val::Tuple(vec![
-                        Val::Tuple(vec![
-                            scope.map(Val::Str).unwrap_or(Val::None),
-                            Val::Str(space.to_string()),
-                            Val::Int(ident),
-                        ]),
-                        Val::Int(factor),
-                        base.map(Val::Int).unwrap_or(Val::None),
-                        Val::Int(end),
-                    ])
-                })
-                .collect(),
-        )
-    }
-
-    #[pyfunction]
-    fn val_call(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-    ) -> Option<Val> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        twin::val_call(&view.insns, index, &names).map(
-            |((vkind, vident), (cspace, cident), source, len)| {
-                let source_val = match source {
-                    twin::ValSource::Arm(kind, val) => Val::Tuple(vec![
-                        Val::Str(kind.to_string()),
-                        Val::Int(val),
-                    ]),
-                    twin::ValSource::Char(temp, space, ident, adjust) => {
-                        Val::Tuple(vec![
-                            Val::Str("char".to_string()),
-                            Val::Int(temp),
-                            Val::Str(space.to_string()),
-                            Val::Int(ident),
-                            Val::Int(adjust),
-                        ])
-                    }
-                };
-                Val::Tuple(vec![
-                    Val::Tuple(vec![
-                        Val::Str(vkind),
-                        Val::Int(vident),
-                    ]),
-                    Val::Tuple(vec![
-                        Val::Str(cspace.to_string()),
-                        Val::Int(cident),
-                    ]),
-                    source_val,
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn write_mixed_call(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-    ) -> Option<Val> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        twin::write_mixed_call(&view.insns, index, &names).map(
-            |(file, long1, lit, long2, char, len)| {
-                Val::Tuple(vec![
-                    Val::Int(file),
-                    Val::Int(long1),
-                    Val::Int(lit),
-                    Val::Int(long2),
-                    Val::Int(char),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn read_str_tablecell_call(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-    ) -> Option<Val> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        twin::read_str_tablecell_call(&view.insns, index, &names).map(
-            |(file, part, maxlen, terminator, len)| {
-                Val::Tuple(vec![
-                    Val::Int(file),
-                    crate::m1::table_part_val("table", part),
-                    Val::Int(maxlen),
-                    Val::Bool(terminator),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn write_int_plaintable_call(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-    ) -> Option<Val> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        twin::write_int_plaintable_call(&view.insns, index, &names).map(
-            |(file, part, signed, terminator, width, len)| {
-                Val::Tuple(vec![
-                    Val::Int(file),
-                    crate::m1::table_part_val("table", part),
-                    Val::Bool(signed),
-                    Val::Bool(terminator),
-                    Val::Int(width),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn param_copy_sequence(view: &SpanView, index: i64) -> Option<Val> {
-        twin::param_copy_sequence(&view.insns, index).map(
-            |(param, depth, len, count, clamp)| {
-                Val::Tuple(vec![
-                    Val::Int(param),
-                    Val::Int(depth),
-                    Val::Int(len),
-                    Val::Int(count),
-                    clamp.map(Val::Int).unwrap_or(Val::None),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn random_arith_tail(
-        view: &SpanView,
-        index: i64,
-        stop_at: Option<i64>,
-        no_zero: bool,
-    ) -> Option<Val> {
-        twin::random_arith_tail(&view.insns, index, stop_at, no_zero).map(
-            |(ops, len)| {
-                Val::Tuple(vec![
-                    Val::List(
-                        ops.into_iter()
-                            .map(|op| match op {
-                                twin::ArithOp::Inc => Val::Tuple(vec![
-                                    Val::Str("inc".to_string())
-                                ]),
-                                twin::ArithOp::Dec => Val::Tuple(vec![
-                                    Val::Str("dec".to_string())
-                                ]),
-                                twin::ArithOp::AddImm(value) => Val::Tuple(vec![
-                                    Val::Str("add".to_string()),
-                                    Val::Int(value),
-                                    Val::None,
-                                ]),
-                                twin::ArithOp::SubImm(value) => Val::Tuple(vec![
-                                    Val::Str("sub".to_string()),
-                                    Val::Int(value),
-                                    Val::None,
-                                ]),
-                                twin::ArithOp::AddMem(off) => Val::Tuple(vec![
-                                    Val::Str("add".to_string()),
-                                    Val::None,
-                                    Val::Int(off),
-                                ]),
-                                twin::ArithOp::SubMem(off) => Val::Tuple(vec![
-                                    Val::Str("sub".to_string()),
-                                    Val::None,
-                                    Val::Int(off),
-                                ]),
-                                twin::ArithOp::Shl => Val::Tuple(vec![
-                                    Val::Str("shl".to_string())
-                                ]),
-                                twin::ArithOp::Shr => Val::Tuple(vec![
-                                    Val::Str("shr".to_string())
-                                ]),
-                                twin::ArithOp::Mul(off) => Val::Tuple(vec![
-                                    Val::Str("mul".to_string()),
-                                    Val::Int(off),
-                                ]),
-                            })
-                            .collect(),
-                    ),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn pas_text(view: &SpanView, pos: i64) -> String {
-        twin::pas_text(at(&view.insns, pos))
-    }
-
-    #[pyfunction]
-    fn long_const_assign(view: &SpanView, idx: i64) -> Option<Val> {
-        twin::long_const_assign(&view.insns, idx).map(|(off, value, len)| {
-            Val::Tuple(vec![Val::Int(off), Val::Int(value), Val::Int(len)])
-        })
-    }
-
-    #[pyfunction]
-    fn str_expr_append_calldef(
-        view: &SpanView,
-        index: i64,
-        span_starts: &Bound<pyo3::types::PyAny>,
-        ret_plus: &Bound<PyDict>,
-        helpers: &Bound<PyDict>,
-        paragraph: Option<i64>,
-    ) -> Option<Val> {
-        let starts: std::collections::HashSet<i64> = span_starts
-            .extract()
-            .or_else(|_| {
-                span_starts
-                    .extract::<Vec<i64>>()
-                    .map(|addrs| addrs.into_iter().collect())
-            })
-            .ok()?;
-        let mut rets = HashMap::with_capacity(ret_plus.len());
-        for (key, value) in ret_plus.iter() {
-            let addr: i64 = key.extract().ok()?;
-            let count: i64 = value.extract().ok()?;
-            rets.insert(addr, count);
-        }
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        twin::str_expr_append_calldef(&view.insns, index, &starts, &rets, &names, paragraph).map(
-            |((tag, target, args), len)| {
-                Val::Tuple(vec![
-                    Val::Tuple(vec![
-                        Val::Str(tag),
-                        Val::Int(target),
-                        Val::List(
-                            args.into_iter()
-                                .map(|(kind, count, start)| {
-                                    Val::Tuple(vec![
-                                        Val::Str(kind.to_string()),
-                                        Val::Int(count),
-                                        Val::Int(start),
-                                    ])
-                                })
-                                .collect(),
-                        ),
-                    ]),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn param_copy_prologue(view: &SpanView, index: i64) -> Option<Val> {
-        twin::param_copy_prologue(&view.insns, index).map(|(copies, len)| {
-            Val::Tuple(vec![
-                Val::Tuple(
-                    copies
-                        .into_iter()
-                        .map(|(param, depth, clamp)| {
-                            Val::Tuple(vec![
-                                Val::Int(param),
-                                Val::Int(depth),
-                                clamp.map(Val::Int).unwrap_or(Val::None),
-                            ])
-                        })
-                        .collect(),
-                ),
-                Val::Int(len),
-            ])
-        })
-    }
-
-    #[pyfunction]
-    fn str_callres_cmp(
-        view: &SpanView,
-        index: i64,
-        span_starts: &Bound<pyo3::types::PyAny>,
-        ret_plus: &Bound<PyDict>,
-        helpers: &Bound<PyDict>,
-        paragraph: Option<i64>,
-    ) -> Option<Val> {
-        let starts: std::collections::HashSet<i64> = span_starts
-            .extract()
-            .or_else(|_| {
-                span_starts
-                    .extract::<Vec<i64>>()
-                    .map(|addrs| addrs.into_iter().collect())
-            })
-            .ok()?;
-        let mut rets = HashMap::with_capacity(ret_plus.len());
-        for (key, value) in ret_plus.iter() {
-            let addr: i64 = key.extract().ok()?;
-            let count: i64 = value.extract().ok()?;
-            rets.insert(addr, count);
-        }
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        twin::str_callres_cmp(&view.insns, index, &starts, &rets, &names, paragraph).map(
-            |(left, temp, target, args, call_pos, jump_target, len, text)| {
-                let (left0, left1) = operand_arm_pair(left);
-                Val::Tuple(vec![
-                    Val::Tuple(vec![left0, left1]),
-                    Val::Int(temp),
-                    Val::Int(target),
-                    Val::List(
-                        args.into_iter()
-                            .map(|(kind, count, start)| {
-                                Val::Tuple(vec![
-                                    Val::Str(kind.to_string()),
-                                    Val::Int(count),
-                                    Val::Int(start),
-                                ])
-                            })
-                            .collect(),
-                    ),
-                    Val::Int(call_pos),
-                    Val::Int(jump_target),
-                    Val::Int(len),
-                    Val::Str(text.to_string()),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn db_note(
-        view: &SpanView,
-        pos: i64,
-        labels: &Bound<PyDict>,
-        system_seg: Option<i64>,
-        far_names: Option<&Bound<PyDict>>,
-    ) -> Option<String> {
-        let mut label_map = HashMap::with_capacity(labels.len());
-        for (key, value) in labels.iter() {
-            let addr: i64 = key.extract().ok()?;
-            let name: String = value.extract().ok()?;
-            label_map.insert(addr, name);
-        }
-        let mut far_map = HashMap::new();
-        if let Some(dict) = far_names {
-            for (key, value) in dict.iter() {
-                let off: i64 = key.extract().ok()?;
-                let name: String = value.extract().ok()?;
-                far_map.insert(off, name);
-            }
-        }
-        let far_ref = if far_names.is_some() { Some(&far_map) } else { None };
-        twin::db_note(at(&view.insns, pos), &label_map, system_seg, far_ref)
-    }
-
-    #[pyfunction]
-    fn basm(
-        view: &SpanView,
-        pos: i64,
-        labels: &Bound<PyDict>,
-        system_seg: Option<i64>,
-        code_units: Option<&Bound<PyDict>>,
-        far_names: Option<&Bound<PyDict>>,
-        unit_entries: Option<&Bound<PyDict>>,
-        data_syms: Option<&Bound<PyDict>>,
-        data_names: Option<&Bound<PyDict>>,
-    ) -> String {
-        let mut label_map = HashMap::with_capacity(labels.len());
-        for (key, value) in labels.iter() {
-            let addr: i64 = key.extract().unwrap();
-            let name: String = value.extract().unwrap();
-            label_map.insert(addr, name);
-        }
-        let mut units_map = HashMap::new();
-        if let Some(dict) = code_units {
-            for (key, value) in dict.iter() {
-                let seg: i64 = key.extract().unwrap();
-                let pair: (String, String) = value.extract().unwrap();
-                units_map.insert(seg, pair);
-            }
-        }
-        let mut far_map = HashMap::new();
-        if let Some(dict) = far_names {
-            for (key, value) in dict.iter() {
-                let off: i64 = key.extract().unwrap();
-                let name: String = value.extract().unwrap();
-                far_map.insert(off, name);
-            }
-        }
-        let mut entries_map: HashMap<i64, HashMap<i64, String>> = HashMap::new();
-        if let Some(dict) = unit_entries {
-            for (key, value) in dict.iter() {
-                let seg: i64 = key.extract().unwrap();
-                let inner: HashMap<i64, String> = value.extract().unwrap();
-                entries_map.insert(seg, inner);
-            }
-        }
-        let mut syms_map = HashMap::new();
-        if let Some(dict) = data_syms {
-            for (key, value) in dict.iter() {
-                let site: i64 = key.extract().unwrap();
-                let off: i64 = value.extract().unwrap();
-                syms_map.insert(site, off);
-            }
-        }
-        let mut names_map = HashMap::new();
-        if let Some(dict) = data_names {
-            for (key, value) in dict.iter() {
-                let off: i64 = key.extract().unwrap();
-                let name: String = value.extract().unwrap();
-                names_map.insert(off, name);
-            }
-        }
-        twin::basm(
-            at(&view.insns, pos),
-            &label_map,
-            system_seg,
-            code_units.map(|_| &units_map),
-            far_names.map(|_| &far_map),
-            unit_entries.map(|_| &entries_map),
-            data_syms.map(|_| &syms_map),
-            data_names.map(|_| &names_map),
-        )
-    }
-
-    #[pyfunction]
-    fn form_db_reason(view: &SpanView, pos: i64) -> Option<String> {
-        twin::form_db_reason(at(&view.insns, pos))
-    }
-
-    #[pyfunction]
-    fn seek_const_call(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-    ) -> Option<Val> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        twin::seek_const_call(&view.insns, index, &names).map(|(file, pos, len)| {
-            Val::Tuple(vec![Val::Int(file), Val::Int(pos), Val::Int(len)])
-        })
-    }
-
-    #[pyfunction]
-    fn delete_call(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-    ) -> Option<Val> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        twin::delete_call(&view.insns, index, &names).map(
-            |(dst_kind, dst, index_arg, count_arg, len)| {
-                let index_val = index_arg.val();
-                let count_val = count_arg.val();
-                let (ikind, ivalue) = match index_val {
-                    Val::Tuple(items) => (items[0].clone(), items[1].clone()),
-                    other => (other, Val::None),
-                };
-                let (ckind, cvalue) = match count_val {
-                    Val::Tuple(items) => (items[0].clone(), items[1].clone()),
-                    other => (other, Val::None),
-                };
-                Val::Tuple(vec![
-                    Val::Str(dst_kind.to_string()),
-                    Val::Int(dst),
-                    ikind,
-                    ivalue,
-                    ckind,
-                    cvalue,
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn sweep_table_bounds(
-        view: &SpanView,
-        scope: Option<String>,
-    ) -> HashMap<(Option<String>, String, i64), i64> {
-        twin::sweep_table_bounds(&view.insns, scope)
-    }
-
-    #[pyfunction]
-    fn read_int_tablecell_call(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-    ) -> Option<Val> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        twin::read_int_tablecell_call(&view.insns, index, &names).map(
-            |(file, part, terminator, len)| {
-                Val::Tuple(vec![
-                    Val::Int(file),
-                    crate::m1::table_part_val("table", part),
-                    Val::Bool(terminator),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn long_arith_assign(view: &SpanView, index: i64) -> Option<Val> {
-        twin::long_arith_assign(&view.insns, index).map(
-            |(lo, src, op, arg, is_imm, sext, len)| {
-                Val::Tuple(vec![
-                    Val::Int(lo),
-                    Val::Int(src),
-                    Val::Str(op.to_string()),
-                    arg.map(Val::Int).unwrap_or(Val::None),
-                    Val::Bool(is_imm),
-                    sext.map(|s| Val::Str(s.to_string())).unwrap_or(Val::None),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn expr_store_assign(view: &SpanView, index: i64) -> Option<Val> {
-        twin::expr_store_assign(&view.insns, index).map(|(dst, (kind, val), ops, len)| {
-            Val::Tuple(vec![
-                Val::Int(dst),
-                Val::Tuple(vec![Val::Str(kind.to_string()), Val::Int(val)]),
-                Val::Tuple(
-                    ops.into_iter()
-                        .map(|(name, operand)| {
-                            Val::Tuple(vec![
-                                Val::Str(name.to_string()),
-                                operand.map(Val::Int).unwrap_or(Val::None),
-                            ])
-                        })
-                        .collect(),
-                ),
-                Val::Int(len),
-            ])
-        })
-    }
-
-    fn random_callee_val(callee: twin::RandomCallee) -> Val {
-        match callee {
-            twin::RandomCallee::Helper(name) => Val::Tuple(vec![
-                Val::Str("helper".to_string()),
-                Val::Str(name),
-            ]),
-            twin::RandomCallee::Far(seg, off) => Val::Tuple(vec![
-                Val::Str("far".to_string()),
-                Val::Int(seg),
-                Val::Int(off),
-            ]),
-            twin::RandomCallee::Manual(target) => Val::Tuple(vec![
-                Val::Str("manual".to_string()),
-                target.map(Val::Int).unwrap_or(Val::None),
-            ]),
-            twin::RandomCallee::Near(target) => Val::Tuple(vec![
-                Val::Str("near".to_string()),
-                target.map(Val::Int).unwrap_or(Val::None),
-            ]),
-        }
-    }
-
-    #[pyfunction]
-    fn random_head(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-    ) -> Option<Val> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        twin::random_head(&view.insns, index, &names).map(
-            |(kind, value, doublings, computed, addend, callee, len)| {
-                Val::Tuple(vec![
-                    Val::Str(kind.to_string()),
-                    Val::Int(value),
-                    Val::Int(doublings),
-                    Val::Int(computed),
-                    Val::Int(addend),
-                    random_callee_val(callee),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn long_random_leaf(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-    ) -> Option<Val> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        twin::long_random_leaf(&view.insns, index, &names).map(
-            |(kind, value, doublings, computed, addend, len)| {
-                Val::Tuple(vec![
-                    Val::Str(kind.to_string()),
-                    Val::Int(value),
-                    Val::Int(doublings),
-                    Val::Int(computed),
-                    Val::Int(addend),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn stashed_random(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-    ) -> Option<Val> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        twin::stashed_random(&view.insns, index, &names).map(
-            |(kind, value, doublings, callee, len)| {
-                Val::Tuple(vec![
-                    Val::Str(kind.to_string()),
-                    Val::Int(value),
-                    Val::Int(doublings),
-                    random_callee_val(callee),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn far_slot_random(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-    ) -> Option<Val> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        twin::far_slot_random(&view.insns, index, &names).map(
-            |(depth, kind, limit, is_var, addend, callee, len)| {
-                Val::Tuple(vec![
-                    Val::Int(depth),
-                    Val::Str(kind.to_string()),
-                    Val::Int(limit),
-                    Val::Bool(is_var),
-                    Val::Int(addend),
-                    random_callee_val(callee),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn random_call(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-    ) -> Option<Val> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        twin::random_call(&view.insns, index, &names).map(
-            |(var, limit, is_var, addend, callee, len)| {
-                Val::Tuple(vec![
-                    Val::Int(var),
-                    Val::Int(limit),
-                    Val::Bool(is_var),
-                    Val::Int(addend),
-                    random_callee_val(callee),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn random_call_push(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-    ) -> Option<Val> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        twin::random_call_push(&view.insns, index, &names).map(
-            |(kind, value, addend, len)| {
-                Val::Tuple(vec![
-                    Val::Str(kind.to_string()),
-                    Val::Int(value),
-                    Val::Int(addend),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn random_cond_cmp(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-    ) -> Option<Val> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        twin::random_cond_cmp(&view.insns, index, &names).map(
-            |(kind, value, addend, const_, len)| {
-                Val::Tuple(vec![
-                    Val::Str(kind.to_string()),
-                    Val::Int(value),
-                    Val::Int(addend),
-                    Val::Int(const_),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn random_divmod(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-    ) -> Option<Val> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        twin::random_divmod(&view.insns, index, &names).map(
-            |(kind, value, addend, form, (dtag, dval), len)| {
-                Val::Tuple(vec![
-                    Val::Str(kind.to_string()),
-                    Val::Int(value),
-                    Val::Int(addend),
-                    Val::Str(form.to_string()),
-                    Val::Tuple(vec![
-                        Val::Str(dtag.to_string()),
-                        Val::Int(dval),
-                    ]),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn random_feed_trunc(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-    ) -> Option<Val> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        twin::random_feed_trunc(&view.insns, index, &names).map(
-            |(value, is_var, addend, len)| {
-                Val::Tuple(vec![
-                    Val::Int(value),
-                    Val::Bool(is_var),
-                    Val::Int(addend),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn random_frame_call(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-    ) -> Option<Val> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        twin::random_frame_call(&view.insns, index, &names).map(
-            |(depth, width, lkind, limit, addend, len)| {
-                Val::Tuple(vec![
-                    Val::Int(depth),
-                    Val::Int(width),
-                    Val::Str(lkind.to_string()),
-                    Val::Int(limit),
-                    Val::Int(addend),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn random_rev_sub(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-    ) -> Option<Val> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        twin::random_rev_sub(&view.insns, index, &names).map(
-            |(kind, value, (stag, sval), op, len)| {
-                Val::Tuple(vec![
-                    Val::Str(kind.to_string()),
-                    Val::Int(value),
-                    Val::Tuple(vec![
-                        Val::Str(stag.to_string()),
-                        Val::Int(sval),
-                    ]),
-                    Val::Str(op.to_string()),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn random_seed_store(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-    ) -> Option<Val> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        twin::random_seed_store(&view.insns, index, &names).map(
-            |(off, kind, limit, addend, len)| {
-                Val::Tuple(vec![
-                    Val::Int(off),
-                    Val::Str(kind.to_string()),
-                    Val::Int(limit),
-                    Val::Int(addend),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn long_random_assign(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-    ) -> Option<Val> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        twin::long_random_assign(&view.insns, index, &names).map(
-            |(dst, lim, callee, len)| {
-                Val::Tuple(vec![
-                    Val::Int(dst),
-                    Val::Int(lim),
-                    random_callee_val(callee),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn long_sub_call_assign(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-    ) -> Option<Val> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        twin::long_sub_call_assign(&view.insns, index, &names).map(
-            |(dst, kind, value, callee, len)| {
-                Val::Tuple(vec![
-                    Val::Int(dst),
-                    Val::Str(kind.to_string()),
-                    Val::Int(value),
-                    random_callee_val(callee),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn long_sub_random_assign(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-    ) -> Option<Val> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        twin::long_sub_random_assign(&view.insns, index, &names).map(
-            |(dst, m_op, m_mem, m_const, r_kind, r_val, r_shl, r_callee, byteoff, factor, len)| {
-                Val::Tuple(vec![
-                    Val::Int(dst),
-                    Val::Str(m_op.to_string()),
-                    Val::Int(m_mem),
-                    Val::Int(m_const),
-                    Val::Str(r_kind.to_string()),
-                    Val::Int(r_val),
-                    Val::Int(r_shl),
-                    random_callee_val(r_callee),
-                    Val::Int(byteoff),
-                    Val::Int(factor),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn sweep_byte_uses(view: &SpanView, scope: Option<String>) -> Val {
-        Val::List(
-            twin::sweep_byte_uses(&view.insns, scope)
-                .into_iter()
-                .map(|((scope, space, ident), base, end, elem)| {
-                    Val::Tuple(vec![
-                        Val::Tuple(vec![
-                            scope.map(Val::Str).unwrap_or(Val::None),
-                            Val::Str(space.to_string()),
-                            Val::Int(ident),
-                        ]),
-                        Val::Int(base),
-                        Val::Int(end),
-                        Val::Str(elem.to_string()),
-                    ])
-                })
-                .collect(),
-        )
-    }
-
-    #[pyfunction]
-    fn block_transfer_call(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-    ) -> Option<Val> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        twin::block_transfer_call(&view.insns, index, &names).map(
-            |(file, write, buf_kind, buf_target, count, res_kind, res_target, len)| {
-                Val::Tuple(vec![
-                    Val::Int(file),
-                    Val::Bool(write),
-                    Val::Str(buf_kind.to_string()),
-                    move_buf_target_val(buf_target),
-                    Val::Int(count),
-                    res_kind
-                        .map(|k| Val::Str(k.to_string()))
-                        .unwrap_or(Val::None),
-                    res_target.map(Val::Int).unwrap_or(Val::None),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn case_chain(view: &SpanView, index: i64) -> Option<Val> {
-        twin::case_chain(&view.insns, index).map(|(arms, end, else_addr, len)| {
-            Val::Tuple(vec![
-                Val::Tuple(
-                    arms.into_iter()
-                        .map(|(value, form, test, body, body_end, exit)| {
-                            Val::Tuple(vec![
-                                Val::Int(value),
-                                Val::Bool(form),
-                                Val::Int(test),
-                                Val::Int(body),
-                                Val::Int(body_end),
-                                exit.map(Val::Int).unwrap_or(Val::None),
-                            ])
-                        })
-                        .collect(),
-                ),
-                Val::Int(end),
-                else_addr.map(Val::Int).unwrap_or(Val::None),
-                Val::Int(len),
-            ])
-        })
-    }
-
-    fn chain_part_val(part: twin::ChainPart) -> Val {
-        match part {
-            twin::ChainPart::CopyFn(src, idx, cnt) => Val::Tuple(vec![
-                Val::Str("copyfn".to_string()),
-                src.val(),
-                idx.val(),
-                cnt.val(),
-            ]),
-            twin::ChainPart::Char(space, ident, adjust) => Val::Tuple(vec![
-                Val::Str("char".to_string()),
-                Val::Str(space.to_string()),
-                Val::Int(ident),
-                Val::Int(adjust),
-            ]),
-            twin::ChainPart::Bare(src) => src.val(),
-            twin::ChainPart::Src(src) => {
-                let mut items = vec![Val::Str("src".to_string())];
-                match src.val() {
-                    Val::Tuple(inner) => items.extend(inner),
-                    other => items.push(other),
-                }
-                Val::Tuple(items)
-            }
-            twin::ChainPart::Append(part) => part.val(),
-            twin::ChainPart::Threaded(kind, ident, adjust, temp) => Val::Tuple(vec![
-                Val::Str("threaded".to_string()),
-                Val::Str("char".to_string()),
-                Val::Str(kind.to_string()),
-                Val::Int(ident),
-                Val::Int(adjust),
-                Val::Int(temp),
-            ]),
-            twin::ChainPart::TCopyFn(src, idx, cnt, temp) => Val::Tuple(vec![
-                Val::Str("tcopyfn".to_string()),
-                src.val(),
-                idx.val(),
-                cnt.val(),
-                Val::Int(temp),
-            ]),
-            twin::ChainPart::CallSrc(target, args) => Val::Tuple(vec![
-                Val::Str("callsrc".to_string()),
-                Val::Int(target),
-                Val::List(
-                    args.into_iter()
-                        .map(|(kind, count, start)| {
-                            Val::Tuple(vec![
-                                Val::Str(kind.to_string()),
-                                Val::Int(count),
-                                Val::Int(start),
-                            ])
-                        })
-                        .collect(),
-                ),
-            ]),
-        }
-    }
-
-    fn tail_dst_pair(dst: crate::m1::TailDst) -> (Val, Val) {
-        match dst {
-            crate::m1::TailDst::Chain(kind, value) => {
-                (Val::Str(kind.to_string()), Val::Int(value))
-            }
-            crate::m1::TailDst::Table(part) => (
-                Val::Str("table".to_string()),
-                crate::m1::table_part_val("table", part),
-            ),
-            crate::m1::TailDst::Farray(folded, stride, (space, ident)) => (
-                Val::Str("farray".to_string()),
-                Val::Tuple(vec![
-                    Val::Int(folded),
-                    Val::Int(stride),
-                    Val::Tuple(vec![
-                        Val::Str(space.to_string()),
-                        Val::Int(ident),
-                    ]),
-                ]),
-            ),
-            crate::m1::TailDst::Ptable(part) => (
-                Val::Str("ptable".to_string()),
-                crate::m1::ptable7_val(part),
-            ),
-        }
-    }
-
-    #[pyfunction]
-    fn str_expr_chain(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-        span_starts: Option<&Bound<pyo3::types::PyAny>>,
-        ret_plus: Option<&Bound<PyDict>>,
-        paragraph: Option<i64>,
-    ) -> Option<Val> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        let mut starts_map = std::collections::HashSet::new();
-        if let Some(any) = span_starts {
-            starts_map = any
-                .extract()
-                .or_else(|_| {
-                    any.extract::<Vec<i64>>().map(|addrs| {
-                        addrs.into_iter().collect()
-                    })
-                })
-                .ok()?;
-        }
-        let mut rets_map = HashMap::new();
-        if let Some(dict) = ret_plus {
-            for (key, value) in dict.iter() {
-                let addr: i64 = key.extract().ok()?;
-                let count: i64 = value.extract().ok()?;
-                rets_map.insert(addr, count);
-            }
-        }
-        let starts_ref = if span_starts.is_some() {
-            Some(&starts_map)
-        } else {
-            None
-        };
-        let rets_ref =
-            if ret_plus.is_some() { Some(&rets_map) } else { None };
-        twin::str_expr_chain(
-            &view.insns,
-            index,
-            &names,
-            starts_ref,
-            rets_ref,
-            paragraph,
-        )
-        .map(|(temp, parts, dst, maxlen, len)| {
-            let (kind, val) = tail_dst_pair(dst);
-            Val::Tuple(vec![
-                Val::Int(temp),
-                Val::List(parts.into_iter().map(chain_part_val).collect()),
-                kind,
-                val,
-                Val::Int(maxlen),
-                Val::Int(len),
-            ])
-        })
-    }
-
-    fn long_node_val(node: twin::LongNode) -> Val {
-        match node {
-            twin::LongNode::Mem(off, op, constant, widen) => Val::Tuple(vec![
-                Val::Str("mem".to_string()),
-                Val::Int(off),
-                Val::Str(op),
-                Val::Int(constant),
-                Val::Str(widen),
-            ]),
-            twin::LongNode::Param(disp, op, constant) => Val::Tuple(vec![
-                Val::Str("param".to_string()),
-                Val::Int(disp),
-                Val::Str(op),
-                Val::Int(constant),
-            ]),
-            twin::LongNode::Const(value) => Val::Tuple(vec![
-                Val::Str("const".to_string()),
-                Val::Int(value),
-            ]),
-            twin::LongNode::ByteProd(off, factor, signed) => Val::Tuple(vec![
-                Val::Str("byteprod".to_string()),
-                Val::Int(off),
-                Val::Int(factor),
-                Val::Bool(signed),
-            ]),
-            twin::LongNode::Random(kind, value, shl, computed, addend) => {
-                Val::Tuple(vec![
-                    Val::Str("random".to_string()),
-                    Val::Str(kind),
-                    Val::Int(value),
-                    Val::Int(shl),
-                    Val::Int(computed),
-                    Val::Int(addend),
-                ])
-            }
-            twin::LongNode::Bin(op, left, right) => Val::Tuple(vec![
-                Val::Str("bin".to_string()),
-                Val::Str(op),
-                long_node_val(*left),
-                long_node_val(*right),
-            ]),
-            twin::LongNode::HelperCall(name) => Val::Tuple(vec![
-                Val::Str("helpercall".to_string()),
-                Val::Str(name),
-            ]),
-            twin::LongNode::FMem(off) => Val::Tuple(vec![
-                Val::Str("fmem".to_string()),
-                Val::Int(off),
-            ]),
-            twin::LongNode::Adj(op, constant, sub) => Val::Tuple(vec![
-                Val::Str("adj".to_string()),
-                Val::Str(op),
-                Val::Int(constant),
-                long_node_val(*sub),
-            ]),
-            twin::LongNode::FuncCall(target, args) => Val::Tuple(vec![
-                Val::Str("funccall".to_string()),
-                Val::Int(target),
-                Val::List(
-                    args.into_iter()
-                        .map(|(kind, count, start)| {
-                            Val::Tuple(vec![
-                                Val::Str(kind.to_string()),
-                                Val::Int(count),
-                                Val::Int(start),
-                            ])
-                        })
-                        .collect(),
-                ),
-            ]),
-        }
-    }
-
-    fn funccall_ctx(
-        span_set: &Bound<pyo3::types::PyAny>,
-        ret_of: &Bound<PyDict>,
-        params: &Bound<PyDict>,
-        results: &Bound<PyDict>,
-        entries: &Bound<PyDict>,
-        paragraph: i64,
-        body_start: i64,
-        cross_bytes: Option<&Bound<PyDict>>,
-    ) -> Option<twin::FunccallCtx> {
-        let span_set: std::collections::HashSet<i64> = span_set
-            .extract()
-            .or_else(|_| {
-                span_set
-                    .extract::<Vec<i64>>()
-                    .map(|addrs| addrs.into_iter().collect())
-            })
-            .ok()?;
-        let mut ret_of_map = HashMap::with_capacity(ret_of.len());
-        for (key, value) in ret_of.iter() {
-            let addr: i64 = key.extract().ok()?;
-            let count: i64 = value.extract().ok()?;
-            ret_of_map.insert(addr, count);
-        }
-        let mut params_map = HashMap::with_capacity(params.len());
-        for (key, value) in params.iter() {
-            let target: i64 = key.extract().ok()?;
-            let slots: Vec<(i64, i64, bool, String, Option<i64>, bool, bool)> =
-                value.extract().ok()?;
-            params_map.insert(
-                target,
-                slots
-                    .into_iter()
-                    .map(
-                        |(offset, size, is_var, typename, capacity, is_link, is_result)| {
-                            crate::model::ParamSlotMirror {
-                                offset,
-                                size,
-                                is_var,
-                                typename,
-                                capacity,
-                                is_link,
-                                is_result,
-                            }
-                        },
-                    )
-                    .collect(),
-            );
-        }
-        let mut results_map = HashMap::with_capacity(results.len());
-        for (key, value) in results.iter() {
-            let target: i64 = key.extract().ok()?;
-            let kind: String = value.extract().ok()?;
-            results_map.insert(target, kind);
-        }
-        let entries_map: HashMap<i64, HashMap<i64, String>> =
-            entries.extract().ok()?;
-        let mut cross_map = None;
-        if let Some(dict) = cross_bytes {
-            let mut inner = HashMap::with_capacity(dict.len());
-            for (key, value) in dict.iter() {
-                let addr: i64 = key.extract().ok()?;
-                let count: i64 = value.extract().ok()?;
-                inner.insert(addr, count);
-            }
-            cross_map = Some(inner);
-        }
-        Some(twin::FunccallCtx {
-            span_set,
-            ret_of: ret_of_map,
-            params: params_map.into(),
-            results: results_map.into(),
-            entries: entries_map.into(),
-            paragraph,
-            body_start,
-            cross_bytes: cross_map,
-        })
-    }
-
-    #[pyfunction]
-    fn str_idx_char_cmp(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-    ) -> Option<Val> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        twin::str_idx_char_cmp(&view.insns, index, &names).map(
-            |(temp, idxtype, idxval, basekind, baseval, imm, target, cond, len)| {
-                let idx_val = match idxval {
-                    twin::IdxVal::CopyFn(src, idx, cnt) => Val::Tuple(vec![
-                        src.val(),
-                        idx.val(),
-                        cnt.val(),
-                    ]),
-                    twin::IdxVal::Var(space, ident) => Val::Tuple(vec![
-                        Val::Str(space.to_string()),
-                        Val::Int(ident),
-                    ]),
-                };
-                Val::Tuple(vec![
-                    temp.map(Val::Int).unwrap_or(Val::None),
-                    Val::Str(idxtype.to_string()),
-                    idx_val,
-                    Val::Str(basekind.to_string()),
-                    Val::Int(baseval),
-                    Val::Int(imm),
-                    Val::Int(target),
-                    Val::Str(cond.to_string()),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn computed_value(view: &SpanView, start: i64, end: i64) -> Option<Val> {
-        let expr = crate::span::slice_span(&view.insns, start, end);
-        twin::computed_value(expr).map(|node| {
-            fn operand_val(op: twin::ComputedOperand) -> Val {
-                Val::Tuple(vec![
-                    Val::Str(op.tag().to_string()),
-                    Val::Int(op.value()),
-                ])
-            }
-            match node {
-                twin::ComputedValue::Shl(off) => Val::Tuple(vec![
-                    Val::Str("shl".to_string()),
-                    Val::Int(off),
-                ]),
-                twin::ComputedValue::Sub(l, r) => Val::Tuple(vec![
-                    Val::Str("sub".to_string()),
-                    operand_val(l),
-                    operand_val(r),
-                ]),
-                twin::ComputedValue::Add(l, r) => Val::Tuple(vec![
-                    Val::Str("add".to_string()),
-                    operand_val(l),
-                    operand_val(r),
-                ]),
-                twin::ComputedValue::Div1(l, r) => Val::Tuple(vec![
-                    Val::Str("div1".to_string()),
-                    operand_val(l),
-                    operand_val(r),
-                ]),
-                twin::ComputedValue::Shl4(off) => Val::Tuple(vec![
-                    Val::Str("shl4".to_string()),
-                    Val::Int(off),
-                ]),
-                twin::ComputedValue::Inc2(off) => Val::Tuple(vec![
-                    Val::Str("inc2".to_string()),
-                    Val::Int(off),
-                ]),
-                twin::ComputedValue::Mul(l, r, n) => Val::Tuple(vec![
-                    Val::Str("mul".to_string()),
-                    operand_val(l),
-                    operand_val(r),
-                    Val::Int(n),
-                ]),
-                twin::ComputedValue::Add4(l, r) => Val::Tuple(vec![
-                    Val::Str("add4".to_string()),
-                    operand_val(l),
-                    operand_val(r),
-                ]),
-                twin::ComputedValue::Div(l, r) => Val::Tuple(vec![
-                    Val::Str("div".to_string()),
-                    operand_val(l),
-                    operand_val(r),
-                ]),
-                twin::ComputedValue::DxSub(a, b, c) => Val::Tuple(vec![
-                    Val::Str("dxsub".to_string()),
-                    operand_val(a),
-                    operand_val(b),
-                    operand_val(c),
-                ]),
-                twin::ComputedValue::DxShl(a, b, c) => Val::Tuple(vec![
-                    Val::Str("dxshl".to_string()),
-                    operand_val(a),
-                    operand_val(b),
-                    operand_val(c),
-                ]),
-            }
-        })
-    }
-
-    #[pyfunction]
-    fn repeat_cond_near_end(view: &SpanView, index: i64) -> Option<Val> {
-        twin::repeat_cond_near_end(&view.insns, index).map(
-            |(tests, top, nbytes, xfer)| {
-                Val::Tuple(vec![
-                    Val::List(
-                        tests
-                            .into_iter()
-                            .map(
-                                |(
-                                    form,
-                                    dest,
-                                    value,
-                                    is_imm,
-                                    width,
-                                    jcc,
-                                    target,
-                                    len,
-                                )| {
-                                    Val::Tuple(vec![
-                                        Val::Str(form.to_string()),
-                                        Val::Int(dest),
-                                        Val::Int(value),
-                                        Val::Bool(is_imm),
-                                        Val::Int(width),
-                                        Val::Str(jcc),
-                                        Val::Int(target),
-                                        Val::Int(len),
-                                    ])
-                                },
-                            )
-                            .collect(),
-                    ),
-                    Val::Int(top),
-                    Val::Int(nbytes),
-                    Val::Bool(xfer),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn trivial_call(
-        view: &SpanView,
-        index: i64,
-        entries: &Bound<PyDict>,
-        sigs: &Bound<PyDict>,
-        custom: bool,
-    ) -> Option<Val> {
-        let entries_map: HashMap<i64, HashMap<i64, String>> =
-            entries.extract().ok()?;
-        let mut sigs_map: HashMap<i64, HashMap<i64, (i64, Option<i64>)>> =
-            HashMap::with_capacity(sigs.len());
-        for (seg_key, inner) in sigs.iter() {
-            let seg: i64 = seg_key.extract().ok()?;
-            let inner = inner.cast::<PyDict>().ok()?;
-            let mut typed = HashMap::with_capacity(inner.len());
-            for (off_key, sig) in inner.iter() {
-                let off: i64 = off_key.extract().ok()?;
-                let nargs: i64 = sig.getattr("nargs").ok()?.extract().ok()?;
-                let arg_bytes: Option<i64> =
-                    sig.getattr("arg_bytes").ok()?.extract().ok()?;
-                typed.insert(off, (nargs, arg_bytes));
-            }
-            sigs_map.insert(seg, typed);
-        }
-        twin::trivial_call(&view.insns, index, &entries_map, &sigs_map, custom).map(
-            |(name, args, len)| {
-                Val::Tuple(vec![
-                    Val::Str(name),
-                    Val::Tuple(
-                        args.into_iter()
-                            .map(|(kind, value)| {
-                                Val::Tuple(vec![
-                                    Val::Str(kind),
-                                    Val::Int(value),
-                                ])
-                            })
-                            .collect(),
-                    ),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn num_or_chain(view: &SpanView, index: i64) -> Option<Val> {
-        twin::num_or_chain(&view.insns, index).map(
-            |(disjuncts, body, join, nbytes)| {
-                Val::Tuple(vec![
-                    Val::List(
-                        disjuncts
-                            .into_iter()
-                            .map(
-                                |(
-                                    form,
-                                    dest,
-                                    value,
-                                    is_imm,
-                                    width,
-                                    jcc,
-                                    target,
-                                    len,
-                                )| {
-                                    Val::Tuple(vec![
-                                        Val::Str(form),
-                                        Val::Int(dest),
-                                        Val::Int(value),
-                                        Val::Bool(is_imm),
-                                        Val::Int(width),
-                                        Val::Str(jcc),
-                                        Val::Int(target),
-                                        Val::Int(len),
-                                    ])
-                                },
-                            )
-                            .collect(),
-                    ),
-                    Val::Int(body),
-                    Val::Int(join),
-                    Val::Int(nbytes),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn if_cond_text(
-        got: (String, i64, i64, bool, i64, String, i64, i64),
-        variables: &Bound<PyDict>,
-        prefix: &str,
-    ) -> Option<String> {
-        let mut vars = HashMap::with_capacity(variables.len());
-        for (key, value) in variables.iter() {
-            let off: i64 = key.extract().ok()?;
-            let pair: (String, String) = value.extract().ok()?;
-            vars.insert(off, pair);
-        }
-        twin::if_cond_text(got, &vars, prefix)
-    }
-
-    #[pyfunction]
-    fn long_expr_chain(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-        with_extra: bool,
-        span_set: &Bound<pyo3::types::PyAny>,
-        ret_of: &Bound<PyDict>,
-        params: &Bound<PyDict>,
-        results: &Bound<PyDict>,
-        entries: &Bound<PyDict>,
-        paragraph: i64,
-        body_start: i64,
-        cross_bytes: Option<&Bound<PyDict>>,
-    ) -> Option<Val> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        let fctx = if with_extra {
-            Some(funccall_ctx(
-                span_set,
-                ret_of,
-                params,
-                results,
-                entries,
-                paragraph,
-                body_start,
-                cross_bytes,
-            )?)
-        } else {
-            None
-        };
-        twin::long_expr_chain(&view.insns, index, &names, fctx.as_ref()).map(
-            |(dst, tree, len)| {
-                let dst_val = match dst {
-                    twin::LongDst::Global(off) => Val::Int(off),
-                    twin::LongDst::Far(disp) => Val::Tuple(vec![
-                        Val::Str("far".to_string()),
-                        Val::Int(disp),
-                    ]),
-                };
-                Val::Tuple(vec![dst_val, long_node_val(tree), Val::Int(len)])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn or_rung_text(
-        got: (String, i64, i64, bool, i64, String, i64, i64),
-        variables: &Bound<PyDict>,
-        prefix: &str,
-    ) -> Option<String> {
-        let mut vars = HashMap::with_capacity(variables.len());
-        for (key, value) in variables.iter() {
-            let off: i64 = key.extract().ok()?;
-            let pair: (String, String) = value.extract().ok()?;
-            vars.insert(off, pair);
-        }
-        twin::or_rung_text(got, &vars, prefix)
-    }
-
-    #[pyfunction]
-    fn repeat_exit_text(
-        got: (String, i64, i64, i64, String, i64, i64, i64),
-        variables: &Bound<PyDict>,
-        prefix: &str,
-    ) -> Option<String> {
-        let mut vars = HashMap::with_capacity(variables.len());
-        for (key, value) in variables.iter() {
-            let off: i64 = key.extract().ok()?;
-            let pair: (String, String) = value.extract().ok()?;
-            vars.insert(off, pair);
-        }
-        twin::repeat_exit_text(got, &vars, prefix)
-    }
-
-    #[pyfunction]
-    fn random_pushed_trunc_long(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-    ) -> Option<Val> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        twin::random_pushed_trunc_long(&view.insns, index, &names).map(
-            |(rf, signed, const0, const1, addend, is_add, len)| {
-                let ref_val = match rf {
-                    twin::TruncRef::Mem(off) => Val::Tuple(vec![
-                        Val::Str("mem".to_string()),
-                        Val::Int(off),
-                    ]),
-                    twin::TruncRef::FramePlus(disp) => Val::Tuple(vec![
-                        Val::Str("frame+".to_string()),
-                        Val::Int(disp),
-                    ]),
-                };
-                Val::Tuple(vec![
-                    ref_val,
-                    Val::Bool(signed),
-                    Val::Bytes(const0),
-                    Val::Bytes(const1),
-                    Val::Int(addend),
-                    Val::Bool(is_add),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    fn or_guard_val(guard: twin::OrGuard) -> Val {
-        match guard {
-            twin::OrGuard::Num((form, a, b, is_imm, width, jcc, target, len)) => {
-                Val::Tuple(vec![
-                    Val::Str(form),
-                    Val::Int(a),
-                    Val::Int(b),
-                    Val::Bool(is_imm),
-                    Val::Int(width),
-                    Val::Str(jcc),
-                    Val::Int(target),
-                    Val::Int(len),
-                ])
-            }
-            twin::OrGuard::Arith((op, a, b, c, jcc, target, len)) => Val::Tuple(vec![
-                Val::Str(op),
-                Val::Int(a),
-                Val::Int(b),
-                Val::Int(c),
-                Val::Str(jcc),
-                Val::Int(target),
-                Val::Int(len),
-            ]),
-            twin::OrGuard::Str((a, b, c, d, e)) => Val::Tuple(vec![
-                Val::Int(a),
-                Val::Int(b),
-                Val::Int(c),
-                Val::Int(d),
-                Val::Str(e),
-            ]),
-        }
-    }
-
-    #[pyfunction]
-    fn or_ands_chain(
-        view: &SpanView,
-        index: i64,
-        helpers: Option<&Bound<PyDict>>,
-    ) -> Option<Val> {
-        let mut names_map = HashMap::new();
-        if let Some(dict) = helpers {
-            for (key, value) in dict.iter() {
-                let off: i64 = key.extract().ok()?;
-                let name: String = value.getattr("name").ok()?.extract().ok()?;
-                names_map.insert(off, name);
-            }
-        }
-        let names_ref = if helpers.is_some() { Some(&names_map) } else { None };
-        twin::or_ands_chain(&view.insns, index, names_ref).map(
-            |(disjuncts, body, end, len)| {
-                Val::Tuple(vec![
-                    Val::List(
-                        disjuncts
-                            .into_iter()
-                            .map(|run| {
-                                Val::List(
-                                    run.into_iter()
-                                        .map(|(kind, got, role, len)| {
-                                            Val::Tuple(vec![
-                                                Val::Str(kind.to_string()),
-                                                or_guard_val(got),
-                                                Val::Str(role.to_string()),
-                                                Val::Int(len),
-                                            ])
-                                        })
-                                        .collect(),
-                                )
-                            })
-                            .collect(),
-                    ),
-                    Val::Int(body),
-                    Val::Int(end),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn or_chain(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-        local: bool,
-    ) -> Option<Val> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        twin::or_chain(&view.insns, index, &names, local).map(
-            |(disjuncts, head, target, len)| {
-                Val::Tuple(vec![
-                    Val::List(
-                        disjuncts
-                            .into_iter()
-                            .map(|(var, lit)| {
-                                Val::Tuple(vec![Val::Int(var), Val::Int(lit)])
-                            })
-                            .collect(),
-                    ),
-                    Val::Int(head),
-                    Val::Int(target),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    fn write_group_val(group: twin::WriteGroup) -> Val {
-        match group {
-            twin::WriteGroup::WordCall(target, args, width) => Val::Tuple(vec![
-                Val::Str("wordcall".to_string()),
-                Val::Int(target),
-                Val::Tuple(
-                    args.into_iter()
-                        .map(|(kind, count, start)| {
-                            Val::Tuple(vec![
-                                Val::Str(kind.to_string()),
-                                Val::Int(count),
-                                Val::Int(start),
-                            ])
-                        })
-                        .collect(),
-                ),
-                Val::Int(width),
-            ]),
-            twin::WriteGroup::FarParam(depth) => Val::Tuple(vec![
-                Val::Str("farparam".to_string()),
-                Val::Int(depth),
-            ]),
-            twin::WriteGroup::StrTable(space, ident, adjust, factor, base) => {
-                crate::m1::table_part_val(
-                    "table",
-                    (space, ident, adjust, factor, base),
-                )
-            }
-            twin::WriteGroup::RealTrunc(tag, (skind, sident), op, literal, width) => {
-                Val::Tuple(vec![
-                    Val::Str(tag),
-                    Val::Tuple(vec![Val::Str(skind), Val::Int(sident)]),
-                    Val::Str(op),
-                    Val::Bytes(literal),
-                    Val::Int(width),
-                ])
-            }
-            twin::WriteGroup::Str(seg, off) => Val::Tuple(vec![
-                Val::Str("str".to_string()),
-                Val::Str(seg),
-                Val::Int(off),
-            ]),
-            twin::WriteGroup::FarStr(space, ident, adjust, factor, base, field, wide) => {
-                Val::Tuple(vec![
-                    Val::Str("farstr".to_string()),
-                    Val::Str(space.to_string()),
-                    Val::Int(ident),
-                    Val::Int(adjust),
-                    Val::Int(factor),
-                    Val::Int(base),
-                    Val::Int(field),
-                    Val::Int(wide),
-                ])
-            }
-            twin::WriteGroup::TableField(
-                space,
-                ident,
-                adjust,
-                factor,
-                addbase,
-                fd,
-                width,
-                explicit,
-            ) => Val::Tuple(vec![
-                Val::Str("tablefield".to_string()),
-                Val::Str(space),
-                Val::Int(ident),
-                Val::Int(adjust),
-                Val::Int(factor),
-                addbase.map(Val::Int).unwrap_or(Val::None),
-                Val::Int(fd),
-                Val::Int(width),
-                Val::Int(explicit),
-            ]),
-            twin::WriteGroup::RecField(signed, inner, factor, disp, width, mult, wide) => {
-                Val::Tuple(vec![
-                    Val::Str("recfield".to_string()),
-                    Val::Bool(signed),
-                    Val::Tuple(vec![
-                        Val::Str("ifield".to_string()),
-                        scaled_inner_val(inner),
-                        Val::Int(factor),
-                        Val::Int(disp),
-                        Val::Int(width),
-                    ]),
-                    Val::Int(mult),
-                    Val::Int(wide),
-                ])
-            }
-            twin::WriteGroup::CharAt(space, ident, adjust) => Val::Tuple(vec![
-                Val::Str("charat".to_string()),
-                Val::Str(space.to_string()),
-                Val::Int(ident),
-                Val::Int(adjust),
-            ]),
-            twin::WriteGroup::Char(byte) => Val::Tuple(vec![
-                Val::Str("char".to_string()),
-                Val::Int(byte),
-            ]),
-            twin::WriteGroup::Long(off, width) => Val::Tuple(vec![
-                Val::Str("long".to_string()),
-                Val::Int(off),
-                Val::Int(width),
-            ]),
-            twin::WriteGroup::WordLong(off, width) => Val::Tuple(vec![
-                Val::Str("wordlong".to_string()),
-                Val::Int(off),
-                Val::Int(width),
-            ]),
-            twin::WriteGroup::ByteLong(space, ident, width) => Val::Tuple(vec![
-                Val::Str("bytelong".to_string()),
-                Val::Str(space),
-                Val::Int(ident),
-                Val::Int(width),
-            ]),
-            twin::WriteGroup::Cbw(off, width) => Val::Tuple(vec![
-                Val::Str("cbw".to_string()),
-                Val::Int(off),
-                Val::Int(width),
-            ]),
-            twin::WriteGroup::Lmul(into, long, width) => Val::Tuple(vec![
-                Val::Str("lmul".to_string()),
-                Val::Int(into),
-                Val::Int(long),
-                Val::Int(width),
-            ]),
-            twin::WriteGroup::RandSub(mem, constant, width) => Val::Tuple(vec![
-                Val::Str("randsub".to_string()),
-                Val::Int(mem),
-                Val::Int(constant),
-                Val::Int(width),
-            ]),
-            twin::WriteGroup::Llocal(depth, width) => Val::Tuple(vec![
-                Val::Str("llocal".to_string()),
-                Val::Int(depth),
-                Val::Int(width),
-            ]),
-            twin::WriteGroup::WordLocal(depth, width) => Val::Tuple(vec![
-                Val::Str("wordlocal".to_string()),
-                Val::Int(depth),
-                Val::Int(width),
-            ]),
-            twin::WriteGroup::IncMulSub(mem, mult, long, width) => Val::Tuple(vec![
-                Val::Str("incmulsub".to_string()),
-                Val::Int(mem),
-                Val::Int(mult),
-                Val::Int(long),
-                Val::Int(width),
-            ]),
-            twin::WriteGroup::Computed(node, width) => {
-                fn operand_val(op: twin::ComputedOperand) -> Val {
-                    Val::Tuple(vec![
-                        Val::Str(op.tag().to_string()),
-                        Val::Int(op.value()),
-                    ])
-                }
-                let base = match node {
-                    twin::ComputedValue::Shl(off) => Val::Tuple(vec![
-                        Val::Str("shl".to_string()),
-                        Val::Int(off),
-                    ]),
-                    twin::ComputedValue::Sub(l, r) => Val::Tuple(vec![
-                        Val::Str("sub".to_string()),
-                        operand_val(l),
-                        operand_val(r),
-                    ]),
-                    twin::ComputedValue::Add(l, r) => Val::Tuple(vec![
-                        Val::Str("add".to_string()),
-                        operand_val(l),
-                        operand_val(r),
-                    ]),
-                    twin::ComputedValue::Div1(l, r) => Val::Tuple(vec![
-                        Val::Str("div1".to_string()),
-                        operand_val(l),
-                        operand_val(r),
-                    ]),
-                    twin::ComputedValue::Shl4(off) => Val::Tuple(vec![
-                        Val::Str("shl4".to_string()),
-                        Val::Int(off),
-                    ]),
-                    twin::ComputedValue::Inc2(off) => Val::Tuple(vec![
-                        Val::Str("inc2".to_string()),
-                        Val::Int(off),
-                    ]),
-                    twin::ComputedValue::Mul(l, r, n) => Val::Tuple(vec![
-                        Val::Str("mul".to_string()),
-                        operand_val(l),
-                        operand_val(r),
-                        Val::Int(n),
-                    ]),
-                    twin::ComputedValue::Add4(l, r) => Val::Tuple(vec![
-                        Val::Str("add4".to_string()),
-                        operand_val(l),
-                        operand_val(r),
-                    ]),
-                    twin::ComputedValue::Div(l, r) => Val::Tuple(vec![
-                        Val::Str("div".to_string()),
-                        operand_val(l),
-                        operand_val(r),
-                    ]),
-                    twin::ComputedValue::DxSub(a, b, c) => Val::Tuple(vec![
-                        Val::Str("dxsub".to_string()),
-                        operand_val(a),
-                        operand_val(b),
-                        operand_val(c),
-                    ]),
-                    twin::ComputedValue::DxShl(a, b, c) => Val::Tuple(vec![
-                        Val::Str("dxshl".to_string()),
-                        operand_val(a),
-                        operand_val(b),
-                        operand_val(c),
-                    ]),
-                };
-                // `value + (width,)`: append the width element.
-                match base {
-                    Val::Tuple(mut items) => {
-                        items.push(Val::Int(width));
-                        Val::Tuple(items)
-                    }
-                    other => other,
-                }
-            }
-            twin::WriteGroup::LongStar(hexes) => Val::Tuple(vec![
-                Val::Str("long*".to_string()),
-                Val::Tuple(hexes.into_iter().map(Val::Str).collect()),
-            ]),
-            twin::WriteGroup::RealTruncX(pos, stop, width) => Val::Tuple(vec![
-                Val::Str("realtruncx".to_string()),
-                Val::Int(pos),
-                Val::Int(stop),
-                Val::Int(width),
-            ]),
-        }
-    }
-
-    #[pyfunction]
-    fn write_stmt(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-        call_spans: Option<&Bound<pyo3::types::PyAny>>,
-        call_rets: Option<&Bound<PyDict>>,
-        paragraph: Option<i64>,
-        cross_bytes: Option<&Bound<PyDict>>,
-    ) -> Option<Val> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        let mut spans_map = std::collections::HashSet::new();
-        if let Some(any) = call_spans {
-            spans_map = any
-                .extract()
-                .or_else(|_| {
-                    any.extract::<Vec<i64>>().map(|addrs| {
-                        addrs.into_iter().collect()
-                    })
-                })
-                .ok()?;
-        }
-        let mut rets_map = HashMap::new();
-        if let Some(dict) = call_rets {
-            for (key, value) in dict.iter() {
-                let addr: i64 = key.extract().ok()?;
-                let count: i64 = value.extract().ok()?;
-                rets_map.insert(addr, count);
-            }
-        }
-        let mut cross_map = None;
-        if let Some(dict) = cross_bytes {
-            let mut inner = HashMap::with_capacity(dict.len());
-            for (key, value) in dict.iter() {
-                let addr: i64 = key.extract().ok()?;
-                let count: i64 = value.extract().ok()?;
-                inner.insert(addr, count);
-            }
-            cross_map = Some(inner);
-        }
-        let spans_ref = if call_spans.is_some() { Some(&spans_map) } else { None };
-        let rets_ref = if call_rets.is_some() { Some(&rets_map) } else { None };
-        twin::write_stmt(
-            &view.insns,
-            index,
-            &names,
-            spans_ref,
-            rets_ref,
-            paragraph,
-            cross_map.as_ref(),
-        )
-        .map(|(file_off, groups, is_writeln, len)| {
-            Val::Tuple(vec![
-                Val::Int(file_off),
-                Val::Tuple(groups.into_iter().map(write_group_val).collect()),
-                Val::Bool(is_writeln),
-                Val::Int(len),
-            ])
-        })
-    }
-
-    #[pyfunction]
-    fn long_cond(view: &SpanView, index: i64) -> Option<Val> {
-        twin::long_cond(&view.insns, index).map(
-            |(form, lo, value, is_imm, width, op, past, len)| {
-                Val::Tuple(vec![
-                    Val::Str(form),
-                    Val::Int(lo),
-                    Val::Int(value),
-                    Val::Bool(is_imm),
-                    Val::Int(width),
-                    Val::Str(op),
-                    Val::Int(past),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn longexpr_funccall(
-        view: &SpanView,
-        pos: i64,
-        helpers: &Bound<PyDict>,
-        span_set: &Bound<pyo3::types::PyAny>,
-        ret_of: &Bound<PyDict>,
-        params: &Bound<PyDict>,
-        results: &Bound<PyDict>,
-        entries: &Bound<PyDict>,
-        paragraph: i64,
-        body_start: i64,
-        cross_bytes: Option<&Bound<PyDict>>,
-    ) -> Option<Val> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        let fctx = funccall_ctx(
-            span_set,
-            ret_of,
-            params,
-            results,
-            entries,
-            paragraph,
-            body_start,
-            cross_bytes,
-        )?;
-        twin::longexpr_funccall(&view.insns, pos, &names, &fctx).map(
-            |(node, len)| Val::Tuple(vec![long_node_val(node), Val::Int(len)]),
-        )
-    }
-
-    #[pyfunction]
-    fn str_eq_cmp(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-        local: bool,
-        system_seg: Option<i64>,
-    ) -> Option<Val> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        twin::str_eq_cmp(&view.insns, index, &names, local, system_seg).map(
-            |(var, lit, target, len, cond)| {
-                Val::Tuple(vec![
-                    Val::Int(var),
-                    Val::Int(lit),
-                    Val::Int(target),
-                    Val::Int(len),
-                    Val::Str(cond.to_string()),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn random_two_call(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-    ) -> Option<Val> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        twin::random_two_call(&view.insns, index, &names).map(
-            |((k1, v1, a1), (k2, v2, a2), op, len)| {
-                Val::Tuple(vec![
-                    Val::Tuple(vec![
-                        Val::Str(k1.to_string()),
-                        Val::Int(v1),
-                        Val::Int(a1),
-                    ]),
-                    Val::Tuple(vec![
-                        Val::Str(k2.to_string()),
-                        Val::Int(v2),
-                        Val::Int(a2),
-                    ]),
-                    Val::Str(op.to_string()),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn real_trunc_group(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-    ) -> Option<Val> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        twin::real_trunc_group(&view.insns, index, &names).map(
-            |((tag, (skind, sident), op, literal, width), len)| {
-                Val::Tuple(vec![
-                    Val::Tuple(vec![
-                        Val::Str(tag),
-                        Val::Tuple(vec![
-                            Val::Str(skind),
-                            Val::Int(sident),
-                        ]),
-                        Val::Str(op),
-                        Val::Bytes(literal),
-                        Val::Int(width),
-                    ]),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn read_int_call(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-    ) -> Option<Val> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        twin::read_int_call(&view.insns, index, &names).map(
-            |(file, (space, ident), terminator, len)| {
-                Val::Tuple(vec![
-                    Val::Int(file),
-                    Val::Tuple(vec![
-                        Val::Str(space.to_string()),
-                        Val::Int(ident),
-                    ]),
-                    Val::Bool(terminator),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn read_char_call(
-        view: &SpanView,
-        index: i64,
-        helpers: &Bound<PyDict>,
-    ) -> Option<Val> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String = value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        twin::read_char_call(&view.insns, index, &names).map(
-            |(file, (space, ident), terminator, len)| {
-                Val::Tuple(vec![
-                    Val::Int(file),
-                    Val::Tuple(vec![
-                        Val::Str(space.to_string()),
-                        Val::Int(ident),
-                    ]),
-                    Val::Bool(terminator),
-                    Val::Int(len),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn check_then_else_body(
-        view: &SpanView,
-        pos: i64,
-        nhdr: i64,
-        else_start: i64,
-        body_end: i64,
-        by_addr: &Bound<PyDict>,
-        label_addrs: &Bound<pyo3::types::PyAny>,
-        jumpers: &Bound<PyDict>,
-        exit_ok: bool,
-    ) -> Option<Val> {
-        let mut addr_map = HashMap::with_capacity(by_addr.len());
-        for (key, value) in by_addr.iter() {
-            let addr: i64 = key.extract().ok()?;
-            let idx: i64 = value.extract().ok()?;
-            addr_map.insert(addr, idx);
-        }
-        let label_set: std::collections::HashSet<i64> = label_addrs
-            .extract()
-            .or_else(|_| {
-                label_addrs
-                    .extract::<Vec<i64>>()
-                    .map(|addrs| addrs.into_iter().collect())
-            })
-            .ok()?;
-        let mut jumper_map = HashMap::with_capacity(jumpers.len());
-        for (key, value) in jumpers.iter() {
-            let addr: i64 = key.extract().ok()?;
-            let origins: Vec<i64> = value.extract().ok()?;
-            jumper_map.insert(addr, origins);
-        }
-        twin::check_then_else_body(
-            &view.insns,
-            pos,
-            nhdr,
-            else_start,
-            body_end,
-            &addr_map,
-            &label_set,
-            &jumper_map,
-            exit_ok,
-        )
-        .map(|(fall, trail, els, stop)| {
-            Val::Tuple(vec![
-                Val::Int(fall),
-                Val::Int(trail),
-                Val::Int(els),
-                Val::Int(stop),
-            ])
-        })
-    }
-
-    pub fn register(m: &Bound<PyModule>) -> PyResult<()> {
-        m.add_function(wrap_pyfunction!(probe_long_jcc, m)?)?;
-        m.add_function(wrap_pyfunction!(push_acc, m)?)?;
-        m.add_function(wrap_pyfunction!(pop_arg, m)?)?;
-        m.add_function(wrap_pyfunction!(bp_operands, m)?)?;
-        m.add_function(wrap_pyfunction!(value_operand, m)?)?;
-        m.add_function(wrap_pyfunction!(array_element, m)?)?;
-        m.add_function(wrap_pyfunction!(long_imm, m)?)?;
-        m.add_function(wrap_pyfunction!(param_slot_name, m)?)?;
-        m.add_function(wrap_pyfunction!(char_literal, m)?)?;
-        m.add_function(wrap_pyfunction!(reg_zero, m)?)?;
-        m.add_function(wrap_pyfunction!(wordmul_text, m)?)?;
-        m.add_function(wrap_pyfunction!(probe_boolean_call, m)?)?;
-        m.add_function(wrap_pyfunction!(probe_word_index_load, m)?)?;
-        m.add_function(wrap_pyfunction!(real_prec, m)?)?;
-        m.add_function(wrap_pyfunction!(probe_byte_const_assign, m)?)?;
-        m.add_function(wrap_pyfunction!(upcase_text, m)?)?;
-        m.add_function(wrap_pyfunction!(probe_byte_index_load, m)?)?;
-        m.add_function(wrap_pyfunction!(file_argument, m)?)?;
-        m.add_function(wrap_pyfunction!(probe_ifield_mul_consumer, m)?)?;
-        m.add_function(wrap_pyfunction!(probe_block_abs_ptr, m)?)?;
-        m.add_function(wrap_pyfunction!(leaf_prec, m)?)?;
-        m.add_function(wrap_pyfunction!(walk_stop, m)?)?;
-        m.add_function(wrap_pyfunction!(probe_far_slot_ptr_load, m)?)?;
-        m.add_function(wrap_pyfunction!(wordsub_text, m)?)?;
-        m.add_function(wrap_pyfunction!(probe_shortenable_jump, m)?)?;
-        m.add_function(wrap_pyfunction!(long_wordside_leaf, m)?)?;
-        m.add_function(wrap_pyfunction!(byte_load, m)?)?;
-        m.add_function(wrap_pyfunction!(probe_long_fold_side, m)?)?;
-        m.add_function(wrap_pyfunction!(width_at, m)?)?;
-        m.add_function(wrap_pyfunction!(byteexpr_text, m)?)?;
-        m.add_function(wrap_pyfunction!(record_slot_vote, m)?)?;
-        m.add_function(wrap_pyfunction!(arith_operand, m)?)?;
-        m.add_function(wrap_pyfunction!(probe_const_word_push, m)?)?;
-        m.add_function(wrap_pyfunction!(probe_fill_value_word, m)?)?;
-        m.add_function(wrap_pyfunction!(long_constside_leaf, m)?)?;
-        m.add_function(wrap_pyfunction!(pas_string_parts, m)?)?;
-        m.add_function(wrap_pyfunction!(string_chain_levels, m)?)?;
-        m.add_function(wrap_pyfunction!(frame_temp_bytes, m)?)?;
-        m.add_function(wrap_pyfunction!(len_cond, m)?)?;
-        m.add_function(wrap_pyfunction!(arith_guard_text, m)?)?;
-        m.add_function(wrap_pyfunction!(layout_lo, m)?)?;
-        m.add_function(wrap_pyfunction!(probe_move_count_word, m)?)?;
-        m.add_function(wrap_pyfunction!(result_temp_bytes, m)?)?;
-        m.add_function(wrap_pyfunction!(probe_byte_add_word, m)?)?;
-        m.add_function(wrap_pyfunction!(probe_frame_byte_const, m)?)?;
-        m.add_function(wrap_pyfunction!(probe_randomize_call, m)?)?;
-        m.add_function(wrap_pyfunction!(word_zero_assign, m)?)?;
-        m.add_function(wrap_pyfunction!(probe_block_mem_ptr, m)?)?;
-        m.add_function(wrap_pyfunction!(reg_load, m)?)?;
-        m.add_function(wrap_pyfunction!(probe_byte_copy, m)?)?;
-        m.add_function(wrap_pyfunction!(fold_call, m)?)?;
-        m.add_function(wrap_pyfunction!(self_op_cell, m)?)?;
-        m.add_function(wrap_pyfunction!(probe_frame_word_const, m)?)?;
-        m.add_function(wrap_pyfunction!(probe_real_const_triple, m)?)?;
-        m.add_function(wrap_pyfunction!(bytefed_cond, m)?)?;
-        m.add_function(wrap_pyfunction!(probe_word_copy, m)?)?;
-        m.add_function(wrap_pyfunction!(case_test, m)?)?;
-        m.add_function(wrap_pyfunction!(probe_string_ptr_arm, m)?)?;
-        m.add_function(wrap_pyfunction!(probe_les_ptr_load, m)?)?;
-        m.add_function(wrap_pyfunction!(probe_long_paramside_leaf, m)?)?;
-        m.add_function(wrap_pyfunction!(probe_widened_minteger, m)?)?;
-        m.add_function(wrap_pyfunction!(probe_word_shr_div_assign, m)?)?;
-        m.add_function(wrap_pyfunction!(long_byteprod_leaf, m)?)?;
-        m.add_function(wrap_pyfunction!(probe_long_div_assign, m)?)?;
-        m.add_function(wrap_pyfunction!(probe_upcase_indexed_assign, m)?)?;
-        m.add_function(wrap_pyfunction!(arith_cond_text, m)?)?;
-        m.add_function(wrap_pyfunction!(probe_word_sub_byte_assign, m)?)?;
-        m.add_function(wrap_pyfunction!(byte_expr_word, m)?)?;
-        m.add_function(wrap_pyfunction!(random_add_call, m)?)?;
-        m.add_function(wrap_pyfunction!(byte_arith_test, m)?)?;
-        m.add_function(wrap_pyfunction!(random_sub_call, m)?)?;
-        m.add_function(wrap_pyfunction!(word_arith_assign, m)?)?;
-        m.add_function(wrap_pyfunction!(repeat_cond_end, m)?)?;
-        m.add_function(wrap_pyfunction!(arith_test, m)?)?;
-        m.add_function(wrap_pyfunction!(val_store, m)?)?;
-        m.add_function(wrap_pyfunction!(num_cond, m)?)?;
-        m.add_function(wrap_pyfunction!(and_head, m)?)?;
-        m.add_function(wrap_pyfunction!(expr_text, m)?)?;
-        m.add_function(wrap_pyfunction!(widen_operand, m)?)?;
-        m.add_function(wrap_pyfunction!(probe_byte_self_arith, m)?)?;
-        m.add_function(wrap_pyfunction!(probe_upcase_assign, m)?)?;
-        m.add_function(wrap_pyfunction!(near_call_pair, m)?)?;
-        m.add_function(wrap_pyfunction!(probe_dword_copy, m)?)?;
-        m.add_function(wrap_pyfunction!(probe_word_mod_assign, m)?)?;
-        m.add_function(wrap_pyfunction!(probe_byte_counter_load, m)?)?;
-        m.add_function(wrap_pyfunction!(local_cmp_cond, m)?)?;
-        m.add_function(wrap_pyfunction!(probe_random_index_use, m)?)?;
-        m.add_function(wrap_pyfunction!(probe_word_div_assign, m)?)?;
-        m.add_function(wrap_pyfunction!(probe_random_word_sink, m)?)?;
-        m.add_function(wrap_pyfunction!(probe_plaintable_byte_arm, m)?)?;
-        m.add_function(wrap_pyfunction!(probe_word_sub_mul_assign, m)?)?;
-        m.add_function(wrap_pyfunction!(bare_string_mnemonic, m)?)?;
-        m.add_function(wrap_pyfunction!(strip_bare_ptr, m)?)?;
-        m.add_function(wrap_pyfunction!(long_cmp, m)?)?;
-        m.add_function(wrap_pyfunction!(probe_index_di_load, m)?)?;
-        m.add_function(wrap_pyfunction!(ptr_byte_store, m)?)?;
-        m.add_function(wrap_pyfunction!(far_slot_store, m)?)?;
-        m.add_function(wrap_pyfunction!(long_helpcall_leaf, m)?)?;
-        m.add_function(wrap_pyfunction!(probe_assign_file_depth, m)?)?;
-        m.add_function(wrap_pyfunction!(assign_variable_call, m)?)?;
-        m.add_function(wrap_pyfunction!(close_call_unchecked, m)?)?;
-        m.add_function(wrap_pyfunction!(probe_data_symbol_text, m)?)?;
-        m.add_function(wrap_pyfunction!(probe_index_counter_load, m)?)?;
-        m.add_function(wrap_pyfunction!(read_frame_array_call, m)?)?;
-        m.add_function(wrap_pyfunction!(block_far_ptr, m)?)?;
-        m.add_function(wrap_pyfunction!(move_buf_ptr, m)?)?;
-        m.add_function(wrap_pyfunction!(ptr_table_byte_store, m)?)?;
-        m.add_function(wrap_pyfunction!(ptr_table_empty_cmp, m)?)?;
-        m.add_function(wrap_pyfunction!(read_bare_call, m)?)?;
-        m.add_function(wrap_pyfunction!(close_call, m)?)?;
-        m.add_function(wrap_pyfunction!(far_field_dest, m)?)?;
-        m.add_function(wrap_pyfunction!(byte_counter_load_adjust, m)?)?;
-        m.add_function(wrap_pyfunction!(probe_assign_local_call, m)?)?;
-        m.add_function(wrap_pyfunction!(probe_widened_byteprod, m)?)?;
-        m.add_function(wrap_pyfunction!(probe_assign_call, m)?)?;
-        m.add_function(wrap_pyfunction!(and_chain, m)?)?;
-        m.add_function(wrap_pyfunction!(read_local_call, m)?)?;
-        m.add_function(wrap_pyfunction!(ptr_str_assign, m)?)?;
-        m.add_function(wrap_pyfunction!(check_then_body, m)?)?;
-        m.add_function(wrap_pyfunction!(ptr_str_source, m)?)?;
-        m.add_function(wrap_pyfunction!(readln_frame_array_call, m)?)?;
-        m.add_function(wrap_pyfunction!(read_str_local_call, m)?)?;
-        m.add_function(wrap_pyfunction!(readln_local_call, m)?)?;
-        m.add_function(wrap_pyfunction!(repeat_bool_end, m)?)?;
-        m.add_function(wrap_pyfunction!(read_str_call, m)?)?;
-        m.add_function(wrap_pyfunction!(repeat_bool_far_end, m)?)?;
-        m.add_function(wrap_pyfunction!(fillchar_call, m)?)?;
-        m.add_function(wrap_pyfunction!(move_call, m)?)?;
-        m.add_function(wrap_pyfunction!(readln_farparam_call, m)?)?;
-        m.add_function(wrap_pyfunction!(readln_call, m)?)?;
-        m.add_function(wrap_pyfunction!(far_slot_write_group, m)?)?;
-        m.add_function(wrap_pyfunction!(scaled_index, m)?)?;
-        m.add_function(wrap_pyfunction!(goto_cond, m)?)?;
-        m.add_function(wrap_pyfunction!(read_str_farfield_call, m)?)?;
-        m.add_function(wrap_pyfunction!(check_then_else_body, m)?)?;
-        m.add_function(wrap_pyfunction!(scaled_word_mul, m)?)?;
-        m.add_function(wrap_pyfunction!(reset_rewrite_unchecked, m)?)?;
-        m.add_function(wrap_pyfunction!(probe_str_expr_threaded_copyfn, m)?)?;
-        m.add_function(wrap_pyfunction!(str_expr_threaded_append, m)?)?;
-        m.add_function(wrap_pyfunction!(reset_rewrite_call, m)?)?;
-        m.add_function(wrap_pyfunction!(str_const_assign, m)?)?;
-        m.add_function(wrap_pyfunction!(str_charelem_cmp, m)?)?;
-        m.add_function(wrap_pyfunction!(repeat_cond_or_end, m)?)?;
-        m.add_function(wrap_pyfunction!(reset_rewrite_sized_call, m)?)?;
-        m.add_function(wrap_pyfunction!(random_byte_self_op, m)?)?;
-        m.add_function(wrap_pyfunction!(read_int_plaintable_call, m)?)?;
-        m.add_function(wrap_pyfunction!(read_int_wordcell_call, m)?)?;
-        m.add_function(wrap_pyfunction!(indexed_str_assign, m)?)?;
-        m.add_function(wrap_pyfunction!(random_int_self_op, m)?)?;
-        m.add_function(wrap_pyfunction!(read_char_call, m)?)?;
-        m.add_function(wrap_pyfunction!(string_op_text, m)?)?;
-        m.add_function(wrap_pyfunction!(probe_word_const_assign, m)?)?;
-        m.add_function(wrap_pyfunction!(trivial_arg_text, m)?)?;
-        m.add_function(wrap_pyfunction!(str_expr_calldef, m)?)?;
-        m.add_function(wrap_pyfunction!(str_pair_cmp, m)?)?;
-        m.add_function(wrap_pyfunction!(probe_writeln_call, m)?)?;
-        m.add_function(wrap_pyfunction!(word_table_idx_cmp, m)?)?;
-        m.add_function(wrap_pyfunction!(sweep_table_uses, m)?)?;
-        m.add_function(wrap_pyfunction!(val_call, m)?)?;
-        m.add_function(wrap_pyfunction!(write_mixed_call, m)?)?;
-        m.add_function(wrap_pyfunction!(read_str_tablecell_call, m)?)?;
-        m.add_function(wrap_pyfunction!(write_int_plaintable_call, m)?)?;
-        m.add_function(wrap_pyfunction!(param_copy_sequence, m)?)?;
-        m.add_function(wrap_pyfunction!(random_arith_tail, m)?)?;
-        m.add_function(wrap_pyfunction!(read_int_call, m)?)?;
-        m.add_function(wrap_pyfunction!(pas_text, m)?)?;
-        m.add_function(wrap_pyfunction!(long_const_assign, m)?)?;
-        m.add_function(wrap_pyfunction!(str_expr_append_calldef, m)?)?;
-        m.add_function(wrap_pyfunction!(param_copy_prologue, m)?)?;
-        m.add_function(wrap_pyfunction!(str_callres_cmp, m)?)?;
-        m.add_function(wrap_pyfunction!(db_note, m)?)?;
-        m.add_function(wrap_pyfunction!(basm, m)?)?;
-        m.add_function(wrap_pyfunction!(form_db_reason, m)?)?;
-        m.add_function(wrap_pyfunction!(seek_const_call, m)?)?;
-        m.add_function(wrap_pyfunction!(delete_call, m)?)?;
-        m.add_function(wrap_pyfunction!(sweep_table_bounds, m)?)?;
-        m.add_function(wrap_pyfunction!(read_int_tablecell_call, m)?)?;
-        m.add_function(wrap_pyfunction!(long_arith_assign, m)?)?;
-        m.add_function(wrap_pyfunction!(expr_store_assign, m)?)?;
-        m.add_function(wrap_pyfunction!(real_trunc_group, m)?)?;
-        m.add_function(wrap_pyfunction!(random_head, m)?)?;
-        m.add_function(wrap_pyfunction!(long_random_leaf, m)?)?;
-        m.add_function(wrap_pyfunction!(stashed_random, m)?)?;
-        m.add_function(wrap_pyfunction!(far_slot_random, m)?)?;
-        m.add_function(wrap_pyfunction!(random_call, m)?)?;
-        m.add_function(wrap_pyfunction!(random_call_push, m)?)?;
-        m.add_function(wrap_pyfunction!(random_cond_cmp, m)?)?;
-        m.add_function(wrap_pyfunction!(random_divmod, m)?)?;
-        m.add_function(wrap_pyfunction!(random_feed_trunc, m)?)?;
-        m.add_function(wrap_pyfunction!(random_frame_call, m)?)?;
-        m.add_function(wrap_pyfunction!(random_rev_sub, m)?)?;
-        m.add_function(wrap_pyfunction!(random_seed_store, m)?)?;
-        m.add_function(wrap_pyfunction!(random_two_call, m)?)?;
-        m.add_function(wrap_pyfunction!(long_random_assign, m)?)?;
-        m.add_function(wrap_pyfunction!(long_sub_call_assign, m)?)?;
-        m.add_function(wrap_pyfunction!(long_sub_random_assign, m)?)?;
-        m.add_function(wrap_pyfunction!(sweep_byte_uses, m)?)?;
-        m.add_function(wrap_pyfunction!(block_transfer_call, m)?)?;
-        m.add_function(wrap_pyfunction!(case_chain, m)?)?;
-        m.add_function(wrap_pyfunction!(str_expr_chain, m)?)?;
-        m.add_function(wrap_pyfunction!(str_eq_cmp, m)?)?;
-        m.add_function(wrap_pyfunction!(str_idx_char_cmp, m)?)?;
-        m.add_function(wrap_pyfunction!(computed_value, m)?)?;
-        m.add_function(wrap_pyfunction!(repeat_cond_near_end, m)?)?;
-        m.add_function(wrap_pyfunction!(trivial_call, m)?)?;
-        m.add_function(wrap_pyfunction!(num_or_chain, m)?)?;
-        m.add_function(wrap_pyfunction!(if_cond_text, m)?)?;
-        m.add_function(wrap_pyfunction!(long_expr_chain, m)?)?;
-        m.add_function(wrap_pyfunction!(longexpr_funccall, m)?)?;
-        m.add_function(wrap_pyfunction!(or_rung_text, m)?)?;
-        m.add_function(wrap_pyfunction!(repeat_exit_text, m)?)?;
-        m.add_function(wrap_pyfunction!(random_pushed_trunc_long, m)?)?;
-        m.add_function(wrap_pyfunction!(or_ands_chain, m)?)?;
-        m.add_function(wrap_pyfunction!(or_chain, m)?)?;
-        m.add_function(wrap_pyfunction!(long_cond, m)?)?;
-        m.add_function(wrap_pyfunction!(write_stmt, m)?)?;
-        Ok(())
-    }
-}
-
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 #[test]
 fn a_jump_with_a_word_is_needless_where_a_byte_reaches() {
     let jump = |distance: i16| {

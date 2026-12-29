@@ -2,15 +2,11 @@
 
 ## Implementation
 
-Standalone Rust (`tpdecomp/src/`, `--no-default-features`) is the only
-decompiler under active development. Implement features, fixes and
-regression tests there and in the native Rust test suite.
-
-The Python decompiler and its extension bindings are legacy references.
-Leave them unchanged unless explicitly requested. Use comparisons to
-investigate possible regressions. Preserve stronger Rust recovery and
-judge correctness against the input and compiler evidence. Python remains
-available for probes, test drivers and analysis.
+The decompiler is written in Rust (`tpdecomp/src/`). Implement features,
+fixes and regression tests there and in the Rust test suite. Judge
+correctness against the input and compiler evidence. Python is only for
+probes, test drivers and analysis. The original Python decompiler ended
+with the tag `last-python`.
 
 ## Docs
 
@@ -49,7 +45,7 @@ spelled out in the shipped file, and one README line.
 ## Generality
 
 This is a general-use Turbo Pascal decompiler for arbitrary
-applications. Shipped code (`tpdecomp/`, `de.py`) names only
+applications. Shipped code (`tpdecomp/`) names only
 compiler concepts (units, segments, helpers, offsets as
 structural roles); specific applications, binaries, and their
 concrete offsets, paragraphs, or segments belong in `tests/`
@@ -73,7 +69,7 @@ smallest program that shows the point. State the compiler fact itself
 in the code comment, test or log entry that relies on it. A program
 that meets neither condition is not kept.
 
-Older entries of `docs/` and Python comments name scripts in
+Older entries of `docs/` and code comments name scripts in
 `probes/py/`. That archive ended with commit 2518cb6:
 `git show 2518cb6:probes/py/<name>.py`. A few names were never
 committed. `corpus/synthetic/probes/INDEX.tsv` lists the scripts that

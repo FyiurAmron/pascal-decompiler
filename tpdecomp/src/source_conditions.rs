@@ -193,7 +193,7 @@ pub(crate) fn drop_blocks(sources: &mut IndexMap<String, String>, width: usize, 
     }
 }
 
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

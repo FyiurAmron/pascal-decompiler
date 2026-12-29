@@ -636,6 +636,6 @@ impl Engine {
     }
 }
 
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 #[path = "../../tests/native_helpers/matrix_calls.rs"]
 mod tests;

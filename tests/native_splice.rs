@@ -1,5 +1,3 @@
-#![cfg(not(feature = "python"))]
-
 use tpdecomp_rs::model::ParamSlotMirror;
 use tpdecomp_rs::pre_entry_text::{splice_pre_entry_spans, PreEntryCandidate, PreEntryShell};
 use tpdecomp_rs::s4::MirrorLine;

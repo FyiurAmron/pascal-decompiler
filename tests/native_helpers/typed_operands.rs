@@ -17,7 +17,6 @@ fn longint_argument_shapes() {
     let probe = ProbeCtx {
         cross_bytes: Some([(key, 4)].into()),
         helper_names: Default::default(), span_starts: Default::default(), ret_bytes: Default::default(),
-        helpers_id: 0, starts_id: 0, ret_id: 0, cross_id: None,
     };
     assert_eq!(m1::call_with_args(&body, &probe, 0, None, false, 0), Some((key, vec![("long", 2, 0)], 11)));
     let names = [(0x58ac, ("G58AC".into(), "integer".into()))].into();

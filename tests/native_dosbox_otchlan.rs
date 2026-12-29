@@ -1,5 +1,3 @@
-#![cfg(not(feature = "python"))]
-
 #[path = "native_helpers/otchlan.rs"]
 mod otchlan;
 
@@ -110,7 +108,7 @@ mod crt {
     fn provided_build() -> &'static DirectBuild {
         static PROVIDED: OnceLock<DirectBuild> = OnceLock::new();
         PROVIDED.get_or_init(|| {
-            // Match Python's workdir_files + compile_make: the provided Crt
+            // The provided Crt
             // replaces stock Crt in the library and shadows its audit OBJ.
             let build = build();
             let sources = build.sources();
@@ -394,7 +392,7 @@ mod crt {
     #[test]
     #[ignore = "requires Turbo Pascal 7.01 and a DOS emulator"]
     fn otchlan_minted_tpu_links_standalone() {
-        // The Python reference builds with workdir_files, which already
+        // The build already
         // supplies Crt.TPU and replaces the Crt image in TURBO.TPL.
         let direct = provided_build();
         let tpu = &direct.output["Crt.TPU"];

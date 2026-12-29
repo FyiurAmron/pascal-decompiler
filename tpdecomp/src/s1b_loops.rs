@@ -114,7 +114,7 @@ fn unchecked_eof_and_byte_limit_need_the_same_near_exit() {
     assert_eq!(e.found.conds[&0], (159, "  while not Eof(F) and (I < 200) do".into(), 28));
 }
 
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 #[test]
 fn binary_eof_loop_with_a_far_byte_counter() {
     let image = &include_bytes!("../../corpus/DIGIWARR.EXE")[0x14f0..];

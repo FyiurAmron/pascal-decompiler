@@ -1,14 +1,9 @@
 //! Read public code symbols from a Turbo Pascal /GD linker MAP file.
-//!
-//! Twin of `mapfile.py` (that file is deleted; this is the
-//! only copy).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
 use indexmap::IndexMap;
-#[cfg(feature = "python")]
-use pyo3::prelude::*;
 use regex::Regex;
 
 fn segment_re() -> &'static Regex {
@@ -57,36 +52,12 @@ pub(crate) fn place_main_prefix(
     }).collect::<Vec<_>>().join("\r\n")
 }
 
-#[cfg_attr(feature = "python", pyclass(module = "tpdecomp.tpdecomp_rs", get_all))]
 #[derive(Debug, Clone)]
 pub struct LinkMap {
     // The ledger pairs case-insensitive duplicates with the first MAP row.
     pub segments: IndexMap<i64, String>,
     pub publics: HashMap<(i64, i64), String>,
     pub empty: HashMap<String, i64>,
-}
-
-#[cfg(feature = "python")]
-#[pymethods]
-impl LinkMap {
-    #[new]
-    #[pyo3(signature = (segments, publics, empty=None))]
-    pub fn new(
-        segments: IndexMap<i64, String>,
-        publics: HashMap<(i64, i64), String>,
-        empty: Option<HashMap<String, i64>>,
-    ) -> Self {
-        LinkMap {
-            segments,
-            publics,
-            empty: empty.unwrap_or_default(),
-        }
-    }
-
-    #[pyo3(name = "resolve")]
-    fn py_resolve(&self, segment: i64, offset: i64) -> Option<(String, String)> {
-        self.resolve(segment, offset)
-    }
 }
 
 impl LinkMap {
@@ -179,79 +150,4 @@ pub fn parse_map_text(text: &str) -> Result<LinkMap, std::num::ParseIntError> {
         publics,
         empty,
     })
-}
-
-#[cfg(feature = "python")]
-pub mod bridge {
-    use pyo3::prelude::*;
-    use pyo3::types::{PyBytes, PyString};
-
-    /// Twin probe of `mapfile.parse_map` (bytes or str in).
-    #[pyfunction]
-    fn parse_map(data: &Bound<PyAny>) -> PyResult<super::LinkMap> {
-        let parsed = if let Ok(bytes) = data.cast::<PyBytes>() {
-            let text: String =
-                bytes.as_bytes().iter().map(|b| *b as char).collect();
-            super::parse_map_text(&text)
-        } else {
-            let text: &str = data.cast::<PyString>()?.to_str()?;
-            super::parse_map_text(text)
-        };
-        parsed.map_err(|err| pyo3::exceptions::PyValueError::new_err(err.to_string()))
-    }
-
-    /// Unpack one 2-tuple with exact errors.
-    fn unpack_pair<'py>(
-        item: &Bound<'py, PyAny>,
-    ) -> PyResult<[Bound<'py, PyAny>; 2]> {
-        let parts = crate::tpu::unpack_exact(item, 2)?;
-        Ok([parts[0].clone(), parts[1].clone()])
-    }
-
-    /// `mapfile.LinkMap.resolve` twin: (unit, symbol) at an address.
-    #[pyfunction(name = "linkmap_resolve")]
-    fn linkmap_resolve_twin(
-        py: Python<'_>,
-        slf: &Bound<PyAny>,
-        segment: &Bound<PyAny>,
-        offset: &Bound<PyAny>,
-    ) -> PyResult<Py<PyAny>> {
-        let unit = slf
-            .getattr("segments")?
-            .call_method1("get", (segment,))?;
-        let key = pyo3::types::PyTuple::new(py, [segment, offset])?;
-        let symbol = slf
-            .getattr("publics")?
-            .call_method1("get", (key,))?;
-        if !unit.is_truthy()? || !symbol.is_truthy()? {
-            return Ok(py.None());
-        }
-        let matches = pyo3::types::PySet::empty(py)?;
-        for item in slf.getattr("publics")?.call_method0("items")?.try_iter()? {
-            let item = item?;
-            let pair = unpack_pair(&item)?;
-            let seg = unpack_pair(&pair[0])?;
-            if slf.getattr("segments")?.contains(&seg[0])?
-                && pair[1].call_method0("lower")?.eq(symbol
-                    .call_method0("lower")?)?
-            {
-                matches.add(pyo3::types::PyTuple::new(
-                    py,
-                    [seg[0].clone(), pair[1].call_method0("lower")?],
-                )?)?;
-            }
-        }
-        if matches.len() == 1 {
-            let out = pyo3::types::PyTuple::new(py, [unit, symbol])?;
-            return Ok(out.into_any().unbind());
-        }
-        Ok(py.None())
-    }
-
-    pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-        m.add_class::<super::LinkMap>()?;
-        m.add_function(wrap_pyfunction!(parse_map, m)?)?;
-        m.add_function(wrap_pyfunction!(linkmap_resolve_twin, m)?)?;
-        Ok(())
-    }
 }

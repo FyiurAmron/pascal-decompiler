@@ -1,5 +1,3 @@
-#![cfg(not(feature = "python"))]
-
 #[test]
 fn version_specific_glue_shapes() {
     use tpdecomp_rs::exe::{decode_main, split_main};
@@ -83,16 +81,6 @@ fn word_const_assign_battery() {
         };
         assert_eq!(word_const_assign(&insn), expected, "{insn:?}");
     };
-    if let Some(path) = std::env::var_os("TPDECOMP_TEST_NATIVE_ORACLE") {
-        type Case = (Vec<u8>, String, i64, bool, Option<(i64, i64)>);
-        let cases: Vec<Case> = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-        assert_eq!(cases.len(), 12);
-        for (raw, mnemonic, id, reloc, expected) in cases {
-            assert_case(raw, &mnemonic, id, reloc, expected);
-        }
-        return;
-    }
-
     for (raw, mnemonic, id, reloc, expected) in [
         (b"\xc7\x06\x50\x00\x05\x00".as_slice(), "mov", X86_INS_MOV, false, Some((0x50, 5))),
         (b"\xc7\x06\x00\x00\x00\x00", "mov", X86_INS_MOV, false, Some((0, 0))),
@@ -123,12 +111,6 @@ fn decodes_a_near_call_target() {
 #[test]
 fn s6_buffers_match() {
     use tpdecomp_rs::s6::disassemble_rs;
-
-    #[path = "native_corpus/live_decode.rs"]
-    mod live_decode;
-    if live_decode::check(18, true) {
-        return;
-    }
 
     let fixture = include_str!("fixtures/s6-buffers.txt");
     let (_, cases) = fixture.split_once("\n@").unwrap();
@@ -381,7 +363,7 @@ fn partitions_bundle_data_from_native_unit_references() {
 }
 
 #[test]
-fn reconstructs_hello_exes_without_python() {
+fn reconstructs_hello_exes() {
     use std::path::Path;
     use tpdecomp_rs::bundle_data::{plan_bundle_variables, variable_symbols};
     use tpdecomp_rs::data_layout::GlobalLayouts;
@@ -676,7 +658,7 @@ fn detects_artifacts_from_the_standalone_cli() {
 }
 
 #[test]
-fn splits_a_library_without_python() {
+fn splits_a_library() {
     use tpdecomp_rs::tpu_layout::split_library;
 
     let first = include_bytes!("fixtures/tp70/UNIT1.TPU");
@@ -731,7 +713,7 @@ fn extract_single_tpu_input() {
 }
 
 #[test]
-fn renders_tp55_and_tp70_unit_declarations_without_python() {
+fn renders_tp55_and_tp70_unit_declarations() {
     use std::path::Path;
     use tpdecomp_rs::tpu_layout::{read_tpu, TpuVersion};
     use tpdecomp_rs::tpu_source::{reconstruct_tpu, tpu_declarations};
@@ -811,7 +793,7 @@ fn unit_data_declarations_tp70() {
 }
 
 #[test]
-fn converts_an_increment_to_pascal_without_python() {
+fn converts_an_increment_to_pascal() {
     use tpdecomp_rs::{s1b, s1b_drive, s6};
 
     let instructions = s6::disassemble_rs(&[0xfe, 0x06, 0x34, 0x12], 0, &Default::default());
@@ -1260,46 +1242,8 @@ fn trivial_arg_text_renders_shared_forms() {
 #[test]
 fn trivial_call_edges() {
     use std::collections::HashMap;
-    use tpdecomp_rs::{s1a::trivial_call, s6::{disassemble_rs, MInsn}};
+    use tpdecomp_rs::{s1a::trivial_call, s6::disassemble_rs};
 
-    if let Some(path) = std::env::var_os("TPDECOMP_TEST_NATIVE_ORACLE") {
-        type Row = (i64, Vec<u8>, String, String, bool, Option<i64>, Option<(i64, i64)>, i64);
-        type Expected = Option<(String, Vec<(String, i64)>, i64)>;
-
-        #[derive(serde::Deserialize)]
-        struct Case {
-            rows: Vec<Row>,
-            signatures: HashMap<i64, HashMap<i64, (i64, Option<i64>)>>,
-            custom: bool,
-            calls: Vec<(i64, Expected)>,
-        }
-
-        #[derive(serde::Deserialize)]
-        struct Oracle {
-            entries: HashMap<i64, HashMap<i64, String>>,
-            cases: Vec<Case>,
-        }
-
-        let oracle: Oracle = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-        assert_eq!(oracle.cases.len(), 4);
-        for case in oracle.cases {
-            let insns: Vec<_> = case.rows.into_iter().map(
-                |(addr, raw, mnemonic, op_str, reloc, branch_target, far_call, id)| MInsn {
-                    addr, raw, mnemonic, op_str, reloc, branch_target, far_call, id, original: None,
-                },
-            ).collect();
-            for (position, expected) in case.calls {
-                assert_eq!(
-                    trivial_call(&insns, position, &oracle.entries, &case.signatures, case.custom),
-                    expected, "{position}, {:?}", case.signatures,
-                );
-            }
-        }
-        return;
-    }
-
-    // Use the native nested maps here; tests/test_s1a_lib.py covers Python
-    // signature objects crossing the extension boundary.
     let entries = HashMap::from([(0x3000, HashMap::from([(0x200, "Halt".into())]))]);
     let sigs = HashMap::from([(0x3000, HashMap::from([(0x200, (1, Some(2)))]))]);
     let no_args = HashMap::from([(0x3000, HashMap::from([(0x200, (0, Some(0)))]))]);
@@ -1308,7 +1252,7 @@ fn trivial_call_edges() {
         instruction.addr = 0;
         instruction.op_str.clear();
     }
-    // The Python fixture supplies this decoded target separately from the call bytes.
+    // The decoded target is separate from the call bytes.
     imm[2].far_call = Some((0x3000, 0x200));
     let bare = &imm[2..];
 
@@ -1329,7 +1273,7 @@ fn trivial_call_edges() {
 }
 
 #[test]
-fn reads_tpu_block_layout_without_python() {
+fn reads_tpu_block_layout() {
     use tpdecomp_rs::tpu_layout::{
         read_data_blocks, read_entries, read_layout, read_relocations,
         read_symbol_tables, read_variable_record, unpack_offset,
@@ -1369,7 +1313,7 @@ fn reads_tpu_block_layout_without_python() {
 }
 
 #[test]
-fn lays_out_variable_members_without_python() {
+fn lays_out_variable_members() {
     use tpdecomp_rs::tpu_layout::{layout_variables, VariableMember};
 
     let members = || vec![
@@ -1387,7 +1331,7 @@ fn lays_out_variable_members_without_python() {
 }
 
 #[test]
-fn reads_integer_constants_without_python() {
+fn reads_integer_constants() {
     use tpdecomp_rs::tpu_layout::read_integer_constant;
 
     let record = b"\x52\x01\xfc\x00\xfe\xff\xff\xff";
@@ -1397,7 +1341,7 @@ fn reads_integer_constants_without_python() {
 }
 
 #[test]
-fn decodes_typed_constants_without_python() {
+fn decodes_typed_constants() {
     use tpdecomp_rs::tpu_layout::{infer_constants, read_declared_constants, retain_tiled_constants};
 
     let bytes = b"\xff\xff\x01\x00";
@@ -1418,7 +1362,7 @@ fn decodes_typed_constants_without_python() {
 }
 
 #[test]
-fn parses_both_tpu_versions_without_python() {
+fn parses_both_tpu_versions() {
     use tpdecomp_rs::tpu_layout::{read_tpu, TpuVersion};
 
     let fixtures = [
@@ -1435,7 +1379,7 @@ fn parses_both_tpu_versions_without_python() {
 }
 
 #[test]
-fn validates_variant_record_layout_without_python() {
+fn validates_variant_record_layout() {
     use tpdecomp_rs::tpu_layout::{read_field_record, record_variants, FieldSym};
 
     let bytes = b"\x51\x01X\x08\x02\x00\x10\x00\x00\x00\xfc\x00\x20\x00";
@@ -1454,7 +1398,7 @@ fn validates_variant_record_layout_without_python() {
 }
 
 #[test]
-fn decodes_named_interface_types_without_python() {
+fn decodes_named_interface_types() {
     use tpdecomp_rs::tpu_layout::parse_interface_types;
 
     let mut pointer = [0; 40];
@@ -1548,7 +1492,7 @@ fn dos_signatures_resolve_slots() {
 }
 
 #[test]
-fn reads_tpu_signature_without_python() {
+fn reads_tpu_signature() {
     use tpdecomp_rs::tpu_layout::read_proc_signature;
 
     let mut record = [0; 29];
@@ -1563,7 +1507,7 @@ fn reads_tpu_signature_without_python() {
 }
 
 #[test]
-fn writes_forged_tpu_exe_without_python() {
+fn writes_forged_tpu_exe() {
     use tpdecomp_rs::exe::{finish_forged_exe, prepare_forged_image, ForgeAddresses};
     use tpdecomp_rs::mz::parse_mz_bytes;
 
@@ -1595,7 +1539,7 @@ fn writes_forged_tpu_exe_without_python() {
 }
 
 #[test]
-fn patches_forged_tpu_code_without_python() {
+fn patches_forged_tpu_code() {
     use tpdecomp_rs::tpu_layout::{Block, Entry, Reloc};
     use tpdecomp_rs::tpu_link::{patch_fixups, CodeTarget, FixupOwner};
 
@@ -1635,7 +1579,7 @@ fn patches_forged_tpu_code_without_python() {
 }
 
 #[test]
-fn models_forged_tpu_variables_without_python() {
+fn models_forged_tpu_variables() {
     use tpdecomp_rs::tpu_layout::VarSym;
     use tpdecomp_rs::tpu_link::model_variables;
 
@@ -1657,7 +1601,7 @@ fn models_forged_tpu_variables_without_python() {
 }
 
 #[test]
-fn prepares_forge_entry_points_without_python() {
+fn prepares_forge_entry_points() {
     use tpdecomp_rs::tpu_layout::{read_tpu, TpuVersion};
     use tpdecomp_rs::tpu_link::{prepare_entry_points, ForgeUnit};
 
@@ -1670,7 +1614,7 @@ fn prepares_forge_entry_points_without_python() {
 }
 
 #[test]
-fn forges_a_compiled_unit_without_python() {
+fn forges_a_compiled_unit() {
     use std::path::Path;
     use tpdecomp_rs::mz::parse_mz_bytes;
     use tpdecomp_rs::tpu_layout::{read_tpu, TpuVersion};
@@ -1691,7 +1635,7 @@ fn forges_a_compiled_unit_without_python() {
 }
 
 #[test]
-fn checks_linked_unit_spans_without_python() {
+fn checks_linked_unit_spans() {
     use tpdecomp_rs::exe::{linked_entries, tiled_literal_ranges, EntryGate};
 
     let spans = [(4, 8), (10, 14)];
@@ -1709,7 +1653,7 @@ fn checks_linked_unit_spans_without_python() {
 }
 
 #[test]
-fn locates_framed_procedures_and_chunks_without_python() {
+fn locates_framed_procedures_and_chunks() {
     use tpdecomp_rs::exe::{chunk_bounds, procedure_spans};
 
     let bytes = b"\x90\x55\x89\xe5\x90\x5d\xc3\xc8\x00\x00\x00\xc9\xcb";
@@ -1721,7 +1665,7 @@ fn locates_framed_procedures_and_chunks_without_python() {
 }
 
 #[test]
-fn splits_linked_procedure_shells_without_python() {
+fn splits_linked_procedure_shells() {
     use tpdecomp_rs::exe::{frame_of, span_middle, span_uses_gplus, split_span_shell};
     use tpdecomp_rs::s6::disassemble_rs;
 
@@ -1744,7 +1688,7 @@ fn splits_linked_procedure_shells_without_python() {
 }
 
 #[test]
-fn reads_callee_cleanup_bytes_without_python() {
+fn reads_callee_cleanup_bytes() {
     use tpdecomp_rs::exe::pre_entry_return_map;
 
     let code = b"\x55\x89\xe5\x5d\xc2\x04\x00\x55\x89\xe5\x5d\xcb";
@@ -1752,7 +1696,7 @@ fn reads_callee_cleanup_bytes_without_python() {
 }
 
 #[test]
-fn identifies_linked_unit_forwards_without_python() {
+fn identifies_linked_unit_forwards() {
     use tpdecomp_rs::exe::linked_public_entries;
 
     let calls = [(0, vec![6, 12, 20]), (12, vec![0])].into_iter().collect();
@@ -1765,7 +1709,7 @@ fn identifies_linked_unit_forwards_without_python() {
 }
 
 #[test]
-fn recovers_parameter_evidence_without_python() {
+fn recovers_parameter_evidence() {
     use tpdecomp_rs::param_recovery::{access_inventory, hole_cover, is_long_pair, is_real_slot, scalar_kind};
     use tpdecomp_rs::s6::disassemble_rs;
 
@@ -1786,7 +1730,7 @@ fn recovers_parameter_evidence_without_python() {
 }
 
 #[test]
-fn recovers_far_parameters_and_hidden_results_without_python() {
+fn recovers_far_parameters_and_hidden_results() {
     use tpdecomp_rs::param_recovery::recover_parameters;
     use tpdecomp_rs::s6::disassemble_rs;
 
@@ -1804,7 +1748,7 @@ fn recovers_far_parameters_and_hidden_results_without_python() {
 }
 
 #[test]
-fn plans_function_frame_and_relocations_without_python() {
+fn plans_function_frame_and_relocations() {
     use tpdecomp_rs::exe::{prepare_span_frame, span_relocation_gate};
     use tpdecomp_rs::s6::disassemble_rs;
 
@@ -1819,7 +1763,7 @@ fn plans_function_frame_and_relocations_without_python() {
 }
 
 #[test]
-fn partitions_local_frame_without_python() {
+fn partitions_local_frame() {
     use tpdecomp_rs::frame_layout::{partition_locals, FrameEvidence};
 
     let evidence = FrameEvidence {
@@ -1838,7 +1782,7 @@ fn partitions_local_frame_without_python() {
 }
 
 #[test]
-fn prepares_linked_frame_evidence_and_declarations_without_python() {
+fn prepares_linked_frame_evidence_and_declarations() {
     use tpdecomp_rs::frame_layout::{linked_frame_evidence, prepare_local_declarations};
     use tpdecomp_rs::model::HelperMirror;
     use tpdecomp_rs::s1b::SpanCtx;
@@ -1885,7 +1829,7 @@ fn prepares_linked_frame_evidence_and_declarations_without_python() {
 }
 
 #[test]
-fn structures_pascal_and_assembler_in_one_span_without_python() {
+fn structures_pascal_and_assembler_in_one_span() {
     use tpdecomp_rs::s1b::Found;
     use tpdecomp_rs::s6::disassemble_rs;
     use tpdecomp_rs::span_text::{structure_span, SpanOp};
@@ -1927,7 +1871,7 @@ fn preserves_folded_span_line_bytes_for_debug_relay() {
 }
 
 #[test]
-fn recovers_prepared_span_text_without_python() {
+fn recovers_prepared_span_text() {
     use tpdecomp_rs::s1b::SpanCtx;
     use tpdecomp_rs::s6::disassemble_rs;
     use tpdecomp_rs::span_text::{recover_span_text, render_span_text, AssemblyContext, SpanOp};
@@ -1948,7 +1892,7 @@ fn recovers_prepared_span_text_without_python() {
 }
 
 #[test]
-fn converts_linked_span_with_scalar_result_without_python() {
+fn converts_linked_span_with_scalar_result() {
     use tpdecomp_rs::s1b::SpanCtx;
     use tpdecomp_rs::s6::disassemble_rs;
     use tpdecomp_rs::span_text::convert_linked_span;
@@ -2010,7 +1954,7 @@ fn bool_result_idiom_accepts_al_store() {
 }
 
 #[test]
-fn spells_linked_parameter_declarations_without_python() {
+fn spells_linked_parameter_declarations() {
     use tpdecomp_rs::model::ParamSlotMirror;
     use tpdecomp_rs::unit_text::parameter_declarations;
 
@@ -2029,7 +1973,6 @@ fn spells_linked_parameter_declarations_without_python() {
 #[test]
 fn param_header_helpers_name_and_declare() {
     use tpdecomp_rs::model::ParamSlotMirror;
-    use tpdecomp_rs::s1a::param_slot_name;
     use tpdecomp_rs::unit_text::parameter_declarations;
 
     let word = ParamSlotMirror {
@@ -2043,7 +1986,6 @@ fn param_header_helpers_name_and_declare() {
     let capped = ParamSlotMirror { is_var: false, capacity: Some(20), ..string.clone() };
     let aliases = [(20, "TSTR20".into())].into();
 
-    assert_eq!(param_slot_name(0), "A0");
     assert_eq!(parameter_declarations(&[word.clone(), string.clone()], false, &Default::default()),
         "(A0: Word; var A1: string)");
     assert_eq!(parameter_declarations(std::slice::from_ref(&capped), false, &Default::default()),
@@ -2059,7 +2001,7 @@ fn param_header_helpers_name_and_declare() {
 
 #[test]
 #[ignore = "requires the installed Turbo Pascal compiler and a DOS emulator"]
-fn compiles_pascal_without_python() {
+fn compiles_pascal() {
     use std::path::Path;
     use tpdecomp_rs::emu::{compile_all, compile_make, compiler_units_at, verified_compiler_at, CompilerBuild};
 
@@ -2082,7 +2024,7 @@ fn compiles_pascal_without_python() {
 
 #[test]
 #[ignore = "requires the installed Turbo Pascal compiler and a DOS emulator"]
-fn recompiles_native_pre_entry_wrappers_without_python() {
+fn recompiles_native_pre_entry_wrappers() {
     use std::path::Path;
     use tpdecomp_rs::emu::{compile_make, compiler_units_at, verified_compiler_at, CompilerBuild};
     use tpdecomp_rs::exe::decode_main;
@@ -2163,7 +2105,7 @@ fn recompiles_native_pre_entry_wrappers_without_python() {
     assert!(rebuilt.contains_key("NATIVE.EXE"), "{}", String::from_utf8_lossy(&rebuilt["NATIVE.LOG"]));
     assert_eq!(rebuilt["NATIVE.EXE"], *raw);
     let result = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--ignored", "--exact", "recompiles_native_pre_entry_wrappers_without_python"])
+        .args(["--ignored", "--exact", "recompiles_native_pre_entry_wrappers"])
         .env("TPDECOMP_MAIN_PROCS_AS_UNITS", "0").output().unwrap();
     let stdout = String::from_utf8_lossy(&result.stdout);
     assert!(result.status.success() && stdout.contains("1 passed"), "{stdout}");
@@ -2206,7 +2148,7 @@ fn init_tail_marks_verbatim_wrapper() {
 
 #[test]
 #[ignore = "requires the installed Turbo Pascal compiler and a DOS emulator"]
-fn links_native_object_unit_without_python() {
+fn links_native_object_unit() {
     use std::path::Path;
     use tpdecomp_rs::bundle_link::{link_bundle, verify_prepared_bundle, verify_reconstruction, BundleToolchain};
     use tpdecomp_rs::bundle_object::{object_init, ObjectUnit};
@@ -2398,7 +2340,7 @@ fn links_native_object_unit_without_python() {
 
 #[test]
 #[ignore = "requires the installed stock Turbo Pascal libraries"]
-fn matches_stock_system_code_without_python() {
+fn matches_stock_system_code() {
     use std::path::Path;
     use tpdecomp_rs::exe::decode_main;
     use tpdecomp_rs::exe_bundle::reconstruct_exe_bundle;
@@ -2429,7 +2371,7 @@ fn matches_stock_system_code_without_python() {
 
 #[test]
 #[ignore = "requires the installed Turbo Pascal compiler and a DOS emulator"]
-fn links_pascal_bundle_and_repoints_unit_init_without_python() {
+fn links_pascal_bundle_and_repoints_unit_init() {
     use std::path::Path;
     use tpdecomp_rs::bundle_link::link_bundle;
     use tpdecomp_rs::emu::{compiler_units_at, verified_compiler_at, CompilerBuild};
@@ -2474,7 +2416,7 @@ fn links_pascal_bundle_and_repoints_unit_init_without_python() {
 
 #[test]
 #[ignore = "requires the installed Turbo Pascal compiler and a DOS emulator"]
-fn solves_and_verifies_overlay_tpu_without_python() {
+fn solves_and_verifies_overlay_tpu() {
     use std::{path::Path, time::Duration};
     use tpdecomp_rs::tpu_layout::split_library;
     use tpdecomp_rs::tpu_objects::unit_objects;
@@ -2496,7 +2438,7 @@ fn solves_and_verifies_overlay_tpu_without_python() {
 }
 
 #[test]
-fn renders_assembler_labels_and_transfer_spans_without_python() {
+fn renders_assembler_labels_and_transfer_spans() {
     use tpdecomp_rs::s6::disassemble_rs;
     use tpdecomp_rs::span_text::{assembler_lines, AssemblyContext};
 
@@ -2514,7 +2456,7 @@ fn renders_assembler_labels_and_transfer_spans_without_python() {
 }
 
 #[test]
-fn finds_linked_string_references_without_python() {
+fn finds_linked_string_references() {
     use tpdecomp_rs::exe::{string_kind, string_references};
     use tpdecomp_rs::s6::disassemble_rs;
 
@@ -2529,7 +2471,7 @@ fn finds_linked_string_references_without_python() {
 }
 
 #[test]
-fn selects_pascal_string_runs_without_python() {
+fn selects_pascal_string_runs() {
     use tpdecomp_rs::exe::{pascal_string_runs, tile_referenced_strings};
 
     let bytes = b"\x03One\x03Two\0";
@@ -2581,7 +2523,7 @@ fn pre_entry_code_jump_uses_label_for_in_range_target() {
 }
 
 #[test]
-fn carves_file_and_buffer_cells_without_python() {
+fn carves_file_and_buffer_cells() {
     use tpdecomp_rs::data_layout::carve_io_cells;
 
     let items = vec![("filler".into(), 0, 512)];
@@ -2657,7 +2599,7 @@ fn carve_buf_arrays() {
 }
 
 #[test]
-fn renders_linked_unit_type_declarations_without_python() {
+fn renders_linked_unit_type_declarations() {
     use tpdecomp_rs::data_layout::linked_type_declarations;
 
     let items = [("pointer".into(), 4, 4), ("record".into(), 8, 2)];
@@ -2676,7 +2618,7 @@ fn renders_linked_unit_type_declarations_without_python() {
 }
 
 #[test]
-fn renders_odd_address_global_as_absolute_without_python() {
+fn renders_odd_address_global_as_absolute() {
     use tpdecomp_rs::data_layout::{global_record, GlobalLayouts};
 
     let layouts = GlobalLayouts {
@@ -2735,7 +2677,7 @@ fn global_record_pad_item() {
 }
 
 #[test]
-fn emits_linked_unit_bodies_without_python() {
+fn emits_linked_unit_bodies() {
     use tpdecomp_rs::unit_text::{finish_unit, ProcedureText};
 
     let slots = vec![ProcedureText {
@@ -2754,7 +2696,7 @@ fn emits_linked_unit_bodies_without_python() {
 }
 
 #[test]
-fn emits_linked_unit_interface_and_forwards_without_python() {
+fn emits_linked_unit_interface_and_forwards() {
     use tpdecomp_rs::unit_text::{unit_declarations, unit_preamble, UnitDeclarations, UnitPreamble};
 
     let preamble = unit_preamble(UnitPreamble {

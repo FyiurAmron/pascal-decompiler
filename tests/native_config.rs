@@ -1,5 +1,3 @@
-#![cfg(not(feature = "python"))]
-
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -99,7 +97,7 @@ fn config_interpolation_rejects_invalid_values() {
 }
 
 #[test]
-fn config_interpolation_has_python_depth_limit() {
+fn config_interpolation_has_depth_limit() {
     let path = scratch("recursive-interpolation").join("custom.ini");
     let mut chain = String::from("[output]\ncomments=%(a1)s\n");
     for i in 1..10 {

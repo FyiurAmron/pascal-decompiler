@@ -1,5 +1,3 @@
-#![cfg(not(feature = "python"))]
-
 use std::sync::OnceLock;
 
 use tpdecomp_rs::s1a;
@@ -93,7 +91,6 @@ windows!(
     far_slot_store_sweep => far_slot_store,
     block_far_ptr_sweep => block_far_ptr,
     move_buf_ptr_sweep => move_buf_ptr,
-    widened_byteprod_sweep => widened_byteprod,
     repeat_bool_end_sweep => repeat_bool_end,
     repeat_bool_far_end_sweep => repeat_bool_far_end,
     word_table_idx_cmp_sweep => word_table_idx_cmp,
@@ -133,7 +130,6 @@ macro_rules! with_helpers {
 }
 
 with_helpers!(
-    randomize_call_sweep => randomize_call ["randomize"],
     upcase_assign_sweep => upcase_assign ["upcase"],
     long_div_assign_sweep => long_div_assign ["long_div"],
     upcase_indexed_assign_sweep => upcase_indexed_assign ["upcase"],

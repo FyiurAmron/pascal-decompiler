@@ -237,7 +237,7 @@ impl Engine {
     }
 }
 
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 mod tests {
     use crate::compiler_profile::CompilerProfile;
     use crate::s1b::{Engine, SpanCtx};

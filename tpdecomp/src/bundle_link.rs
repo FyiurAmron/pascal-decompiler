@@ -78,7 +78,7 @@ fn red_aliases(link: &VerifiedBundleLink) -> Vec<String> {
     }).collect()
 }
 
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 #[path = "../../tests/native_helpers/demotion.rs"]
 mod native_demotion;
 
@@ -466,11 +466,11 @@ fn apply_tpu_images<'a>(
     }
 }
 
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 #[path = "../../tests/native_helpers/system_placement.rs"]
 mod system_placement_tests;
 
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 mod image_comparison_tests {
     use super::*;
 
@@ -496,7 +496,7 @@ mod image_comparison_tests {
     }
 }
 
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 mod tpu_exclusion_tests {
     use super::*;
     use crate::ledger::{patch_tag_name, shadowed, tpu_source};
@@ -549,7 +549,7 @@ mod tpu_exclusion_tests {
     }
 }
 
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 mod native_otchlan_objects {
     use super::*;
     use std::sync::OnceLock;

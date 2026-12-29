@@ -1,5 +1,3 @@
-#![cfg(not(feature = "python"))]
-
 use tpdecomp_rs::span::at;
 use tpdecomp_rs::{m1, s1a};
 
@@ -65,7 +63,6 @@ windows!(
     far_slot_store_edges => s1a::far_slot_store,
     block_far_ptr_edges => s1a::block_far_ptr,
     move_buf_ptr_edges => s1a::move_buf_ptr,
-    widened_byteprod_edges => s1a::widened_byteprod,
     repeat_bool_end_edges => s1a::repeat_bool_end,
     repeat_bool_far_end_edges => s1a::repeat_bool_far_end,
 );
@@ -79,8 +76,6 @@ edge_cases!(no_args;
         .map(|(part, field, len)| (m1::table_part_val("ptable", part), field, len)),
     m1_ptr_table_push_arm_edges => |v, p, _| m1::ptr_table_push_arm(v, p)
         .map(|(part, field, len)| (m1::table_part_val("ptable", part), field, len)),
-    ptr_table_byte_store_edges => |v, p, _| s1a::ptr_table_byte_store(v, p)
-        .map(|(part, field, value, len)| (m1::table_part_val("ptable", part), field, value, len)),
     ptr_table_empty_cmp_edges => |v, p, _| s1a::ptr_table_empty_cmp(v, p)
         .map(|(part, field, target, len)| (m1::table_part_val("ptable", part), field, target, len)),
 );
@@ -107,7 +102,6 @@ edge_cases!(|field| field.parse::<i64>().unwrap();
 );
 
 edge_cases!(helpers;
-    randomize_call_edges => s1a::randomize_call,
     upcase_assign_edges => s1a::upcase_assign,
     long_div_assign_edges => s1a::long_div_assign,
     upcase_indexed_assign_edges => s1a::upcase_indexed_assign,

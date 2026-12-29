@@ -39,11 +39,10 @@ struct Call {
 }
 
 fn check<R: SweepValue>(name: &str, minimum: usize, mut run: impl FnMut(Call) -> R) {
-    check_in(sweep_capture(), name, minimum, &mut run);
+    check_in(corpus(), name, minimum, &mut run);
 }
 
 fn check_in<R: SweepValue>(corpus: &'static Corpus, name: &str, minimum: usize, mut run: impl FnMut(Call) -> R) {
-    // Both live and frozen captures use the same typed call and result rows.
     let test = &corpus.tests[name];
     let mut checked = 0;
     let mut actual = String::new();
@@ -66,22 +65,6 @@ fn check_in<R: SweepValue>(corpus: &'static Corpus, name: &str, minimum: usize, 
     assert!(checked > minimum, "{name}: only {checked} calls");
 }
 
-fn live_capture() -> Option<(&'static Corpus, usize)> {
-    static LIVE_TEXT: OnceLock<Option<(usize, String)>> = OnceLock::new();
-    static LIVE_CORPUS: OnceLock<Corpus> = OnceLock::new();
-    let text = LIVE_TEXT.get_or_init(|| std::env::var_os("TPDECOMP_TEST_NATIVE_ORACLE").map(|path| {
-        let json = std::fs::read(path).expect("read live helper oracle");
-        serde_json::from_slice(&json).expect("decode live helper oracle")
-    }));
-    text.as_ref().map(|(entry_count, text)| {
-        (LIVE_CORPUS.get_or_init(|| Corpus::load(text)), *entry_count)
-    })
-}
-
-fn sweep_capture() -> &'static Corpus {
-    live_capture().map_or_else(corpus, |(live, _)| live)
-}
-
 // Each capture supplies its entry contexts and independent expected answers.
 // Build the actual calls from those contexts rather than trusting saved inputs.
 fn context_matrix<A: SweepValue, R: SweepValue>(
@@ -89,7 +72,7 @@ fn context_matrix<A: SweepValue, R: SweepValue>(
     mut arguments: impl FnMut(&SpanCtx) -> Vec<(&'static str, A)>,
     mut run: impl FnMut(&SpanCtx, &str, A) -> R,
 ) {
-    let (corpus, context_count) = live_capture().unwrap_or_else(|| (corpus(), 62));
+    let (corpus, context_count) = (corpus(), 62);
     assert!(context_count > 40, "only {context_count} captured span contexts");
     let test = &corpus.tests[name];
     let mut rows = test.rows.lines();
@@ -140,77 +123,21 @@ fn move_buffer_corpus() -> &'static Corpus {
     })))
 }
 
-fn check_live_buffers(name: &str, minimum: usize) {
-    use helpers::BufferProbeInput::{Integer, Tuple, Unsupported};
-    use tpdecomp_rs::span::ProbeArgsError::{Index, Type, Value};
-
-    check(name, minimum, |call| {
-        let (kind, shape, arity, segment, offset): (String, String, i64, Option<i64>, String) =
-            fv::from(call.args);
-        let input = match shape.as_str() {
-            "integer" => Integer(segment.unwrap()),
-            "unsupported" => Unsupported,
-            "tuple" => Tuple(arity as usize, segment.ok_or(Type), offset),
-            "TypeError" => Tuple(2, Err(Type), offset),
-            "ValueError" => Tuple(2, Err(Value), offset),
-            _ => panic!("unknown buffer input {shape}"),
-        };
-        match helpers::move_buf_probe(call.ctx.unwrap(), &kind, input) {
-            Ok(text) => ("ok", text),
-            Err(Type) => ("TypeError", None),
-            Err(Value) => ("ValueError", None),
-            Err(Index) => ("IndexError", None),
-        }
-    });
-}
-
 #[test]
 fn move_buf_text_sweep() {
-    use helpers::BufferProbeInput;
+    use helpers::MoveBufTarget;
 
-    // The Rust probe takes a formatted offset and a classified segment. The
-    // original Python objects and their extraction are covered by the pytest pair.
-    if live_capture().is_some() {
-        return check_live_buffers("move_buf_text_sweep", 1000);
-    }
+    // The other shapes carry no buffer operand.
     check_in(move_buffer_corpus(), "move_buf_text_sweep", 1000, |call| {
         let (kind, shape, segment, offset): (String, String, i64, String) = fv::from(call.args);
         let input = match shape.as_str() {
-            "int" => BufferProbeInput::Integer(segment),
-            "tuple" => BufferProbeInput::Tuple(2, Ok(segment), offset),
-            "string" | "none" | "float" | "list" => BufferProbeInput::Unsupported,
+            "int" => MoveBufTarget::Int(segment),
+            "tuple" => MoveBufTarget::Pair(segment, offset),
+            "string" | "none" | "float" | "list" => return None,
             _ => panic!("unknown buffer input {shape}"),
         };
-        helpers::move_buf_probe(call.ctx.unwrap(), &kind, input).unwrap()
+        helpers::move_buf_text(call.ctx.unwrap(), &kind, &input)
     });
-}
-
-#[test]
-fn move_buf_text_crashes() {
-    use helpers::BufferProbeInput::Tuple;
-    use tpdecomp_rs::span::ProbeArgsError::{Type, Value};
-
-    // The bridge classifies the segment object. Native still checks tuple
-    // arity, error propagation, and the abs-only guard.
-    if live_capture().is_some() {
-        return check_live_buffers("move_buf_text_crashes", 24);
-    }
-    let ctx = &move_buffer_corpus().contexts[0];
-    let targets = [
-        (Tuple(3, Ok(1), "2".into()), Value),
-        (Tuple(1, Ok(1), String::new()), Value),
-        (Tuple(2, Err(Value), "b".into()), Value),
-        (Tuple(2, Err(Value), "2".into()), Value),
-        (Tuple(2, Err(Type), "1".into()), Type),
-    ];
-    for (target, expected) in &targets {
-        assert_eq!(helpers::move_buf_probe(ctx, "abs", target.clone()), Err(*expected));
-    }
-    for index in [0, 1, 2, 4] {
-        for kind in ["global", "frame", "gles", "fles", "bogus"] {
-            assert_eq!(helpers::move_buf_probe(ctx, kind, targets[index].0.clone()), Ok(None));
-        }
-    }
 }
 
 macro_rules! cases {
@@ -423,12 +350,12 @@ fn real_leaf(
     hand_cases: usize,
     run: fn(&mut SpanCtx, &[MInsn], i64) -> Option<(String, String, i64)>,
 ) -> usize {
-    let sampled_calls = sweep_capture().tests[name].count - hand_cases;
+    let sampled_calls = corpus().tests[name].count - hand_cases;
     let (mut sampled_hits, mut index) = (0, 0);
     check(name, minimum, |c| {
         let (pos,) = fv::from(c.args);
         let mut ctx = c.ctx.unwrap().clone();
-        // The sampled Python calls reset the sink on their copied contexts.
+        // The sampled calls were recorded with a reset sink.
         // Keep the captured sink for hand calls and compare its full writeback.
         if index < sampled_calls {
             assert!(ctx.vrelax.is_empty(), "{name}: sampled call {index} did not reset the sink");

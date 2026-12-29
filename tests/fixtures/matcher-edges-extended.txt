@@ -1050,70 +1050,6 @@
 10	512:val_core 513:str_of_char	null
 11	512:val_core 513:str_of_char	null
 -1	512:val_core 513:str_of_char	panic
-@write_mixed_call_edges 32
-%30
-0	bf3401	mov		false	-	-	460
-0	1e	push		false	-	-	609
-0	57	push		false	-	-	609
-0	a14402	mov		false	-	-	460
-0	99	cdq		false	-	-	64
-0	52	push		false	-	-	609
-0	50	push		false	-	-	609
-0	31c0	xor		false	-	-	1503
-0	50	push		false	-	-	609
-0	9a00200030	lcall		false	-	12288:512	170
-0	bf5505	mov		false	-	-	460
-0	0e	push		false	-	-	609
-0	57	push		false	-	-	609
-0	31c0	xor		false	-	-	1503
-0	50	push		false	-	-	609
-0	9a00200030	lcall		false	-	12288:513	170
-0	a15403	mov		false	-	-	460
-0	99	cdq		false	-	-	64
-0	52	push		false	-	-	609
-0	50	push		false	-	-	609
-0	31c0	xor		false	-	-	1503
-0	50	push		false	-	-	609
-0	9a00200030	lcall		false	-	12288:512	170
-0	b041	mov		false	-	-	460
-0	50	push		false	-	-	609
-0	31c0	xor		false	-	-	1503
-0	50	push		false	-	-	609
-0	9a00200030	lcall		false	-	12288:515	170
-0	9a00200030	lcall		false	-	12288:516	170
-0	9a00200030	lcall		false	-	12288:517	170
-0	512:text_write_long 513:text_write_str 515:text_write_char 516:text_write_close 517:io_check	(308,580,1365,852,65,67)
-1	512:text_write_long 513:text_write_str 515:text_write_char 516:text_write_close 517:io_check	null
-2	512:text_write_long 513:text_write_str 515:text_write_char 516:text_write_close 517:io_check	null
-3	512:text_write_long 513:text_write_str 515:text_write_char 516:text_write_close 517:io_check	null
-4	512:text_write_long 513:text_write_str 515:text_write_char 516:text_write_close 517:io_check	null
-5	512:text_write_long 513:text_write_str 515:text_write_char 516:text_write_close 517:io_check	null
-6	512:text_write_long 513:text_write_str 515:text_write_char 516:text_write_close 517:io_check	null
-7	512:text_write_long 513:text_write_str 515:text_write_char 516:text_write_close 517:io_check	null
-8	512:text_write_long 513:text_write_str 515:text_write_char 516:text_write_close 517:io_check	null
-9	512:text_write_long 513:text_write_str 515:text_write_char 516:text_write_close 517:io_check	null
-10	512:text_write_long 513:text_write_str 515:text_write_char 516:text_write_close 517:io_check	null
-11	512:text_write_long 513:text_write_str 515:text_write_char 516:text_write_close 517:io_check	null
-12	512:text_write_long 513:text_write_str 515:text_write_char 516:text_write_close 517:io_check	null
-13	512:text_write_long 513:text_write_str 515:text_write_char 516:text_write_close 517:io_check	null
-14	512:text_write_long 513:text_write_str 515:text_write_char 516:text_write_close 517:io_check	null
-15	512:text_write_long 513:text_write_str 515:text_write_char 516:text_write_close 517:io_check	null
-16	512:text_write_long 513:text_write_str 515:text_write_char 516:text_write_close 517:io_check	null
-17	512:text_write_long 513:text_write_str 515:text_write_char 516:text_write_close 517:io_check	null
-18	512:text_write_long 513:text_write_str 515:text_write_char 516:text_write_close 517:io_check	null
-19	512:text_write_long 513:text_write_str 515:text_write_char 516:text_write_close 517:io_check	null
-20	512:text_write_long 513:text_write_str 515:text_write_char 516:text_write_close 517:io_check	null
-21	512:text_write_long 513:text_write_str 515:text_write_char 516:text_write_close 517:io_check	null
-22	512:text_write_long 513:text_write_str 515:text_write_char 516:text_write_close 517:io_check	null
-23	512:text_write_long 513:text_write_str 515:text_write_char 516:text_write_close 517:io_check	null
-24	512:text_write_long 513:text_write_str 515:text_write_char 516:text_write_close 517:io_check	null
-25	512:text_write_long 513:text_write_str 515:text_write_char 516:text_write_close 517:io_check	null
-26	512:text_write_long 513:text_write_str 515:text_write_char 516:text_write_close 517:io_check	null
-27	512:text_write_long 513:text_write_str 515:text_write_char 516:text_write_close 517:io_check	null
-28	512:text_write_long 513:text_write_str 515:text_write_char 516:text_write_close 517:io_check	null
-29	512:text_write_long 513:text_write_str 515:text_write_char 516:text_write_close 517:io_check	null
-30	512:text_write_long 513:text_write_str 515:text_write_char 516:text_write_close 517:io_check	null
--1	512:text_write_long 513:text_write_str 515:text_write_char 516:text_write_close 517:io_check	panic
 @read_str_tablecell_call_edges 17
 %15
 0	bf3401	mov		false	-	-	460
@@ -1923,34 +1859,6 @@
 7	512:random_limit	null
 8	512:random_limit	null
 9	512:random_limit	null
-@long_random_assign_edges 14
-%12
-0	a13401	mov		false	-	-	460
-0	d1e0	shl		false	-	-	683
-0	50	push		false	-	-	609
-0	9a00200030	lcall		false	-	12288:512	170
-0	31d2	xor		false	-	-	1503
-0	8bc8	mov		false	-	-	460
-0	8bda	mov		false	-	-	460
-0	a14402	mov		false	-	-	460
-0	99	cdq		false	-	-	64
-0	03c1	add		false	-	-	8
-0	13d3	adc		false	-	-	6
-0	a34402	mov		false	-	-	460
-0	512:random_limit	(580,308,(s6:helper,s12:random_limit),28)
--1	512:random_limit	null
-1	512:random_limit	null
-2	512:random_limit	null
-3	512:random_limit	null
-4	512:random_limit	null
-5	512:random_limit	null
-6	512:random_limit	null
-7	512:random_limit	null
-8	512:random_limit	null
-9	512:random_limit	null
-10	512:random_limit	null
-11	512:random_limit	null
-12	512:random_limit	null
 @long_sub_call_assign_edges 14
 %12
 0	b80a00	mov		false	-	-	460
@@ -1979,54 +1887,6 @@
 10	512:random_limit	null
 11	512:random_limit	null
 12	512:random_limit	null
-@long_sub_random_assign_edges 24
-%22
-0	a03401	mov		false	-	-	460
-0	98	cwde		false	-	-	143
-0	8bf0	mov		false	-	-	460
-0	d1e0	shl		false	-	-	683
-0	99	cdq		false	-	-	64
-0	52	push		false	-	-	609
-0	50	push		false	-	-	609
-0	b80a00	mov		false	-	-	460
-0	50	push		false	-	-	609
-0	9a00200030	lcall		false	-	12288:512	170
-0	31d2	xor		false	-	-	1503
-0	8bc8	mov		false	-	-	460
-0	8bda	mov		false	-	-	460
-0	a14402	mov		false	-	-	460
-0	99	cdq		false	-	-	64
-0	03c1	add		false	-	-	8
-0	13d3	adc		false	-	-	6
-0	59	pop		false	-	-	585
-0	5b	pop		false	-	-	585
-0	2bc1	sub		false	-	-	715
-0	1bd3	sbb		false	-	-	652
-0	a35403	mov		false	-	-	460
-0	512:random_limit	(852,s0:,580,0,s3:imm,10,0,(s6:helper,s12:random_limit),308,2,43)
--1	512:random_limit	null
-1	512:random_limit	null
-2	512:random_limit	null
-3	512:random_limit	null
-4	512:random_limit	null
-5	512:random_limit	null
-6	512:random_limit	null
-7	512:random_limit	null
-8	512:random_limit	null
-9	512:random_limit	null
-10	512:random_limit	null
-11	512:random_limit	null
-12	512:random_limit	null
-13	512:random_limit	null
-14	512:random_limit	null
-15	512:random_limit	null
-16	512:random_limit	null
-17	512:random_limit	null
-18	512:random_limit	null
-19	512:random_limit	null
-20	512:random_limit	null
-21	512:random_limit	null
-22	512:random_limit	null
 @block_transfer_call_edges 26
 %11
 0	bf3401	mov		false	-	-	460

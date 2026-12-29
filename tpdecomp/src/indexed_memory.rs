@@ -61,7 +61,7 @@ fn row_index(code: &[MInsn], reg: u8) -> Option<(Expr, usize)> {
     Some((index.expr, index.end))
 }
 
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::model::ParamSlotMirror;

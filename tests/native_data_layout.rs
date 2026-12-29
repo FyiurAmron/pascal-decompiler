@@ -1,5 +1,3 @@
-#![cfg(not(feature = "python"))]
-
 use tpdecomp_rs::frame_layout::{partition_locals, FrameEvidence};
 use tpdecomp_rs::s6::disassemble_rs;
 

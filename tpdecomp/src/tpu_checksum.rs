@@ -106,8 +106,8 @@ fn caret_sites<'a>(
             sites.push((offset, resolve(info + 12)?));
         }
     }
-    // The Python scan allows a signature beginning before the end of the
-    // checksum region to extend into the following table.
+    // A signature may begin before the end of the checksum region and extend
+    // into the following table.
     let scan = raw.get(start..end.saturating_add(7).min(raw.len()))?;
     if memchr::memmem::find_iter(scan, ANONYMOUS_POINTER)
         .any(|relative| start + relative < end && !claimed.contains(&(start + relative)))
@@ -131,7 +131,7 @@ pub struct ChecksumScorer {
     followers: Vec<Follower>,
 }
 
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 mod native_checksum {
     use super::{caret_sites, debug_parameter_names, read_symbol_tables, ChecksumScorer, TpuVersion};
 

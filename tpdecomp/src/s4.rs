@@ -1,14 +1,9 @@
-//! S4: statement-splitter twins plus the op-tape bridge.
+//! Statement splitter.
 //!
-//! `_split_statements` as a nested twin over leaf twins.
-//! The twin records an op tape (db splices, plabel
-//! inserts, text edits, defs appends, cut ranges) that
-//! Python applies with the existing constructors, so
-//! line identity survives and no `_Line` write
-//! conversion exists. Float ops mirror in identical
-//! order; metric constants cross as inputs.
+//! It records an op tape (db splices, plabel inserts, text edits, defs
+//! appends, cut ranges) that the caller applies to its lines.
 
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 #[path = "../../tests/native_corpus/split_replay.rs"]
 mod split_replay;
 
@@ -17,8 +12,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use crate::span::{MInsn, has_pfx};
 use crate::x86_ids::{X86_INS_CALL, X86_INS_LCALL};
 
-/// Metric constants (read at the call site so monkeypatched
-/// test values cross; see the `_STMT_TARGET` note).
+/// Metric constants of the splitter.
 pub struct MetricConsts {
     pub def_extra: f64,
     pub stmt_extra: f64,
@@ -26,7 +20,6 @@ pub struct MetricConsts {
     pub numif_extra: f64,
 }
 
-/// Twin of `reconstruct._data_byte`.
 pub fn data_byte_text(byte: u8) -> String {
     let digits = format!("{byte:02X}");
     if digits.starts_with(['A', 'B', 'C', 'D', 'E', 'F']) {
@@ -36,12 +29,11 @@ pub fn data_byte_text(byte: u8) -> String {
     }
 }
 
-/// Twin of the `_db_lines` grouping: byte counts per db
-/// line for one instruction's raw bytes (indent 4,
-/// max_line 120, like `_data_fallback`).
+/// Byte counts per db line for one instruction's raw bytes
+/// (indent 4, at most 120 columns).
 pub fn db_nbytes_split(raw: &[u8]) -> Vec<i64> {
     // Items are numeric ("0ABh"/"12h", 1 byte each), so
-    // `_item_size` is 1 and only the wrap widths matter.
+    // each item costs 1 and only the wrap widths matter.
     let mut out = Vec::new();
     let mut line_len = 4 + 2; // indent + "db"
     let mut size: i64 = 0;
@@ -63,7 +55,6 @@ pub fn db_nbytes_split(raw: &[u8]) -> Vec<i64> {
     out
 }
 
-/// Twin of `reconstruct._cond_extra`.
 pub fn cond_extra(stripped: &str, consts: &MetricConsts) -> f64 {
     if stripped.contains("= '") || stripped.contains("<> '") {
         consts.if_extra
@@ -72,13 +63,11 @@ pub fn cond_extra(stripped: &str, consts: &MetricConsts) -> f64 {
     }
 }
 
-/// Twin of `reconstruct._pascal_label_name`.
 pub fn pascal_label_name(target: i64) -> String {
     format!("L{target:04X}")
 }
 
-/// The `_SHORT_JUMP_OPS` membership (0x70-0x7F, 0xE0-0xE3,
-/// 0xEB), as ranges over the same literal set.
+/// The short jump opcodes.
 fn is_short_jump_op(byte: u8) -> bool {
     matches!(byte, 0x70..=0x7F | 0xE0..=0xE3 | 0xEB)
 }
@@ -116,8 +105,8 @@ fn has_bare_word(text: &str, name: &str) -> bool {
 }
 
 /// One recorded fixpoint edit, in record order. Indices
-/// refer to the list state at record time; Python replays
-/// in the same order with the existing constructors.
+/// refer to the list state at record time; a replay applies the edits
+/// in the same order.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SplitOp {
     /// `items[idx:idx+1] = _data_fallback(...)`.
@@ -147,7 +136,7 @@ pub struct SplitTape {
     pub notes: Vec<String>,
 }
 
-/// The working mirror: owned `_Line` reads. Constructed
+/// The working line of the splitter. Constructed
 /// db lines carry the fake text `"db "` - the only text
 /// property the fixpoint ever observes on them is the
 /// `"db "` prefix (cost branch; every other predicate
@@ -193,7 +182,7 @@ pub(crate) fn trailing_note(code: &str, decoded: &str, reason: &str, limit: usiz
     (short.chars().count() <= limit).then_some(short)
 }
 
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 mod native_group_metrics {
     use super::*;
 
@@ -464,7 +453,6 @@ fn first_crossed(
     by_mark.into_iter().min_by_key(|&(mark, _)| mark)
 }
 
-/// Twin of `reconstruct._severed_asm_pairs`.
 fn severed_asm_pairs(
     items: &[MirrorLine],
     converted: &HashSet<i64>,
@@ -524,8 +512,7 @@ fn severed_asm_pairs(
     severed
 }
 
-/// Twin of `reconstruct._try_pascal_label`, recording ops.
-/// Returns whether the edge resolved (else the caller
+/// Recording ops. Returns whether the edge resolved (else the caller
 /// records a db fallback for idx).
 fn try_pascal_label(
     items: &mut Vec<MirrorLine>,
@@ -661,10 +648,9 @@ fn try_pascal_label(
     true
 }
 
-/// Twin of `reconstruct._convert_crossed`, recording ops.
-/// `cut` is signed: `blocked_at` is `idx - 1`, which is -1
-/// when line 0 overflows (then nothing crosses, like the
-/// original, and the raise path names the pins).
+/// Recording ops. `cut` is signed: `blocked_at` is `idx - 1`, which is -1
+/// when line 0 overflows (then nothing crosses, and the error path names the
+/// pins).
 fn convert_crossed(
     items: &mut Vec<MirrorLine>,
     cut: i64,
@@ -705,7 +691,7 @@ fn drop_asm_def(line: &MirrorLine, target: i64) -> bool {
         && !line.is_comment && !line.plabel && line.defs.as_slice() == [target]
 }
 
-/// Preserve bytes for native source, or just their cost for bridge replay.
+/// Preserve bytes for source output, or just their cost for tape replay.
 fn splice_db(items: &mut Vec<MirrorLine>, idx: usize, source_comments: Option<bool>) {
     let fresh = instruction_as_data(&items[idx], source_comments);
     items.splice(idx..idx + 1, fresh);
@@ -755,8 +741,7 @@ pub(crate) fn instruction_as_data(line: &MirrorLine, source_comments: Option<boo
     fresh
 }
 
-/// Twin of `reconstruct._split_statements`, recording the
-/// op tape. `stmt_cap` is the resolved cap, `has_progress`
+/// Recording the op tape. `stmt_cap` is the resolved cap, `has_progress`
 /// whether notes collect, `block_extra` the run charge.
 pub fn split_tape(
     lines: Vec<MirrorLine>,
@@ -781,8 +766,6 @@ fn split_items(
     let mut converted: HashSet<i64> = HashSet::new();
     let mut tick = std::time::Instant::now();
     let mut passes: i64 = 0;
-    // `pending` in the original is write-only (commented
-    // but never read); skipped.
     loop {
         passes += 1;
         if has_progress && tick.elapsed().as_secs_f64() >= 1.0 {
@@ -960,8 +943,8 @@ pub fn split_main_source(
 }
 
 /// A split body cannot share one leading pool. Retry with the record piece
-/// left in place. In `_asm_groups_once` the trial list shares the original
-/// lines, so in-place label edits survive, but insertions and splices do not.
+/// left in place. The retry shares the initial lines, so in-place label
+/// edits survive, but insertions and splices do not.
 pub(crate) fn split_main_with_pool(
     mut body: Vec<MirrorLine>, mut pool: Vec<MirrorLine>, comments: bool,
 ) -> Result<(bool, Vec<Vec<MirrorLine>>), SplitOutcome> {
@@ -1070,248 +1053,5 @@ fn goto_trivial_jumps(group: &mut [MirrorLine]) {
         line.text = format!("  goto {};", pascal_label_name(target));
         line.stmt = true;
         line.refs = vec![target];
-    }
-}
-
-/// Test-only probes (leaf differentials; the fixpoint
-/// bridge lands with the flip).
-#[cfg(feature = "python")]
-pub mod probe {
-    use pyo3::prelude::*;
-    use pyo3::types::PyDict;
-
-    use super as twin;
-    use crate::span::MInsn;
-
-    pub(crate) fn mirror_of(obj: &Bound<PyAny>) -> PyResult<twin::MirrorLine> {
-        let decode = |raw: &Bound<PyAny>| -> PyResult<MInsn> {
-            Ok(MInsn {
-                addr: raw.getattr("addr")?.extract()?,
-                raw: raw.getattr("raw")?.extract()?,
-                mnemonic: raw.getattr("mnemonic")?.extract()?,
-                op_str: raw.getattr("op_str")?.extract()?,
-                reloc: raw.getattr("reloc")?.extract()?,
-                branch_target: raw.getattr("branch_target")?.extract()?,
-                far_call: raw.getattr("far_call")?.extract()?,
-                id: raw.getattr("id")?.extract()?,
-                original: None,
-            })
-        };
-        let optional = |name| match obj.getattr(name) {
-            Ok(value) if !value.is_none() => Ok(Some(value)),
-            Ok(_) => Ok(None),
-            Err(error) if error.is_instance_of::<pyo3::exceptions::PyAttributeError>(obj.py()) => Ok(None),
-            Err(error) => Err(error),
-        };
-        let sequence = |name| -> PyResult<Option<Vec<MInsn>>> {
-            optional(name)?.map(|value| {
-                value.try_iter()?.map(|record| decode(&record?)).collect()
-            }).transpose()
-        };
-        let insn = {
-            let raw = obj.getattr("insn")?;
-            if raw.is_none() {
-                None
-            } else {
-                Some(decode(&raw)?)
-            }
-        };
-        let span = {
-            let raw = obj.getattr("span")?;
-            if raw.is_none() {
-                None
-            } else {
-                let pair: (i64, i64) = raw.extract()?;
-                Some(pair)
-            }
-        };
-        Ok(twin::MirrorLine {
-            text: obj.getattr("text")?.extract()?,
-            nbytes: obj.getattr("nbytes")?.extract()?,
-            is_comment: obj.getattr("is_comment")?.extract()?,
-            literal_note_at: None,
-            defs: obj.getattr("defs")?.extract::<Vec<i64>>()?,
-            refs: obj.getattr("refs")?.extract::<Vec<i64>>()?,
-            insn,
-            shape_insns: sequence("shape_insns")?,
-            twin_insns: sequence("twin_insns")?,
-            jump_target: optional("jump_target")?.map(|value| value.extract()).transpose()?,
-            span,
-            call_to: obj.getattr("call_to")?.extract()?,
-            stmt: obj.getattr("stmt")?.extract()?,
-            plabel: obj.getattr("plabel")?.extract()?,
-            site: obj.getattr("site")?.extract()?,
-            extra_cost: obj.getattr("extra_cost")?.extract()?,
-            cont: obj.getattr("cont")?.extract()?,
-            main_branch_target: false,
-        })
-    }
-
-    pub(crate) fn consts_of(obj: &Bound<PyDict>) -> PyResult<twin::MetricConsts> {
-        Ok(twin::MetricConsts {
-            def_extra: obj
-                .get_item("def_extra")?
-                .ok_or_else(|| {
-                    pyo3::exceptions::PyValueError::new_err("def_extra")
-                })?
-                .extract()?,
-            stmt_extra: obj
-                .get_item("stmt_extra")?
-                .ok_or_else(|| {
-                    pyo3::exceptions::PyValueError::new_err("stmt_extra")
-                })?
-                .extract()?,
-            if_extra: obj
-                .get_item("if_extra")?
-                .ok_or_else(|| {
-                    pyo3::exceptions::PyValueError::new_err("if_extra")
-                })?
-                .extract()?,
-            numif_extra: obj
-                .get_item("numif_extra")?
-                .ok_or_else(|| {
-                    pyo3::exceptions::PyValueError::new_err("numif_extra")
-                })?
-                .extract()?,
-        })
-    }
-
-    #[pyfunction]
-    fn s4_data_byte(byte: u8) -> String {
-        twin::data_byte_text(byte)
-    }
-
-    #[pyfunction]
-    fn s4_db_split(raw: Vec<u8>) -> Vec<i64> {
-        twin::db_nbytes_split(&raw)
-    }
-
-    #[pyfunction]
-    fn s4_cond_extra(stripped: &str, consts: &Bound<PyDict>) -> PyResult<f64> {
-        Ok(twin::cond_extra(stripped, &consts_of(consts)?))
-    }
-
-    #[pyfunction]
-    fn s4_pascal_label_name(target: i64) -> String {
-        twin::pascal_label_name(target)
-    }
-
-    #[pyfunction]
-    fn s4_line_cost(
-        line: &Bound<PyAny>,
-        def_index: &Bound<PyDict>,
-        idx: usize,
-        consts: &Bound<PyDict>,
-    ) -> PyResult<f64> {
-        let view = mirror_of(line)?;
-        let mut index = std::collections::HashMap::new();
-        for (key, value) in def_index.iter() {
-            index.insert(
-                key.extract::<i64>()?,
-                value.extract::<usize>()?,
-            );
-        }
-        Ok(view.cost(&index, idx, &consts_of(consts)?))
-    }
-
-    pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-        m.add_function(wrap_pyfunction!(s4_data_byte, m)?)?;
-        m.add_function(wrap_pyfunction!(s4_db_split, m)?)?;
-        m.add_function(wrap_pyfunction!(s4_cond_extra, m)?)?;
-        m.add_function(wrap_pyfunction!(s4_pascal_label_name, m)?)?;
-        m.add_function(wrap_pyfunction!(s4_line_cost, m)?)?;
-        Ok(())
-    }
-}
-
-/// The S4 subsystem bridge: the splitter fixpoint in one
-/// FFI crossing per line list. Returns the op tape plus
-/// the outcome plus progress notes; Python applies the
-/// tape with the existing constructors.
-#[cfg(feature = "python")]
-pub mod bridge {
-    use pyo3::prelude::*;
-    use pyo3::types::{PyDict, PyList};
-
-    use super as twin;
-
-    #[pyfunction]
-    #[pyo3(signature = (items, block_extra, stmt_cap, consts, has_progress))]
-    fn split_bundle(
-        py: Python<'_>,
-        items: &Bound<PyList>,
-        block_extra: f64,
-        stmt_cap: f64,
-        consts: &Bound<PyDict>,
-        has_progress: bool,
-    ) -> PyResult<Py<pyo3::types::PyTuple>> {
-        let mut lines = Vec::with_capacity(items.len());
-        for item in items.iter() {
-            lines.push(super::probe::mirror_of(&item)?);
-        }
-        let tape = twin::split_tape(
-            lines,
-            block_extra,
-            stmt_cap,
-            &super::probe::consts_of(consts)?,
-            has_progress,
-        );
-        // (kind, x, y, s, t): db is (idx), text is
-        // (pos, token, name), drop is (target), plabel is
-        // (tpos, target).
-        let mut encoded = Vec::with_capacity(tape.ops.len());
-        for op in tape.ops.iter() {
-            let item = match op {
-                twin::SplitOp::DbFallback(idx) => {
-                    ("db", *idx as i64, 0, String::new(), String::new())
-                }
-                twin::SplitOp::TextReplace(pos, token, name) => (
-                    "text",
-                    *pos as i64,
-                    0,
-                    token.clone(),
-                    name.clone(),
-                ),
-                twin::SplitOp::DropDef(target) => {
-                    ("drop", *target, 0, String::new(), String::new())
-                }
-                twin::SplitOp::InsertPlabel(tpos, target) => {
-                    ("plabel", *tpos as i64, *target, String::new(), String::new())
-                }
-            };
-            encoded.push(item);
-        }
-        let ops = PyList::new(py, encoded)?;
-        let outcome: (String, Vec<(i64, i64)>, Vec<i64>) = match tape.outcome
-        {
-            twin::SplitOutcome::Groups(ranges) => (
-                "groups".to_string(),
-                ranges
-                    .iter()
-                    .map(|(start, end)| (*start as i64, *end as i64))
-                    .collect(),
-                Vec::new(),
-            ),
-            twin::SplitOutcome::FarBlocked(pins) => {
-                ("far".to_string(), Vec::new(), pins)
-            }
-            twin::SplitOutcome::Irreducible => {
-                ("raise".to_string(), Vec::new(), Vec::new())
-            }
-        };
-        let out = pyo3::types::PyTuple::new(
-            py,
-            [
-                ops.into_any(),
-                outcome.into_pyobject(py)?.into_any(),
-                PyList::new(py, tape.notes)?.into_any(),
-            ],
-        )?;
-        Ok(out.unbind())
-    }
-
-    pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-        m.add_function(wrap_pyfunction!(split_bundle, m)?)?;
-        Ok(())
     }
 }

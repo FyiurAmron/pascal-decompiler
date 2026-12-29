@@ -47,7 +47,7 @@ pub(crate) fn choose<T>(
     if better { second } else { first }
 }
 
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

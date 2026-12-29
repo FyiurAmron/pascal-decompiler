@@ -345,7 +345,7 @@ pub fn bundle_table(
     output
 }
 
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 mod native_ledger_reporting {
     use super::*;
     use crate::ledger::build_ledger;

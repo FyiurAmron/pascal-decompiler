@@ -283,7 +283,7 @@ pub(crate) fn refine_bundle_cells(
     for &paragraph in units {
         if let Some(bodies) = variable_bodies(image, paragraph) {
             merge(body_var_evidence(&bodies, helpers));
-            // Python scans each unit's trimmed instructions in address order.
+            // Scan each unit's trimmed instructions in address order.
             let code: Vec<_> = bodies.into_iter().flatten().collect();
             pairs.extend(same_kind_pairs(&code));
         }
@@ -564,7 +564,7 @@ fn written_cells(code: &[MInsn]) -> impl Iterator<Item = i64> + '_ {
     })
 }
 
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 mod native_data {
     use std::collections::HashSet;
 

@@ -1,5 +1,3 @@
-#![cfg(not(feature = "python"))]
-
 use tpdecomp_rs::helpers::runtime_shape_offsets;
 use tpdecomp_rs::model::HelperMirror;
 use tpdecomp_rs::s1b::{Engine, RowVerdict, SpanCtx};

@@ -1,5 +1,3 @@
-#![cfg(not(feature = "python"))]
-
 use tpdecomp_rs::data_layout::{global_record, GlobalLayouts};
 use tpdecomp_rs::model::ParamSlotMirror;
 use tpdecomp_rs::s1b::{Engine, RowVerdict, SpanCtx};

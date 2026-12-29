@@ -24,7 +24,7 @@ pub struct BundleFiles {
     /// The bytes from DS:0002h that typed constants of a source declare.
     #[doc(hidden)]
     pub placed_prefix: Option<Vec<u8>>,
-    #[cfg(all(test, not(feature = "python")))]
+    #[cfg(test)]
     pub(crate) standard_files: Option<std::collections::HashSet<i64>>,
 }
 

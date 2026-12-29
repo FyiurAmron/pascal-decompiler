@@ -1,5 +1,3 @@
-#![cfg(not(feature = "python"))]
-
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::OnceLock;
@@ -220,7 +218,7 @@ fn position(insns: &[MInsn], address: i64) -> i64 {
 fn probe_context(helpers: HashMap<i64, String>) -> ProbeCtx {
     ProbeCtx {
         helper_names: helpers, span_starts: Default::default(), ret_bytes: Default::default(),
-        cross_bytes: None, helpers_id: 0, starts_id: 0, ret_id: 0, cross_id: None,
+        cross_bytes: None,
     }
 }
 
@@ -650,27 +648,6 @@ fn table_bounds_and_uses_shapes() {
         assert_eq!(s1a::sweep_table_uses(&decode(raw, 0, &[]), scope.clone()),
             [((scope.clone(), "global", index), stride, base, count)]);
     }
-}
-
-#[test]
-fn arith_guard_text_roles() {
-    let names = [(0x25d, ("B025D".into(), "shortint".into())), (0x19e, ("G019E".into(), "integer".into()))].into();
-    let add = || ("add".into(), 0x25d, 735, 0x19e, "jg".into(), 0x100, 13);
-    let double = || ("dbl".into(), 0x25d, 735, 0x19e, "jle".into(), 0x100, 17);
-    for (shape, role, prefix, expected) in [
-        (add(), "true", "", "G019E < B025D + 735"), (add(), "false", "", "G019E >= B025D + 735"),
-        (double(), "true", "", "G019E >= B025D + 735 + B025D"),
-        (double(), "false", "", "G019E < B025D + 735 + B025D"),
-        (add(), "true", "P", "PG019E < PB025D + 735"),
-    ] {
-        assert_eq!(s1a::arith_guard_text(shape, role, &names, prefix).as_deref(), Some(expected));
-    }
-    let mut miss = add();
-    miss.4 = "jmp".into();
-    assert_eq!(s1a::arith_guard_text(miss, "true", &names, ""), None);
-    let mut word_names = names;
-    word_names.get_mut(&0x25d).unwrap().1 = "word".into();
-    assert_eq!(s1a::arith_guard_text(add(), "true", &word_names, ""), None);
 }
 
 #[test]

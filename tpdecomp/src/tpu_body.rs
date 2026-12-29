@@ -11,13 +11,13 @@ use crate::span::has_pfx;
 use crate::tpu_layout::{Block, ParsedTpu, Reloc, TpuVersion};
 use crate::x86_ids::*;
 
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 #[path = "../../tests/native_helpers/tpu_fixture_bodies.rs"]
 mod fixture_bodies;
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 #[path = "../../tests/native_helpers/live_compiler.rs"]
 mod native_live_compiler;
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 #[path = "../../tests/native_helpers/tpu_body_cases.rs"]
 mod native_body_cases;
 
@@ -726,7 +726,7 @@ impl TpuBodyItems {
     }
 }
 
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 mod raw_entry_tests {
     use super::*;
 

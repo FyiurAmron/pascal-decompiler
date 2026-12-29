@@ -134,7 +134,7 @@ fn apply_begin_end_policy(tape: Vec<MirrorLine>) -> Vec<MirrorLine> {
     }
 }
 
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 mod native_main_groups {
     use super::*;
     use crate::s6::disassemble_rs;
@@ -269,7 +269,7 @@ mod native_main_groups {
     }
 }
 
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 mod far_cut_routing {
     use super::*;
     use std::cell::Cell;
@@ -557,7 +557,7 @@ pub struct MainGroupMetrics {
 }
 
 /// Meter TP 7 statement groups without supplying variable names or linked units.
-/// Like `_asm_groups(data)`, this leaves stores without a declaration in BASM.
+/// Stores without a declaration stay in BASM.
 pub fn asm_group_metrics(raw: &[u8]) -> Result<MainGroupMetrics, String> {
     reconstruct_main_using_prefix_policy(
         raw, MainRequest::GroupMetrics, true, None, pre_entry_unit_splice_enabled(), None, false, None,
@@ -578,7 +578,7 @@ pub(crate) struct MainEmission {
     pub group_metrics: MainGroupMetrics,
 }
 
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 mod plain_otchlan_metrics {
     use super::*;
 
@@ -1148,7 +1148,7 @@ fn reconstruct_main_70_once(
             })
     };
     context.io_bare = unchecked_io;
-    // Like `_body_items`, only admit the helper rows (even bare calls such
+    // Only admit the helper rows (even bare calls such
     // as Randomize) when the caller supplied a variable model.
     let (mut engine, span) = if matched && !object_prefix && !unbound && recovery != BodyRecovery::Assembly {
         context.far_arity = Some(simple_call_arities(bundle, system));
@@ -1281,9 +1281,9 @@ fn reconstruct_main_70_once(
     }
     // Keep literal preparation intact: the probe only changes the grouping
     // route, after the located spans have identified the main's literal pool.
-    #[cfg(all(test, not(feature = "python")))]
+    #[cfg(test)]
     let grouping_probe = far_cut_routing::GROUPING.get();
-    #[cfg(all(test, not(feature = "python")))]
+    #[cfg(test)]
     let pre_procedures = pre_procedures && !grouping_probe.is_some_and(|(suppress, _)| suppress);
     let mut pre_vrelax = false;
     let mut pre_entry_scan = None;
@@ -1605,7 +1605,7 @@ fn reconstruct_main_70_once(
     } else {
         Vec::new()
     };
-    #[cfg(all(test, not(feature = "python")))]
+    #[cfg(test)]
     let tape = match grouping_probe {
         Some((_, edit)) => edit(unlifted_sites, tape),
         None => tape,

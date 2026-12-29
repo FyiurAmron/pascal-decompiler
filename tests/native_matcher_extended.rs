@@ -1,5 +1,3 @@
-#![cfg(not(feature = "python"))]
-
 use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
 
@@ -134,7 +132,6 @@ edge_cases!(helpers;
         .map(|(left, right, target, len, op)| (operand_pair(left), operand_pair(right), target, len, op)),
     writeln_call_edges => s1a::writeln_call,
     val_call_edges => s1a::val_call,
-    write_mixed_call_edges => s1a::write_mixed_call,
     read_str_tablecell_call_edges => |v, p, h| s1a::read_str_tablecell_call(v, p, h)
         .map(|(file, part, maxlen, readln, len)| (file, m1::table_part_val("table", part), maxlen, readln, len)),
     write_int_plaintable_call_edges => |v, p, h| s1a::write_int_plaintable_call(v, p, h)
@@ -163,9 +160,7 @@ edge_cases!(helpers;
     random_rev_sub_edges => s1a::random_rev_sub,
     random_seed_store_edges => s1a::random_seed_store,
     random_two_call_edges => s1a::random_two_call,
-    long_random_assign_edges => s1a::long_random_assign,
     long_sub_call_assign_edges => s1a::long_sub_call_assign,
-    long_sub_random_assign_edges => s1a::long_sub_random_assign,
     block_transfer_call_edges => s1a::block_transfer_call,
     str_idx_char_cmp_edges => s1a::str_idx_char_cmp,
     random_pushed_trunc_long_edges => s1a::random_pushed_trunc_long,

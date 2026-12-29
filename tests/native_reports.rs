@@ -1,5 +1,3 @@
-#![cfg(not(feature = "python"))]
-
 use std::collections::HashSet;
 use std::path::Path;
 

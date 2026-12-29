@@ -1,5 +1,3 @@
-#![cfg(not(feature = "python"))]
-
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::OnceLock;
 
@@ -275,19 +273,10 @@ fn trivial_call_sweep() {
 
 #[test]
 fn if_cond_text_sweep() {
-    type NumCond = (String, i64, i64, bool, i64, String, i64, i64);
-
     fixture().check_indexed("if_cond_text_sweep", 100, |_| vec![("plain", ""), ("qualified", "U.")], |v, _| {
-        let actual: Vec<_> = positions(v.len())
+        positions(v.len())
             .filter_map(|pos| s1a::num_cond(v, pos as i64, false).map(|hit| (pos as i64, hit)))
-            .collect();
-        let game = fixture().image_name(v);
-        if let Some(expected) = fixture().live_input::<Vec<(i64, NumCond)>>(&format!("if-cond/{game}")) {
-            assert_eq!(actual, expected, "if_cond_text_sweep: condition inputs");
-            expected
-        } else {
-            actual
-        }
+            .collect::<Vec<_>>()
     }, |_, (pos, hit), prefix| {
         const KINDS: [&str; 7] = ["word", "integer", "byte", "shortint", "string", "char", "longint"];
         let names = [hit.1, hit.2].into_iter().map(|addr| {
@@ -334,14 +323,7 @@ fn prefixes(v: &[MInsn], _: &impl Sized) -> impl Iterator<Item = usize> {
 }
 
 fn ds_sites(v: &[MInsn], end: usize) -> Vec<(i64, i64)> {
-    let actual = s5::collect_ds_refs(&v[..end]).2;
-    let game = fixture().image_name(v);
-    if let Some(expected) = fixture().live_input(&format!("s5-sites/{game}/{end}")) {
-        assert_eq!(actual, expected, "{game}[:{end}]: S5 DS sites");
-        expected
-    } else {
-        actual
-    }
+    s5::collect_ds_refs(&v[..end]).2
 }
 
 corpus_sweeps!(100, no_config, prefixes;
@@ -392,13 +374,12 @@ fn system_helpers(v: &[MInsn]) -> Vec<(&'static str, HashMap<i64, String>)> {
     assert_eq!(maps.len(), 3);
     let game = fixture().image_name(v);
     let actual = &maps[game];
-    let mut names: HashMap<i64, String> = fixture().live_input(&format!("s5-helpers/{game}")).unwrap_or_else(|| {
-        references().lines().find_map(|line| line.strip_prefix(&format!("# {game} System ")))
-            .unwrap().split_whitespace().map(|pair| {
-                let (offset, name) = pair.split_once(':').unwrap();
-                (offset.parse().unwrap(), name.to_owned())
-            }).collect()
-    });
+    let mut names: HashMap<i64, String> = references().lines()
+        .find_map(|line| line.strip_prefix(&format!("# {game} System ")))
+        .unwrap().split_whitespace().map(|pair| {
+            let (offset, name) = pair.split_once(':').unwrap();
+            (offset.parse().unwrap(), name.to_owned())
+        }).collect();
     // Rust also recognizes these non-string helpers in the linked System.
     if game == "DIGIWARR" {
         for (at, name) in [(0xc94, "block_assign"), (0x1002, "set_init"),

@@ -152,7 +152,7 @@ impl StockCatalog {
     }
 }
 
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 #[test]
 fn offline_match_checks_the_entire_unrelocated_block() {
     let bytes = include_bytes!("../../../corpus/TP70/TURBO.TPL/CRT.TPU");
@@ -174,6 +174,6 @@ fn offline_match_checks_the_entire_unrelocated_block() {
     assert!(!recognizes(&code));
 }
 
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 #[path = "../../../tests/native_helpers/stock_units.rs"]
 mod stock_units;

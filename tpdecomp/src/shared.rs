@@ -67,7 +67,7 @@ impl<A, T: From<[A; N]>, const N: usize> From<[A; N]> for Shared<T> {
     }
 }
 
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 #[test]
 fn a_change_does_not_reach_the_other_clones() {
     let first: Shared<IndexMap<i32, i32>> = [(1, 2)].into();

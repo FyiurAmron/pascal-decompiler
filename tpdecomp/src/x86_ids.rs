@@ -1,8 +1,6 @@
 //! Numeric x86 insn ids mirroring capstone (generated - do not hand-edit).
 //!
-//! Generated from the same observed pairs as
-//! `tpdecomp/mnemonic_ids.py` (see build/tmp/probe_ids.py);
-//! test_s6 pins the live capstone values.
+//! `tests/native_capstone.rs` pins the live capstone values.
 
 pub const X86_INS_AAA: i64 = 1;
 pub const X86_INS_AAD: i64 = 2;

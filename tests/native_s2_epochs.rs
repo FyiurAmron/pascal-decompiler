@@ -1,5 +1,3 @@
-#![cfg(not(feature = "python"))]
-
 use std::collections::{HashMap, HashSet};
 use std::fmt::Debug;
 use std::str::FromStr;
@@ -42,9 +40,6 @@ fn epochs() -> &'static [Epoch] {
     static EPOCHS: OnceLock<Vec<Epoch>> = OnceLock::new();
     EPOCHS.get_or_init(|| {
         let text = TEXT.get_or_init(|| {
-            if let Some(path) = std::env::var_os("TPDECOMP_TEST_NATIVE_ORACLE") {
-                return serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-            }
             let raw = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(
                 include_bytes!("fixtures/s2-span-epochs.txt.zlib"), 12 * 1024 * 1024,
             ).unwrap();

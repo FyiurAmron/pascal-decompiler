@@ -1,5 +1,3 @@
-#![cfg(not(feature = "python"))]
-
 use std::path::Path;
 use tpdecomp_rs::emu::{compile_make, compiler_units_at, verified_compiler_at, CompilerBuild};
 use tpdecomp_rs::mz::parse_mz_bytes;

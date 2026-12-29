@@ -520,19 +520,6 @@ pub(crate) fn frame_parameters(bytes: i64) -> String {
     if words.is_empty() { String::new() } else { format!("({})", words.join("; ")) }
 }
 
-/// Carry a converted body through header emission and optional TPU line relaying.
-pub fn linked_procedure_text(
-    start: i64,
-    name: String,
-    stack_check: bool,
-    recorded_line: Option<i64>,
-    span: crate::span_text::ConvertedSpan,
-    aliases: &BTreeMap<i64, String>,
-    table: Option<&crate::tpulines::ProcLines>,
-) -> ProcedureText {
-    procedure_text(start, name, stack_check, recorded_line, span.into(), aliases, table)
-}
-
 fn procedure_text(
     start: i64, name: String, stack_check: bool, recorded_line: Option<i64>,
     span: crate::span_cache::UnitSpan, aliases: &BTreeMap<i64, String>,

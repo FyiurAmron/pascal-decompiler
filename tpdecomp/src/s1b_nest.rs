@@ -1,9 +1,4 @@
-//! S1b-2: nested-helper twins (`_span_shapes` closures).
-//!
-//! These twin the nested functions as `Engine` methods: every
-//! cell the closures capture (instructions, ctx, found,
-//! consumed, addr maps, prologue hoists) is an engine field,
-//! so the twins read and mutate exactly like the originals.
+//! Helpers shared by the shape rows, as `Engine` methods.
 
 use indexmap::IndexMap;
 use num_traits::ToPrimitive;
@@ -24,8 +19,8 @@ pub enum StrOperand {
 }
 
 /// The six scaled-table part fields plus the optional
-/// pointer field (`_table_source_text` ignores the field,
-/// `_ptr_table_text` requires it).
+/// pointer field (`table_source_text` ignores the field,
+/// `ptr_table_text` requires it).
 #[derive(Clone, Debug)]
 pub struct TablePart {
     pub space: String,
@@ -37,8 +32,7 @@ pub struct TablePart {
 }
 
 impl Engine {
-    /// Twin of the nested `_helper_named`: whether `ins` is
-    /// an lcall to the named helper.
+    /// Whether `ins` is an lcall to the named helper.
     pub fn helper_named(&self, pos: i64, name: &str) -> bool {
         let ins = crate::span::at(&self.insns, pos);
         ins.id == X86_INS_LCALL
@@ -52,8 +46,7 @@ impl Engine {
             })
     }
 
-    /// Twin of the nested `note_literal`: note a literal use
-    /// into found.order (False for unknown offsets).
+    /// Note a literal use into found.order (False for unknown offsets).
     pub fn note_literal(&mut self, offset: i64) -> bool {
         if !self.ctx.record_text.contains_key(&offset) {
             return false;
@@ -64,8 +57,7 @@ impl Engine {
         true
     }
 
-    /// Twin of the nested `slot_of`: (name, capacity) for a
-    /// value-string slot at `param`.
+    /// (name, capacity) for a value-string slot at `param`.
     pub fn slot_of(&self, param: i64) -> Option<(String, Option<i64>)> {
         for (n, slot) in self.ctx.slots.iter().enumerate() {
             if slot.offset == param
@@ -83,18 +75,7 @@ impl Engine {
         None
     }
 
-    /// Twin of the nested `want_depth`: temp depth for a
-    /// clamped capacity (plus the Word-result word above).
-    pub fn want_depth(&self, capacity: i64) -> i64 {
-        let mut temp = (capacity + 2).div_euclid(2) * 2;
-        if self.ctx.funct.as_deref() == Some("Word") {
-            temp += 2;
-        }
-        temp
-    }
-
-    /// Twin of the nested `_frame_string`: ("temp"/"local",
-    /// name) for a frame-tier string operand.
+    /// ("temp"/"local", name) for a frame-tier string operand.
     pub fn frame_string(&self, depth: i64) -> Option<(String, String)> {
         if let Some(temp) = self.ctx.param_temps.get(&depth) {
             return Some(("temp".to_string(), temp.clone()));
@@ -106,8 +87,7 @@ impl Engine {
         Some(("local".to_string(), entry.0.clone()))
     }
 
-    /// Twin of the nested `_counter_text`: index-counter
-    /// spelling for the indexed rows.
+    /// Index-counter spelling for the indexed rows.
     pub fn counter_text(
         &self,
         space: &str,
@@ -130,8 +110,7 @@ impl Engine {
         Some(format!("{}{}", self.ctx.prefix, var.0))
     }
 
-    /// Twin of the nested `_pointer_dest`: through-pointer
-    /// destination spelling for a carved layout.
+    /// Through-pointer destination spelling for a carved layout.
     pub fn pointer_dest(
         &self,
         pointer: &str,
@@ -151,8 +130,7 @@ impl Engine {
         None
     }
 
-    /// Twin of the nested `frame_disp`: depth N of a plain
-    /// `OP r, [bp-N]` form, else None.
+    /// Depth N of a plain `OP r, [bp-N]` form, else None.
     pub fn frame_disp(&self, pos: i64, opcode: i64, reg: i64) -> Option<i64> {
         let ins = crate::span::at(&self.insns, pos);
         if ins.reloc
@@ -182,8 +160,7 @@ impl Engine {
         }
     }
 
-    /// Twin of the nested `_random_self_acc`: accumulator
-    /// text for a Random self-op.
+    /// Accumulator text for a Random self-op.
     pub fn random_self_acc(
         &self,
         space: &str,
@@ -204,39 +181,7 @@ impl Engine {
         Some(entry.0.clone())
     }
 
-    /// Twin of the nested `_str_dst_text`: destination
-    /// spelling with capacity agreement.
-    pub fn str_dst_text(
-        &self,
-        kind: &str,
-        val: i64,
-        maxlen: i64,
-    ) -> Option<String> {
-        if kind == "mov" {
-            let var = self.ctx.variables.get(&val)?;
-            if var.1 != "string"
-                || self.ctx.string_caps.get(&val).copied().unwrap_or(0xff)
-                    != maxlen
-            {
-                return None;
-            }
-            return Some(format!("{}{}", self.ctx.prefix, var.0));
-        }
-        let resolved = self.frame_string(val)?;
-        if resolved.0 == "temp" {
-            if maxlen != 0xff {
-                return None;
-            }
-        } else if self.ctx.frame_caps.get(&val).copied().unwrap_or(0xff)
-            != maxlen
-        {
-            return None;
-        }
-        Some(resolved.1)
-    }
-
-    /// Twin of the nested `_frame_file_arm`: (depth, next)
-    /// for `lea REG,[bp-N]; push ss; push REG`.
+    /// (depth, next) for `lea REG,[bp-N]; push ss; push REG`.
     pub fn frame_file_arm(&self, pos: i64) -> Option<(i64, i64)> {
         if pos + 3 > self.insns.len() as i64 {
             return None;
@@ -275,8 +220,7 @@ impl Engine {
         }
     }
 
-    /// Twin of the nested `_temp_scratch_free`: whether a
-    /// chain temp is scratch (optionally past `stop`).
+    /// Whether a chain temp is scratch (optionally past `stop`).
     pub fn temp_scratch_free(
         &self,
         depth: i64,
@@ -295,8 +239,7 @@ impl Engine {
         let Some(stop) = stop else {
             return true;
         };
-        // Python slice clamp (negatives wrap, over-range
-        // clamps), exactly like instructions[stop:].
+        // Negative stops count from the end; over-range stops clamp.
         let total = self.insns.len() as i64;
         let from = (if stop < 0 { total + stop } else { stop })
             .clamp(0, total) as usize;
@@ -310,8 +253,7 @@ impl Engine {
         true
     }
 
-    /// Twin of the nested `_str_src_text`: source-operand
-    /// spelling for the string statement rows.
+    /// Source-operand spelling for the string statement rows.
     pub fn str_src_text(
         &mut self,
         kind: &str,
@@ -366,8 +308,7 @@ impl Engine {
         Some(resolved.1)
     }
 
-    /// Twin of the nested `_str_side_text`: one side of a
-    /// two-variable string compare.
+    /// One side of a two-variable string compare.
     pub fn str_side_text(
         &self,
         kind: &str,
@@ -434,8 +375,7 @@ impl Engine {
         Some(resolved.1)
     }
 
-    /// Twin of the nested `render_bool_call`: call text, or
-    /// None after rolling back noted literals. Like the
+    /// Call text, or None after rolling back noted literals. Like the
     /// original, only found.order rewinds (vrelax stays).
     pub fn render_bool_call(
         &mut self,
@@ -501,8 +441,7 @@ impl Engine {
         Some(format!("{callee}({})", items.join(", ")))
     }
 
-    /// Twin of the nested `_temp_slot_write`: whether the
-    /// use at n redefines the scratch slot.
+    /// Whether the use at n redefines the scratch slot.
     pub fn temp_slot_write(&self, n: i64, depth: i64) -> bool {
         if self.param_str_result(n).is_some_and(|(temp, _)| temp == depth) {
             return true;
@@ -612,8 +551,7 @@ impl Engine {
         false
     }
 
-    /// Twin of the nested `_temp_dead_slot`: whether a slot
-    /// doubles as chain scratch.
+    /// Whether a slot doubles as chain scratch.
     pub fn temp_dead_slot(&self, depth: i64, pos: i64, stop: i64) -> bool {
         if self.ctx.param_temps.contains_key(&depth) {
             return false;
@@ -644,8 +582,7 @@ impl Engine {
         true
     }
 
-    /// Twin of the nested `_pointer_cell`: (pointer text,
-    /// field layout) for a direct or table cell.
+    /// (pointer text, field layout) for a direct or table cell.
     pub fn pointer_cell(
         &self,
         addr: i64,
@@ -699,7 +636,6 @@ impl Engine {
         None
     }
 
-    /// Twin of the nested `_commit_upcase_indexed`:
     /// `S[I] := UpCase(S[I])` over a carved string global.
     pub fn commit_upcase_indexed(
         &mut self,
@@ -728,8 +664,7 @@ impl Engine {
         if statement.len() > crate::s1b::STATEMENT_CAP {
             return crate::s1b::RowVerdict::Next;
         }
-        // Read before take, like the original (out-of-range
-        // positions fail here first).
+        // Read before take, so out-of-range positions fail here first.
         let first_addr = crate::span::at(&self.insns, pos).addr;
         let Some(stop) = self.take_rtl(pos, byte_length) else {
             return crate::s1b::RowVerdict::Next;
@@ -766,8 +701,7 @@ impl Engine {
         (!field.contains(" - 1")).then_some(field)
     }
 
-    /// Twin of the nested `_ifield_cmp_head`: (ref, field
-    /// kind, imm, jcc pos) for an ifield compare head.
+    /// (ref, field kind, imm, jcc pos) for an ifield compare head.
     pub fn ifield_cmp_head(
         &self,
         pos: i64,
@@ -841,8 +775,7 @@ impl Engine {
         Some((field_ref, fkind, imm, end))
     }
 
-    /// Twin of the nested `_random_limit_text`: `Random(...)`
-    /// argument text.
+    /// `Random(...)` argument text.
     pub fn random_limit_text(
         &self,
         kind: &str,
@@ -904,40 +837,6 @@ impl Engine {
             text += &format!(" + {addend}");
         }
         Some(text)
-    }
-
-    /// Twin of the nested `_random_tail_text`: word-tail text
-    /// for Random arithmetic ops.
-    pub fn random_tail_probe(
-        &self, ops: &[Vec<crate::span::Val>], dest_kind: Option<&str>,
-    ) -> Result<Option<String>, crate::span::ProbeArgsError> {
-        use crate::span::{ProbeArgsError, Val};
-        use s1a::ArithOp;
-        let mut parsed = Vec::with_capacity(ops.len());
-        for op in ops {
-            let Val::Str(tag) = op.first().ok_or(ProbeArgsError::Index)? else {
-                return Err(ProbeArgsError::Type);
-            };
-            let int = |index| match op.get(index).ok_or(ProbeArgsError::Index)? {
-                Val::Int(value) => Ok(*value),
-                _ => Err(ProbeArgsError::Type),
-            };
-            parsed.push(match tag.as_str() {
-                "inc" => ArithOp::Inc,
-                "dec" => ArithOp::Dec,
-                "shl" => ArithOp::Shl,
-                "shr" => ArithOp::Shr,
-                "add" | "sub" => match (tag.as_str(), op.get(1).ok_or(ProbeArgsError::Index)?) {
-                    ("add", Val::None) => ArithOp::AddMem(int(2)?),
-                    ("sub", Val::None) => ArithOp::SubMem(int(2)?),
-                    ("add", _) => ArithOp::AddImm(int(1)?),
-                    _ => ArithOp::SubImm(int(1)?),
-                },
-                "mul" => ArithOp::Mul(int(1)?),
-                _ => return Ok(None),
-            });
-        }
-        Ok(self.random_tail_text(&parsed, dest_kind))
     }
 
     pub fn random_tail_text(
@@ -1004,8 +903,7 @@ impl Engine {
         Some(parts)
     }
 
-    /// Twin of the nested `_random_sink_text`: word-sink
-    /// target text.
+    /// Word-sink target text.
     pub fn random_sink_text(
         &self,
         kind: &str,
@@ -1059,8 +957,7 @@ impl Engine {
         None
     }
 
-    /// Twin of the nested `resolve_bool_call`: (target, args,
-    /// bytes, slots, name, crossed) for a Boolean callee.
+    /// (target, args, bytes, slots, name, crossed) for a Boolean callee.
     pub fn resolve_bool_call(
         &self,
         pos: i64,
@@ -1172,8 +1069,7 @@ impl Engine {
             .then_some((target, Vec::new(), 3))
     }
 
-    /// Twin of the nested `_alloc_element`: Pascal
-    /// pointer-table element for a New/Dispose pair.
+    /// Pascal pointer-table element for a New/Dispose pair.
     pub fn alloc_element(
         &self,
         kind: &str,
@@ -1241,8 +1137,7 @@ impl Engine {
         Some(format!("{name}[{index}]"))
     }
 
-    /// Twin of the nested `_alloc_shape`: (element, stop) for
-    /// a New/Dispose pointer-table call.
+    /// (element, stop) for a New/Dispose pointer-table call.
     pub fn alloc_shape(
         &self,
         pos: i64,
@@ -1374,17 +1269,7 @@ impl Engine {
         Some((element, end))
     }
 
-    pub fn checked_loop_ok(
-        &self, top: i64, test_pos: i64, stop_addr: i64,
-    ) -> Result<bool, crate::span::ProbeArgsError> {
-        if test_pos > self.insns.len() as i64 {
-            return Err(crate::span::ProbeArgsError::Index);
-        }
-        Ok(self.loop_ok(top, test_pos, stop_addr))
-    }
-
-    /// Twin of the nested `loop_ok` (plus its `stop_addr`
-    /// closing `_loop_exit_ok`): top/body sanity for repeats.
+    /// Top/body sanity for repeats, including the exit at `stop_addr`.
     pub fn loop_ok(&self, top: i64, test_pos: i64, stop_addr: i64) -> bool {
         self.loop_ok_with_entry(top, test_pos, stop_addr, false)
     }
@@ -1486,8 +1371,7 @@ impl Engine {
         !crossed
     }
 
-    /// Twin of the nested `_param_cond_text`: condition text
-    /// for `cmp [bp+OFF], IMM ; jcc` on a parameter.
+    /// Condition text for `cmp [bp+OFF], IMM ; jcc` on a parameter.
     pub fn param_cond_text(
         &self,
         first_pos: i64,
@@ -1544,10 +1428,8 @@ impl Engine {
             if imm > num_bigint::BigInt::from(0xff) || signed == Some("s") {
                 return None;
             }
-            // Negative immediates raise in the original
-            // (bytes() rejects them); Capstone renders
-            // immediates unsigned, so real texts never reach
-            // it - decline instead of raising here.
+            // Capstone renders immediates unsigned, so real texts
+            // never hold a negative one - decline it.
             let byte: u8 = imm.to_u8()?;
             return Some(format!(
                 "{name} {rel} {}",
@@ -1596,8 +1478,7 @@ impl Engine {
         None
     }
 
-    /// Twin of the nested `_real_store_at`: (ref, kind,
-    /// length) for a word/byte/LongInt store.
+    /// (ref, kind, length) for a word/byte/LongInt store.
     pub fn real_store_at(
         &self,
         pos: i64,
@@ -1685,8 +1566,7 @@ impl Engine {
                 } else if hraw[..2] == [0x89, 0x56] && hraw.len() == 3 {
                     href = ("frame".to_string(), hraw[2] as i8 as i64);
                 } else {
-                    // No length gate in the original: short
-                    // raws pad with zeros like from_bytes.
+                    // Short raws pad with zeros.
                     let lo = *hraw.get(2).unwrap_or(&0);
                     let hi_byte = *hraw.get(3).unwrap_or(&0);
                     href = (
@@ -1706,8 +1586,7 @@ impl Engine {
         ))
     }
 
-    /// Twin of the nested `else_tail_ok`: (else_start, join,
-    /// tail_start) for a then-tail plus single else.
+    /// (else_start, join, tail_start) for a then-tail plus single else.
     pub fn else_tail_ok(
         &self,
         _first_addr: i64,
@@ -1780,8 +1659,7 @@ impl Engine {
         Some((else_start, join, tail.addr))
     }
 
-    /// Twin of the nested `or_chain_ok`: edge rules for a
-    /// committed or-style header.
+    /// Edge rules for a committed or-style header.
     pub fn or_chain_ok(
         &self,
         pos: i64,
@@ -1871,10 +1749,8 @@ impl Engine {
         true
     }
 
-    /// Twin of the nested `_calldef_chain`: (temp, parts,
-    /// dst kind, dst, maxlen, length) for a call-opened
-    /// string chain. Parts ride as a Val list (tag-headed
-    /// tuples, exactly like the original).
+    /// (temp, parts, dst kind, dst, maxlen, length) for a call-opened
+    /// string chain. Parts ride as a Val list of tag-headed tuples.
     pub fn calldef_chain(
         &mut self,
         pos: i64,
@@ -2010,10 +1886,9 @@ impl Engine {
         Some((temp, Val::List(parts), dst_kind, dst_val, maxlen, length))
     }
 
-    /// Twin of the nested `_index_text`: copy index/count
-    /// operand spelling. Values ride as Vals (the shapes are
-    /// genuinely heterogeneous: nested minu pairs, farray
-    /// idents); malformed shapes decline.
+    /// Copy index/count operand spelling. Values ride as Vals (the shapes
+    /// are genuinely heterogeneous: nested minu pairs, farray idents);
+    /// malformed shapes decline.
     pub fn index_text(
         &self,
         kind: &str,
@@ -2197,8 +2072,7 @@ impl Engine {
         Some(format!("{}{}", self.ctx.prefix, var.0))
     }
 
-    /// Twin of the nested `far_then_body_ok`: straight-line
-    /// far body for a guard-to-then flip.
+    /// Straight-line far body for a guard-to-then flip.
     pub fn far_then_body_ok(
         &self,
         first_addr: i64,
@@ -2324,8 +2198,7 @@ impl Engine {
         true
     }
 
-    /// Twin of the nested `_longexpr_text`: statement source
-    /// for one long_expr_chain tree.
+    /// Statement source for one long_expr_chain tree.
     pub fn longexpr_text(
         &mut self,
         node: &s1a::LongNode,
@@ -2520,8 +2393,7 @@ impl Engine {
         }
     }
 
-    /// Twin of the nested `_frame_upcase_text`: upcase source
-    /// spelling for a frame byte cell.
+    /// Upcase source spelling for a frame byte cell.
     pub fn frame_upcase_text(&self, depth: i64) -> Option<String> {
         if let Some(entry) = self.ctx.frame_locals.get(&depth) {
             if entry.1 == "byte" || entry.1 == "shortint" {
@@ -2563,6 +2435,6 @@ impl Engine {
     }
 }
 
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 #[path = "../../tests/native_helpers/nested.rs"]
 mod native_nested_helpers;

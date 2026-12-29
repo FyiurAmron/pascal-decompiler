@@ -26,13 +26,10 @@ instead, except when reproducing a direct quotation verbatim.
 
 ## End-of-task verification
 
-- Build and test standalone Rust with Python bindings disabled:
-  `cargo build --release --no-default-features --bin tpdecomp` and
-  `cargo test --release --no-default-features`. Keep the five-minute
-  test budget. Run relevant opt-in compiler tests serially.
-- Use `tests/de.sh` with its Rust default for corpus projects. Run Python
-  comparisons only when relevant. Skip pytest and extension builds for
-  routine Rust work.
+- Build and test with `cargo build --release` and `cargo test --release`.
+  Keep the five-minute test budget. Run relevant opt-in compiler tests
+  serially.
+- Use `tests/de.sh` for corpus projects.
 - Run the applicable Pascal conformance/compile checks and `git diff --check`;
   report only checks that actually ran.
 - On Linux, prefer running the required compiler and checks directly. Do not
@@ -48,7 +45,7 @@ instead, except when reproducing a direct quotation verbatim.
   can crash WSL.
 - Update `TODO.md` and the dated log as work is completed or priorities change.
   This includes removing finished items from `TODO.md` as work is completed.
-- Report the standalone BOMBKI smoke-test time with every commit that
+- Report the BOMBKI smoke-test time with every commit that
   modifies codegen. Use `-v` for CLI phase timings:
 
   ```sh

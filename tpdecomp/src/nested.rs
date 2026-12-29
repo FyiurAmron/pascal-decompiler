@@ -274,7 +274,7 @@ impl Engine {
     }
 }
 
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 mod native_tests {
     use super::*;
 

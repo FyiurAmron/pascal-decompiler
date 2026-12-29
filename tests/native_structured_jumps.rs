@@ -1,5 +1,3 @@
-#![cfg(not(feature = "python"))]
-
 //! Jumps that share their bytes with a structured statement
 //! in TPC 7.0 and 7.01.
 

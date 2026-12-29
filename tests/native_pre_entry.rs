@@ -1,5 +1,3 @@
-#![cfg(not(feature = "python"))]
-
 #[test]
 fn code_string_uses_names_cs_pointer_loads() {
     use tpdecomp_rs::exe::string_references;

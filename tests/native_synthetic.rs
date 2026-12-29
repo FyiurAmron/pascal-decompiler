@@ -1,6 +1,5 @@
-#![cfg(not(feature = "python"))]
 //! Reconstruct every program in `corpus/synthetic` without a compiler.
-//! Pure Python handles all of them, so a declined input is a regression.
+//! A declined input is a regression.
 
 use std::fs;
 use std::path::{Path, PathBuf};

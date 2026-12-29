@@ -1,5 +1,3 @@
-#![cfg(not(feature = "python"))]
-
 use std::path::Path;
 
 use tpdecomp_rs::artifact::{detect_default, detect_exe_build};

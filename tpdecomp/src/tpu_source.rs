@@ -979,7 +979,7 @@ pub fn tpu_declarations(
     Ok(TpuDeclarations { directives, interface, implementation_data })
 }
 
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 mod native_tpu_source {
     use super::*;
     use crate::tpu_body::TpuBodyModel;

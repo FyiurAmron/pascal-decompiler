@@ -1,5 +1,3 @@
-#![cfg(not(feature = "python"))]
-
 #[path = "native_helpers/gotos.rs"]
 mod gotos;
 #[path = "native_helpers/otchlan.rs"]

@@ -1,7 +1,4 @@
 //! Storage-only type choices for unreferenced reconstructed gaps.
-//!
-//! Twin of `data_layout.py` (that file is deleted; this is
-//! the only copy).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -166,89 +163,6 @@ pub fn set_unused_byte_type(kind: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
-#[cfg(feature = "python")]
-pub mod bridge {
-    use pyo3::prelude::*;
-
-    /// `data_layout.item_alignment` twin.
-    ///
-    /// TPC 7.x global alignment for one item.
-    #[pyfunction(name = "item_alignment")]
-    fn item_alignment_twin(
-        py: Python<'_>,
-        kind: &Bound<'_, PyAny>,
-        size: &Bound<'_, PyAny>,
-    ) -> PyResult<Py<PyAny>> {
-        let none = py.None().into_bound(py).into_any();
-        if kind.eq("byte")? || kind.eq("shortint")? {
-            return Ok(1i64
-                .into_pyobject(py)?
-                .into_any()
-                .unbind());
-        }
-        if kind.eq("bytes")? || kind.eq("shbytes")? {
-            let one = size.eq(1)?;
-            return Ok((if one { 1i64 } else { 2i64 })
-                .into_pyobject(py)?
-                .into_any()
-                .unbind());
-        }
-        if kind.eq("word")?
-            || kind.eq("integer")?
-            || kind.eq("longint")?
-            || kind.eq("string")?
-            || kind.eq("text")?
-            || kind.eq("pointer")?
-            || kind.eq("pad")?
-        {
-            return Ok(2i64
-                .into_pyobject(py)?
-                .into_any()
-                .unbind());
-        }
-        Ok(none.unbind())
-    }
-
-
-    #[pyfunction]
-    #[pyo3(signature = (size, items=None))]
-    fn gap_filler_type(
-        size: i64,
-        items: Option<Vec<(String, i64, i64)>>,
-    ) -> Option<String> {
-        super::gap_filler_type(size, items.unwrap_or_default())
-    }
-
-    #[pyfunction]
-    fn gap_filler_types(
-        items: Vec<(String, i64, i64)>,
-    ) -> indexmap::IndexMap<i64, String> {
-        super::gap_filler_types(items)
-    }
-
-    #[pyfunction]
-    #[pyo3(signature = (items, skip=None))]
-    fn padding_filler_offsets(
-        items: Vec<(String, i64, i64)>,
-        skip: Option<std::collections::HashSet<i64>>,
-    ) -> std::collections::HashSet<i64> {
-        super::padding_filler_offsets(items, skip.unwrap_or_default())
-    }
-
-    #[pyfunction]
-    fn set_unused_byte_type(kind: &str) -> PyResult<()> {
-        super::set_unused_byte_type(kind).map_err(pyo3::exceptions::PyValueError::new_err)
-    }
-
-    pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-        m.add_function(wrap_pyfunction!(gap_filler_type, m)?)?;
-        m.add_function(wrap_pyfunction!(gap_filler_types, m)?)?;
-        m.add_function(wrap_pyfunction!(padding_filler_offsets, m)?)?;
-        m.add_function(wrap_pyfunction!(set_unused_byte_type, m)?)?;
-        m.add_function(wrap_pyfunction!(item_alignment_twin, m)?)?;
-        Ok(())
-    }
-}
 /// A declared or not-yet-classified span of the data segment.
 pub type DataItem = (String, i64, i64);
 

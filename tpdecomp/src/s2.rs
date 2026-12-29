@@ -1,10 +1,5 @@
-//! S2: per-span sweep twins plus the bundle bridge.
-//!
-//! The 9 instruction sweeps of `convert_span` as nested
-//! twins over the S1a/M1 matchers (no routing; the S2-F
-//! bridge calls these once per span). Each matcher call
-//! wraps in `catch_unwind` exactly where the original
-//! wraps in `try/except`.
+//! Per-span sweeps: the instruction sweeps of span conversion over the
+//! matchers of `s1a` and `m1`.
 
 use std::collections::{HashMap, HashSet};
 
@@ -13,7 +8,6 @@ use indexmap::IndexMap;
 use crate::span::MInsn;
 use crate::x86_ids::{X86_INS_LCALL};
 
-/// Twin of `unit_reconstruct._block_file_key`.
 pub fn block_file_key(file_off: i64) -> (bool, i64) {
     if file_off < 0 {
         (true, -file_off)
@@ -22,7 +16,6 @@ pub fn block_file_key(file_off: i64) -> (bool, i64) {
     }
 }
 
-/// Twin of `unit_reconstruct._block_recsize_span`.
 pub fn block_recsize_span(
     body: &[MInsn],
     helper_names: &HashMap<i64, String>,
@@ -54,7 +47,6 @@ pub fn block_recsize_span(
         .collect()
 }
 
-/// Twin of `unit_reconstruct.sweep_val_word_depths`.
 pub fn sweep_val_word_depths(
     v: &[MInsn],
     helper_names: &HashMap<i64, String>,
@@ -80,7 +72,6 @@ pub fn sweep_val_word_depths(
     depths
 }
 
-/// Twin of `unit_reconstruct.sweep_frame_chars`.
 pub fn sweep_frame_chars(
     v: &[MInsn],
     helper_names: &HashMap<i64, String>,
@@ -103,7 +94,6 @@ pub fn sweep_frame_chars(
     depths
 }
 
-/// Twin of `unit_reconstruct.sweep_frame_files`.
 pub fn sweep_frame_files(
     v: &[MInsn],
     helper_names: &HashMap<i64, String>,
@@ -131,7 +121,6 @@ pub fn sweep_frame_files(
     found
 }
 
-/// Twin of `unit_reconstruct.sweep_frame_caps`.
 pub fn sweep_frame_caps(
     v: &[MInsn],
     helper_names: &HashMap<i64, String>,
@@ -147,10 +136,6 @@ pub(crate) fn sweep_frame_caps_for_dialect(
         span_starts: HashSet::new(),
         ret_bytes: HashMap::new(),
         cross_bytes: None,
-        helpers_id: 0,
-        starts_id: 0,
-        ret_id: 0,
-        cross_id: None,
     };
     let mut caps: HashMap<i64, i64> = HashMap::new();
     let mut bad: HashSet<i64> = HashSet::new();
@@ -222,9 +207,6 @@ pub(crate) fn sweep_frame_caps_for_dialect(
         };
         note(read.1, read.2);
     }
-    // The original's closing `for dst in bad: caps.pop(dst)`
-    // re-pops what note() already removed (bad entries only
-    // enter alongside their pop), so it is dead; skipped.
     caps
 }
 
@@ -243,7 +225,6 @@ fn is_untyped_file_helper(name: &str) -> bool {
     )
 }
 
-/// Twin of `unit_reconstruct.sweep_frame_bufs`.
 pub fn sweep_frame_bufs(
     v: &[MInsn],
     helper_names: &HashMap<i64, String>,
@@ -262,7 +243,7 @@ pub fn sweep_frame_bufs(
     (bufs, ptrs, results)
 }
 
-/// Twin of `unit_reconstruct.sweep_buf_offsets` over decoded scopes.
+/// Offsets of buffers used by the decoded scopes.
 pub fn sweep_buf_offsets<'a>(
     bodies: impl IntoIterator<Item = &'a [MInsn]>,
     helper_names: &HashMap<i64, String>,
@@ -349,13 +330,8 @@ fn sweep_transfer_buffers(
     results
 }
 
-/// Twin of `unit_reconstruct.sweep_frame_arrays`.
-///
-/// `scope_is_main` mirrors the original's `scope != "main"`
-/// gate (the span driver always passes a
-/// `(paragraph, body_start)` tag, i.e. false); keys stay
-/// consistent within the call either way, exactly like
-/// the original's scope-tagged keys.
+/// `scope_is_main` marks the main body; the span driver always passes
+/// false. Keys stay consistent within one call either way.
 pub fn sweep_frame_arrays(
     v: &[MInsn],
     scope_is_main: bool,
@@ -393,7 +369,6 @@ fn ordered_frame_arrays(v: &[MInsn], scope_is_main: bool) -> IndexMap<(i64, i64)
     found
 }
 
-/// Twin of `unit_reconstruct.sweep_callarg_strings`.
 pub fn sweep_callarg_strings(
     v: &[MInsn],
     spans: &HashSet<i64>,
@@ -401,17 +376,12 @@ pub fn sweep_callarg_strings(
     paragraph: Option<i64>,
     cross_bytes: Option<&HashMap<i64, i64>>,
 ) -> HashSet<i64> {
-    // The original takes no helpers (names never enter the
-    // shape), and the twin reads no names from its ctx.
+    // Names never enter the shape.
     let ctx = crate::span::ProbeCtx {
         helper_names: HashMap::new(),
         span_starts: spans.clone(),
         ret_bytes: ret_of.clone(),
         cross_bytes: cross_bytes.cloned(),
-        helpers_id: 0,
-        starts_id: 0,
-        ret_id: 0,
-        cross_id: None,
     };
     let mut found = HashSet::new();
     for pos in 0..v.len() as i64 {
@@ -441,7 +411,6 @@ pub fn sweep_callarg_strings(
     found
 }
 
-/// Twin of `unit_reconstruct.sweep_string_op_depths`.
 pub fn sweep_string_op_depths(
     v: &[MInsn],
     helper_names: &HashMap<i64, String>,
@@ -451,10 +420,6 @@ pub fn sweep_string_op_depths(
         span_starts: HashSet::new(),
         ret_bytes: HashMap::new(),
         cross_bytes: None,
-        helpers_id: 0,
-        starts_id: 0,
-        ret_id: 0,
-        cross_id: None,
     };
     let mut depths = HashSet::new();
     for pos in 0..v.len() as i64 {
@@ -590,7 +555,6 @@ pub fn sweep_untyped_offsets(
         .filter(|&offset| offset >= 0).collect()
 }
 
-/// Twin of `unit_reconstruct.sweep_frame_untyped`.
 pub fn sweep_frame_untyped(
     v: &[MInsn],
     helper_names: &HashMap<i64, String>,
@@ -671,216 +635,6 @@ fn untyped_file_arms<'a>(
     })
 }
 
-/// Test-only probes (differentials; production uses the
-/// S2-F bundle bridge, never these per-sweep calls).
-#[cfg(feature = "python")]
-pub mod probe {
-    use pyo3::prelude::*;
-    use pyo3::types::{PyDict, PySet};
-
-    use super as twin;
-    use crate::span::SpanView;
-    use std::collections::{HashMap, HashSet};
-
-    fn names_of(helpers: &Bound<PyDict>) -> Option<HashMap<i64, String>> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract().ok()?;
-            let name: String =
-                value.getattr("name").ok()?.extract().ok()?;
-            names.insert(off, name);
-        }
-        Some(names)
-    }
-
-    fn to_pyset(py: Python<'_>, items: &HashSet<i64>) -> Py<PySet> {
-        PySet::new(py, items.iter()).unwrap().unbind()
-    }
-
-    fn to_pydict(
-        py: Python<'_>,
-        items: &HashMap<i64, i64>,
-    ) -> PyResult<Py<PyDict>> {
-        let out = PyDict::new(py);
-        for (key, value) in items.iter() {
-            out.set_item(key, value)?;
-        }
-        Ok(out.unbind())
-    }
-
-    #[pyfunction]
-    fn sweep_val_word_depths(
-        py: Python<'_>,
-        view: &SpanView,
-        helpers: &Bound<PyDict>,
-    ) -> PyResult<Py<PySet>> {
-        let names = names_of(helpers).ok_or_else(|| {
-            pyo3::exceptions::PyValueError::new_err("helpers")
-        })?;
-        Ok(to_pyset(py, &twin::sweep_val_word_depths(&view.insns, &names)))
-    }
-
-    #[pyfunction]
-    fn sweep_frame_chars(
-        py: Python<'_>,
-        view: &SpanView,
-        helpers: &Bound<PyDict>,
-    ) -> PyResult<Py<PySet>> {
-        let names = names_of(helpers).ok_or_else(|| {
-            pyo3::exceptions::PyValueError::new_err("helpers")
-        })?;
-        Ok(to_pyset(py, &twin::sweep_frame_chars(&view.insns, &names)))
-    }
-
-    #[pyfunction]
-    fn sweep_frame_files(
-        py: Python<'_>,
-        view: &SpanView,
-        helpers: &Bound<PyDict>,
-    ) -> PyResult<Py<PySet>> {
-        let names = names_of(helpers).ok_or_else(|| {
-            pyo3::exceptions::PyValueError::new_err("helpers")
-        })?;
-        Ok(to_pyset(py, &twin::sweep_frame_files(&view.insns, &names)))
-    }
-
-    #[pyfunction]
-    fn sweep_frame_caps(
-        py: Python<'_>,
-        view: &SpanView,
-        helpers: &Bound<PyDict>,
-    ) -> PyResult<Py<PyDict>> {
-        let names = names_of(helpers).ok_or_else(|| {
-            pyo3::exceptions::PyValueError::new_err("helpers")
-        })?;
-        to_pydict(py, &twin::sweep_frame_caps(&view.insns, &names))
-    }
-
-    #[pyfunction]
-    fn sweep_frame_untyped(
-        py: Python<'_>,
-        view: &SpanView,
-        helpers: &Bound<PyDict>,
-    ) -> PyResult<Py<PySet>> {
-        let names = names_of(helpers).ok_or_else(|| {
-            pyo3::exceptions::PyValueError::new_err("helpers")
-        })?;
-        Ok(to_pyset(py, &twin::sweep_frame_untyped(&view.insns, &names)))
-    }
-
-    #[pyfunction]
-    fn sweep_frame_bufs(
-        py: Python<'_>,
-        view: &SpanView,
-        helpers: &Bound<PyDict>,
-    ) -> PyResult<Py<pyo3::types::PyTuple>> {
-        let names = names_of(helpers).ok_or_else(|| {
-            pyo3::exceptions::PyValueError::new_err("helpers")
-        })?;
-        let (bufs, ptrs, results) =
-            twin::sweep_frame_bufs(&view.insns, &names);
-        let bufs = to_pydict(py, &bufs)?;
-        let ptrs = to_pyset(py, &ptrs);
-        let results = to_pyset(py, &results);
-        let out = pyo3::types::PyTuple::new(
-            py,
-            [bufs.into_any(), ptrs.into_any(), results.into_any()],
-        )?;
-        Ok(out.unbind())
-    }
-
-    #[pyfunction]
-    fn sweep_frame_arrays(
-        py: Python<'_>,
-        view: &SpanView,
-        scope: &Bound<pyo3::types::PyAny>,
-    ) -> PyResult<Py<PyDict>> {
-        let is_main =
-            scope.extract::<String>().map(|s| s == "main").unwrap_or(false);
-        let found = twin::sweep_frame_arrays(&view.insns, is_main);
-        let out = PyDict::new(py);
-        for ((folded, stride), bound) in found.iter() {
-            out.set_item((folded, stride), bound)?;
-        }
-        Ok(out.unbind())
-    }
-
-    #[pyfunction]
-    #[pyo3(signature = (view, spans, ret_of, paragraph, cross_bytes=None))]
-    fn sweep_callarg_strings(
-        py: Python<'_>,
-        view: &SpanView,
-        spans: &Bound<pyo3::types::PyAny>,
-        ret_of: &Bound<PyDict>,
-        paragraph: Option<i64>,
-        cross_bytes: Option<&Bound<PyDict>>,
-    ) -> PyResult<Py<PySet>> {
-        // The original takes any iterable (it copies into a
-        // set); iterate so sets work as well as sequences
-        // (pyo3 Vec extraction takes sequences only).
-        let mut starts = HashSet::new();
-        for item in spans.try_iter().map_err(|_| {
-            pyo3::exceptions::PyValueError::new_err("spans")
-        })? {
-            starts.insert(item?.extract::<i64>()?);
-        }
-        let mut rets = HashMap::with_capacity(ret_of.len());
-        for (key, value) in ret_of.iter() {
-            rets.insert(
-                key.extract::<i64>()?,
-                value.extract::<i64>()?,
-            );
-        }
-        let mut cross = None;
-        if let Some(dict) = cross_bytes {
-            let mut map = HashMap::with_capacity(dict.len());
-            for (key, value) in dict.iter() {
-                map.insert(
-                    key.extract::<i64>()?,
-                    value.extract::<i64>()?,
-                );
-            }
-            cross = Some(map);
-        }
-        let found = twin::sweep_callarg_strings(
-            &view.insns,
-            &starts,
-            &rets,
-            paragraph,
-            cross.as_ref(),
-        );
-        Ok(to_pyset(py, &found))
-    }
-
-    #[pyfunction]
-    fn sweep_string_op_depths(
-        py: Python<'_>,
-        view: &SpanView,
-        helpers: &Bound<PyDict>,
-    ) -> PyResult<Py<PySet>> {
-        let names = names_of(helpers).ok_or_else(|| {
-            pyo3::exceptions::PyValueError::new_err("helpers")
-        })?;
-        Ok(to_pyset(py, &twin::sweep_string_op_depths(&view.insns, &names)))
-    }
-
-    pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-        m.add_function(wrap_pyfunction!(
-            sweep_val_word_depths,
-            m
-        )?)?;
-        m.add_function(wrap_pyfunction!(sweep_frame_chars, m)?)?;
-        m.add_function(wrap_pyfunction!(sweep_frame_files, m)?)?;
-        m.add_function(wrap_pyfunction!(sweep_frame_caps, m)?)?;
-        m.add_function(wrap_pyfunction!(sweep_frame_untyped, m)?)?;
-        m.add_function(wrap_pyfunction!(sweep_frame_bufs, m)?)?;
-        m.add_function(wrap_pyfunction!(sweep_frame_arrays, m)?)?;
-        m.add_function(wrap_pyfunction!(sweep_callarg_strings, m)?)?;
-        m.add_function(wrap_pyfunction!(sweep_string_op_depths, m)?)?;
-        Ok(())
-    }
-}
-
 pub type FrameBufferSweep = (HashMap<i64, i64>, HashSet<i64>, HashSet<i64>);
 
 /// The raw frame evidence before declaration-specific conflict resolution.
@@ -926,114 +680,4 @@ pub fn sweep_bundle(
     #[cfg(test)]
     crate::live_capture::record(|calls| calls.frame_sweeps.push(observed));
     result
-}
-
-/// The S2 subsystem bridge: all 9 span sweeps in one FFI
-/// crossing. Output order matches the `SWEEPS` ledger
-/// order: val, chars, caps, files, untyped, bufs triple,
-/// arrays, callarg, string_op.
-#[cfg(feature = "python")]
-pub mod bridge {
-    use pyo3::prelude::*;
-    use pyo3::types::{PyDict, PySet, PyTuple};
-
-    use super as twin;
-    use crate::span::insns_from_list;
-    use std::collections::{HashMap, HashSet};
-
-    #[pyfunction]
-    #[pyo3(signature = (insns, helpers, starts, callee_rets, paragraph, scope, cross_bytes=None))]
-    fn sweep_bundle(
-        py: Python<'_>,
-        insns: &Bound<pyo3::types::PyAny>,
-        helpers: &Bound<PyDict>,
-        starts: &Bound<pyo3::types::PyAny>,
-        callee_rets: &Bound<PyDict>,
-        paragraph: Option<i64>,
-        scope: &Bound<pyo3::types::PyAny>,
-        cross_bytes: Option<&Bound<PyDict>>,
-    ) -> PyResult<Py<PyTuple>> {
-        let v = insns_from_list(insns)?;
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            names.insert(
-                key.extract::<i64>()?,
-                value.getattr("name")?.extract::<String>()?,
-            );
-        }
-        let mut span_set = HashSet::new();
-        for item in starts.try_iter().map_err(|_| {
-            pyo3::exceptions::PyValueError::new_err("starts")
-        })? {
-            span_set.insert(item?.extract::<i64>()?);
-        }
-        let mut rets = HashMap::with_capacity(callee_rets.len());
-        for (key, value) in callee_rets.iter() {
-            rets.insert(
-                key.extract::<i64>()?,
-                value.extract::<i64>()?,
-            );
-        }
-        let mut cross = None;
-        if let Some(dict) = cross_bytes {
-            let mut map = HashMap::with_capacity(dict.len());
-            for (key, value) in dict.iter() {
-                map.insert(
-                    key.extract::<i64>()?,
-                    value.extract::<i64>()?,
-                );
-            }
-            cross = Some(map);
-        }
-        let is_main =
-            scope.extract::<String>().map(|s| s == "main").unwrap_or(false);
-        let sweeps = twin::sweep_bundle(&v, &names, &span_set, &rets, paragraph, is_main,
-            cross.as_ref(), false);
-        let (bufs, ptrs, block) = sweeps.buffers;
-        let pydict = |map: &HashMap<i64, i64>| -> PyResult<Py<PyDict>> {
-            let out = PyDict::new(py);
-            for (key, value) in map.iter() {
-                out.set_item(key, value)?;
-            }
-            Ok(out.unbind())
-        };
-        let pyset = |items: &HashSet<i64>| -> Py<PySet> {
-            PySet::new(py, items.iter()).unwrap().unbind()
-        };
-        let arrays_dict = PyDict::new(py);
-        for ((folded, stride), bound) in sweeps.arrays.iter() {
-            arrays_dict.set_item((folded, stride), bound)?;
-        }
-        let arrays_dict = arrays_dict.unbind().into_any();
-        let bufs_out = pyo3::types::PyTuple::new(
-            py,
-            [
-                pydict(&bufs)?.into_any(),
-                pyset(&ptrs).into_any(),
-                pyset(&block).into_any(),
-            ],
-        )?
-        .unbind()
-        .into_any();
-        let out = PyTuple::new(
-            py,
-            [
-                pyset(&sweeps.words).into_any(),
-                pyset(&sweeps.chars).into_any(),
-                pydict(&sweeps.caps)?.into_any(),
-                pyset(&sweeps.files).into_any(),
-                pyset(&sweeps.untyped).into_any(),
-                bufs_out,
-                arrays_dict,
-                pyset(&sweeps.arguments).into_any(),
-                pyset(&sweeps.string_ops).into_any(),
-            ],
-        )?;
-        Ok(out.unbind())
-    }
-
-    pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-        m.add_function(wrap_pyfunction!(sweep_bundle, m)?)?;
-        Ok(())
-    }
 }

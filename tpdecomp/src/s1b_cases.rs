@@ -24,7 +24,7 @@ use crate::x86_ids::{X86_INS_JMP};
 #[path = "retained_al.rs"]
 mod retained_al;
 
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 mod long_parameter_tests {
     use crate::model::ParamSlotMirror;
     use crate::s1b::{Engine, RowVerdict, SpanCtx};
@@ -647,7 +647,7 @@ impl Engine {
     }
 }
 
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 mod native_tests {
     use super::*;
 

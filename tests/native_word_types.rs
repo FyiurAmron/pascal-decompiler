@@ -1,5 +1,3 @@
-#![cfg(not(feature = "python"))]
-
 //! Word and Integer for variables whose code fits both types.
 
 use tpdecomp_rs::source_layout::{refine, WordRules};

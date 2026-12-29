@@ -1,5 +1,4 @@
 //! TPC 7.0 G+ register allocation for a product stored two static links up.
-#![cfg(not(feature = "python"))]
 
 const SOURCE: &str = r#"program Product;
 {$G+,S-}

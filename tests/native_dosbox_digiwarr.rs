@@ -1,5 +1,3 @@
-#![cfg(not(feature = "python"))]
-
 // Labels and block delimiters can move without lifting an instruction.
 // Count the instructions in the final, byte-verified application sources.
 fn assembly_instructions(source: &str) -> usize {

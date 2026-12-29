@@ -108,7 +108,7 @@ pub struct ConvertedSpan {
     pub engine: Engine,
 }
 
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 mod native_guard_rendering {
     use super::*;
     use crate::s6::disassemble_rs;
@@ -675,7 +675,7 @@ pub fn chain_temps_land(context: &SpanCtx) -> bool {
     context.chain_temps.iter().all(|&(depth, _)| i128::from(depth) >= minimum)
 }
 
-/// Recover and structure a prepared linked body without crossing the Python bridge.
+/// Recover and structure a prepared linked body.
 /// Return the engine even on decline so callers retain its context updates.
 ///
 /// Like `convert_span`, take the better order of matchers.

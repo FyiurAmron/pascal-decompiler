@@ -159,7 +159,7 @@ impl Engine {
     }
 }
 
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::nested::unit_arrays::Layout;

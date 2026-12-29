@@ -279,7 +279,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(not(feature = "python"))]
     fn linked_prefix_supplies_both_levels_without_a_gap() {
         // Static TPC 7.0 -B -GD: replacing these nine calls in the
         // reconstructed unit preserved the whole DIGIWARR.EXE image.
@@ -313,7 +312,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(not(feature = "python"))]
     fn masked_row_uses_word_product_then_signed_division() {
         // Static TPC 7.0 -B -GD preserved the whole EXE with both replacements.
         let unit = &include_bytes!("../../../corpus/DIGIWARR.EXE")[0x189b0..];

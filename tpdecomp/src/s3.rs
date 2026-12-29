@@ -1,16 +1,11 @@
-//! S3: per-unit caller-shapes twins plus the bundle bridge.
-//!
-//! `_unit_caller_shapes` with its closure
-//! (`_chain_push_total`, `_skip_pushed_args`, `_walk_stop`)
-//! over the `call_with_args` twin. The driver's `pops`
-//! closure inlines as maps (no callback crosses FFI).
+//! Per-unit caller shapes.
 
 use std::collections::{HashMap, HashSet};
 
 use crate::span::{MInsn, has_pfx};
 use crate::x86_ids::{X86_INS_CALL, X86_INS_IRET, X86_INS_JA, X86_INS_JAE, X86_INS_JB, X86_INS_JBE, X86_INS_JE, X86_INS_JG, X86_INS_JGE, X86_INS_JL, X86_INS_JLE, X86_INS_JMP, X86_INS_JNE, X86_INS_JNO, X86_INS_JNP, X86_INS_JNS, X86_INS_JO, X86_INS_JP, X86_INS_JS, X86_INS_LCALL, X86_INS_LDS, X86_INS_LEA, X86_INS_LES, X86_INS_LOOP, X86_INS_LOOPE, X86_INS_LOOPNE, X86_INS_MOV, X86_INS_PUSH, X86_INS_RET, X86_INS_RETF};
 
-/// The inlined `pops` closure inputs.
+/// Inputs of `pops_resolve`.
 pub struct PopsMaps {
     pub paragraph: i64,
     pub system_seg: i64,
@@ -19,7 +14,7 @@ pub struct PopsMaps {
     pub helper_pops: HashMap<i64, i64>,
 }
 
-/// Twin of the driver's `pops(kind, ins)` closure.
+/// Bytes a call of the given kind pops, if known.
 pub fn pops_resolve(
     kind: &str,
     ins: &MInsn,
@@ -42,7 +37,7 @@ pub fn pops_resolve(
     None
 }
 
-/// The `reconstruct._FLOW_OPS` membership.
+/// True for a control-flow instruction.
 pub(crate) fn is_flow_op(id: i64, raw: &[u8]) -> bool {
     // First group ignores F2 (renders plain). "lret" and the
     // jcc aliases never render; "ljmp" was never listed either,
@@ -96,7 +91,6 @@ fn arguments_end(code: &[MInsn], call: i64) -> i64 {
     call - 1 - i64::from(far)
 }
 
-/// Twin of `reconstruct._skip_pushed_args`.
 pub fn skip_pushed_args(
     code: &[MInsn],
     mut j: i64,
@@ -155,7 +149,6 @@ pub(crate) fn argument_push(code: &[MInsn], call: usize, bytes: i64, kind: &str,
     }
 }
 
-/// Twin of `reconstruct._chain_push_total`.
 pub fn chain_push_total(
     code: &[MInsn],
     n: i64,
@@ -198,7 +191,6 @@ pub fn chain_push_total(
     total
 }
 
-/// Twin of `unit_reconstruct._walk_stop`.
 pub fn walk_stop(v: &[MInsn], mut pos: i64, byte_length: i64) -> Option<i64> {
     let mut total = 0;
     while pos < v.len() as i64 && total < byte_length {
@@ -246,7 +238,6 @@ pub fn global_long_args(
     out
 }
 
-/// Twin of `unit_reconstruct._unit_caller_shapes`.
 pub fn unit_caller_shapes(
     paragraph: i64,
     bodies: &HashMap<i64, Vec<MInsn>>,
@@ -282,10 +273,6 @@ pub fn typed_unit_caller_shapes(
         span_starts: span_set,
         ret_bytes: ret_of.clone(),
         cross_bytes: None,
-        helpers_id: 0,
-        starts_id: 0,
-        ret_id: 0,
-        cross_id: None,
     };
     let mut totals: HashMap<i64, Vec<i64>> = HashMap::new();
     let mut matched: HashMap<i64, Vec<Vec<(String, i64)>>> = HashMap::new();
@@ -308,9 +295,7 @@ pub fn typed_unit_caller_shapes(
             let Some(target) = target else {
                 continue;
             };
-            // Direct index like the original (a target
-            // outside ret_of is a KeyError there, a panic
-            // here; the corpus never does it).
+            // A target outside ret_of panics; the corpus never has one.
             let total = chain_push_total(
                 stream,
                 n,
@@ -378,131 +363,4 @@ pub fn typed_unit_caller_shapes(
         );
     }
     out
-}
-
-/// The S3 subsystem bridge: caller shapes in one FFI
-/// crossing per unit. Also the differential surface (the
-/// slice is a single function).
-#[cfg(feature = "python")]
-pub mod bridge {
-    use pyo3::prelude::*;
-    use pyo3::types::{PyDict, PyList};
-
-    use super as twin;
-    use crate::span::insns_from_list;
-    use std::collections::HashMap;
-
-    fn insn_lists(
-        obj: &Bound<PyDict>,
-    ) -> PyResult<HashMap<i64, Vec<crate::span::MInsn>>> {
-        let mut out = HashMap::with_capacity(obj.len());
-        for (key, value) in obj.iter() {
-            let start: i64 = key.extract()?;
-            out.insert(start, insns_from_list(&value)?);
-        }
-        Ok(out)
-    }
-
-    #[pyfunction]
-    #[pyo3(signature = (paragraph, bodies, ret_of, far_of, streams, unit_rets, pre_rets, helper_pops, system_seg, long_globals=None))]
-    fn unit_caller_shapes(
-        py: Python<'_>,
-        paragraph: i64,
-        bodies: &Bound<PyDict>,
-        ret_of: &Bound<PyDict>,
-        far_of: &Bound<PyDict>,
-        streams: &Bound<PyList>,
-        unit_rets: &Bound<PyDict>,
-        pre_rets: &Bound<PyDict>,
-        helper_pops: &Bound<PyDict>,
-        system_seg: i64,
-        long_globals: Option<std::collections::HashSet<i64>>,
-    ) -> PyResult<Py<PyDict>> {
-        let bodies = insn_lists(bodies)?;
-        let mut rets = HashMap::with_capacity(ret_of.len());
-        for (key, value) in ret_of.iter() {
-            rets.insert(
-                key.extract::<i64>()?,
-                value.extract::<i64>()?,
-            );
-        }
-        let mut fars = HashMap::with_capacity(far_of.len());
-        for (key, value) in far_of.iter() {
-            fars.insert(
-                key.extract::<i64>()?,
-                value.extract::<bool>()?,
-            );
-        }
-        let mut decoded = Vec::with_capacity(streams.len());
-        for item in streams.iter() {
-            let pair = item.cast::<pyo3::types::PyTuple>()?;
-            let kind: String = pair.get_item(0)?.extract()?;
-            decoded.push((kind, insns_from_list(&pair.get_item(1)?)?));
-        }
-        let mut urets = HashMap::with_capacity(unit_rets.len());
-        for (key, value) in unit_rets.iter() {
-            let pair = key.cast::<pyo3::types::PyTuple>()?;
-            urets.insert(
-                (
-                    pair.get_item(0)?.extract::<i64>()?,
-                    pair.get_item(1)?.extract::<i64>()?,
-                ),
-                value.extract::<i64>()?,
-            );
-        }
-        let mut prets = HashMap::with_capacity(pre_rets.len());
-        for (key, value) in pre_rets.iter() {
-            prets.insert(
-                key.extract::<i64>()?,
-                value.extract::<i64>()?,
-            );
-        }
-        let mut pops = HashMap::with_capacity(helper_pops.len());
-        for (key, value) in helper_pops.iter() {
-            pops.insert(
-                key.extract::<i64>()?,
-                value.extract::<i64>()?,
-            );
-        }
-        let maps = twin::PopsMaps {
-            paragraph,
-            system_seg,
-            unit_rets: urets,
-            pre_rets: prets,
-            helper_pops: pops,
-        };
-        let found = twin::typed_unit_caller_shapes(
-            paragraph,
-            &bodies,
-            &rets,
-            &fars,
-            &decoded,
-            &maps,
-            &long_globals.unwrap_or_default(),
-        );
-        let out = PyDict::new(py);
-        for (target, (totals, matched)) in found.iter() {
-            // A list of shape tuples of (kind, count)
-            // tuples, exactly like the original.
-            let mut shapes = Vec::with_capacity(matched.len());
-            for entry in matched.iter() {
-                let pairs: Vec<(String, i64)> = entry
-                    .iter()
-                    .map(|(kind, count)| (kind.clone(), *count))
-                    .collect();
-                shapes.push(
-                    pyo3::types::PyTuple::new(py, pairs)?.unbind(),
-                );
-            }
-            let shapes = PyList::new(py, shapes)?;
-            out.set_item(target, (totals, shapes))?;
-        }
-        Ok(out.unbind())
-    }
-
-    pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-        m.add_function(wrap_pyfunction!(unit_caller_shapes, m)?)?;
-        m.add("typed_unit_caller_shapes", m.getattr("unit_caller_shapes")?)?;
-        Ok(())
-    }
 }

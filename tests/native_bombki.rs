@@ -1,5 +1,3 @@
-#![cfg(not(feature = "python"))]
-
 fn bombki_tpu_line_tables(raw: &[u8]) -> (i64, Vec<tpdecomp_rs::tpulines::ProcLines>) {
     use tpdecomp_rs::tpu_layout::{read_tpu, TpuVersion};
     let unit = read_tpu(raw, TpuVersion::Tp70).unwrap();
@@ -82,7 +80,7 @@ fn object_census_keeps_conversions_after_declined_shells() {
     use tpdecomp_rs::report::SpanCount;
 
     // Change the first and third epilogues to LEAVE. The other ten
-    // procedures still vote for {$G-}. The Python census records both
+    // procedures still vote for {$G-}. The census records both
     // declines, and keeps the intervening and later procedures in Pascal.
     let mut raw = RAW.to_vec();
     let header = usize::from(u16::from_le_bytes([raw[8], raw[9]]));
@@ -314,8 +312,7 @@ fn bundle_main_fits_inline_budget() {
 fn native_split_far_goto_budget_gate() {
     use tpdecomp_rs::s4::{split_main_source, MirrorLine, SplitOutcome};
 
-    // The native renderer splits located procedures separately from the body;
-    // it never runs the Python reference's throwaway combined split.
+    // Located procedures split separately from the body.
     let groups = &bombki_default_bundle(false).main_group_metrics;
     assert_eq!(groups.body.len(), 1);
 

@@ -85,12 +85,12 @@ impl Engine {
                 Some(stop)
             }
             None if target == load.addr => {
-                // Only the JNE may loop. checked_loop_ok also rejects raw
+                // Only the JNE may loop. loop_ok also rejects raw
                 // entries from outside and crossings of existing statements.
                 let entries = self.jumpers.get(&target)?;
                 if !entries.contains(&jump.addr)
                     || entries.iter().any(|&from| from >= target && from != jump.addr)
-                    || !self.checked_loop_ok(target, stop - 1, jump.end()).ok()?
+                    || !self.loop_ok(target, stop - 1, jump.end())
                 {
                     return None;
                 }
@@ -106,7 +106,7 @@ impl Engine {
     }
 }
 
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 mod tests {
     use crate::s1b::{Engine, RowVerdict, SpanCtx};
 

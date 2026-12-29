@@ -1,10 +1,9 @@
-//! S1b-3: shape-row twins (`_span_shapes` table rows).
+//! The shape rows of the span scan.
 //!
-//! Each row twins one table entry as an `Engine` method,
+//! Each row of the table is an `Engine` method,
 //! driven by table name through `Engine::step` (dispatch
-//! keeps table priority; porting order runs small to
-//! large). Matcher-side S1a shapes convert to the
-//! render-side twins through small `From` maps.
+//! keeps table priority). Matcher-side S1a shapes convert to the
+//! render-side ones through small `From` maps.
 
 use std::collections::HashMap;
 
@@ -484,7 +483,7 @@ pub(crate) fn nested_output_call(v: &[MInsn], ctx: &crate::s1b::SpanCtx)
     Some((target, base, value, [a, b, w]))
 }
 
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 #[path = "../../tests/native_helpers/frame_ord_read.rs"]
 mod frame_ord_read;
 
@@ -819,8 +818,7 @@ fn with_width(group: ComputedGroup, width: i64) -> ComputedGroup {
 
 impl From<&s1a::WriteGroup> for s1b_help::WriteGroup {
     /// Matcher write groups spell render-side groups. A
-    /// `LongStar` has no renderer arm (the original falls
-    /// through to None), so it maps to `Unknown`.
+    /// `LongStar` has no renderer arm, so it maps to `Unknown`.
     fn from(group: &s1a::WriteGroup) -> Self {
         match group {
             s1a::WriteGroup::WordCall(target, args, width) => {
@@ -922,8 +920,7 @@ impl From<&s1a::WriteGroup> for s1b_help::WriteGroup {
                 )
             }
             s1a::WriteGroup::Char(byte) => {
-                // Matcher-built bytes; anything else is
-                // unreachable (the original raises there).
+                // The matcher builds bytes only.
                 let byte: u8 = (*byte).try_into().unwrap_or_else(
                     |_| panic!("char group byte out of range"),
                 );
@@ -985,7 +982,7 @@ fn insn_end(ins: &MInsn) -> i64 {
     ins.addr + ins.raw.len() as i64
 }
 
-/// A push-arg hit as the (kind, value) `_index_text` takes
+/// A push-arg hit as the (kind, value) `index_text` takes
 /// (the hit's own length/count ride along unused).
 fn push_arg_kind_val(
     arg: &crate::m1::PushArg,
@@ -1093,10 +1090,7 @@ impl Engine {
 
     /// Record a slot-vote for the just-cast var-vote, if flippable.
     ///
-    /// VsinkVote twin of `_record_slot_vote`: `provisional`
-    /// carries only param_arg_text's own Var pushes (i64
-    /// offsets, never bools), so the general Val twin's
-    /// bool-offset arm cannot fire here.
+    /// `provisional` carries only the Var pushes of `param_arg_text`.
     fn record_slot_vote(
         provisional: &mut Vec<crate::s1b::VsinkVote>,
         variables: &indexmap::IndexMap<i64, (String, String)>,
@@ -1382,7 +1376,7 @@ impl Engine {
         }
     }
 
-    /// Twin of `attempt_new`: `New(P[i])` over a pointer table.
+    /// `New(P[i])` over a pointer table.
     pub fn attempt_new(&mut self, pos: i64) -> RowVerdict {
         let Some((element, stop)) = self.alloc_shape(pos, false) else {
             return RowVerdict::Next;
@@ -1395,7 +1389,6 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `attempt_dispose`.
     pub fn attempt_dispose(&mut self, pos: i64) -> RowVerdict {
         let Some((element, stop)) = self.alloc_shape(pos, true) else {
             return RowVerdict::Next;
@@ -1600,7 +1593,7 @@ impl Engine {
         self.commit_cond(Some(head), pos, Some(&format!("{lhs} {op} {rhs}")))
     }
 
-    /// Twin of `attempt_num_if`: weak numeric if header.
+    /// Weak numeric if header.
     pub fn attempt_num_if(&mut self, pos: i64) -> RowVerdict {
         if let Some(stop) = self.bounded_boolean_result(pos) {
             return RowVerdict::Commit(stop);
@@ -1714,7 +1707,7 @@ impl Engine {
         s1a::runtime_calls(&self.insns[pos as usize..stop as usize], self.ctx.system_seg).then_some(stop)
     }
 
-    /// Twin of `attempt_randomize`: bare `Randomize;`.
+    /// Bare `Randomize;`.
     pub fn attempt_randomize(&mut self, pos: i64) -> RowVerdict {
         if !self.is_helper(crate::span::at(&self.insns, pos), "randomize") {
             return RowVerdict::Next;
@@ -1724,7 +1717,6 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `attempt_dword_copy`.
     pub fn attempt_dword_copy(&mut self, pos: i64) -> RowVerdict {
         let Some((dst, src, _)) = s1a::dword_copy(&self.insns, pos) else {
             return RowVerdict::Next;
@@ -1797,7 +1789,6 @@ impl Engine {
         self.commit_line(pos, pos + 2, format!("  {lhs} := {rhs};"))
     }
 
-    /// Twin of `attempt_byte_copy`.
     pub fn attempt_byte_copy(&mut self, pos: i64) -> RowVerdict {
         if let Some(stop) = self.local_counter_copy(pos) {
             return RowVerdict::Commit(stop);
@@ -1832,7 +1823,6 @@ impl Engine {
         RowVerdict::Commit(pos + 2)
     }
 
-    /// Twin of `attempt_word_copy`.
     pub fn attempt_word_copy(&mut self, pos: i64) -> RowVerdict {
         let Some((dst, src, _)) = s1a::word_copy(&self.insns, pos) else {
             return RowVerdict::Next;
@@ -1877,7 +1867,6 @@ impl Engine {
         self.commit_line(pos, stop, format!("  {name} := 0;"))
     }
 
-    /// Twin of `attempt_word_zero`.
     pub fn attempt_word_zero(&mut self, pos: i64) -> RowVerdict {
         let Some((offset, byte_length)) =
             s1a::word_zero_assign(&self.insns, pos)
@@ -1918,7 +1907,6 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `attempt_long_div`.
     pub fn attempt_long_div(&mut self, pos: i64) -> RowVerdict {
         let Some((dst, src, byte_length)) =
             s1a::long_div_assign(&self.insns, pos, &self.helper_names)
@@ -1947,7 +1935,6 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `attempt_move`.
     pub fn attempt_move(&mut self, pos: i64) -> RowVerdict {
         if let Some(stop) = self.adjacent_buffer_assignment(pos) {
             return RowVerdict::Commit(stop);
@@ -1990,7 +1977,6 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `attempt_real_if`.
     pub fn attempt_real_if(&mut self, pos: i64) -> RowVerdict {
         let mut views = indexmap::IndexMap::new();
         let Some((left, right, relation, stop, header_stop)) =
@@ -2085,8 +2071,7 @@ impl Engine {
 
     /// `R := <Real expression>` and `R := <literal>` for a Real global, a
     /// Real value parameter or the result of a Real function (probes RP and
-    /// FUNC). The data model of the Python
-    /// implementation has no Real variable, so only program code reaches it.
+    /// FUNC). Units have no Real variable, so only program code reaches it.
     pub fn attempt_real_store(&mut self, pos: i64) -> RowVerdict {
         if self.ctx.g_plus && (self.ctx.bundle_rows || self.ctx.compose) {
             if let Some((line, stop)) = self.indexed_real_assignment(pos) {
@@ -2136,7 +2121,6 @@ impl Engine {
         )
     }
 
-    /// Twin of `attempt_write`.
     pub fn attempt_write(&mut self, pos: i64) -> RowVerdict {
         if self.ctx.g_plus {
             if let Some(stop) = self.gplus_write(pos) {
@@ -2209,7 +2193,6 @@ impl Engine {
         Some((pos + 5, format!("  Boolean({name}) := not Boolean({name});")))
     }
 
-    /// Twin of `_byte_adjust`.
     fn adjusted_byte_expr(&self, pos: i64) -> Option<(usize, String)> {
         let seq = self.insns.get(pos as usize..)?;
         if seq.get(1)?.raw != [0x30, 0xe4] {
@@ -2333,7 +2316,6 @@ impl Engine {
         Some(pos + 8)
     }
 
-    /// Twin of `attempt_byte_self_arith`.
     pub fn attempt_byte_self_arith(&mut self, pos: i64) -> RowVerdict {
         if let Some(stop) = self.adjusted_byte_guard(pos) {
             return RowVerdict::Commit(stop);
@@ -2392,7 +2374,6 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `attempt_fillchar`.
     pub fn attempt_fillchar(&mut self, pos: i64) -> RowVerdict {
         if let Some(stop) = self.indexed_transfer(pos, true) {
             return RowVerdict::Commit(stop);
@@ -2423,8 +2404,7 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `attempt_expr_store`: the main rows'
-    /// expression stores.
+    /// The main rows' expression stores.
     pub fn attempt_expr_store(&mut self, pos: i64) -> RowVerdict {
         let first = crate::span::at(&self.insns, pos);
         if first.id != X86_INS_MOV || first.reloc {
@@ -2432,8 +2412,7 @@ impl Engine {
         }
         // The unit memo wins; otherwise the span-local names
         // build once (refilled while empty, like `if not`).
-        // Borrowed, never cloned: the original passes the
-        // dict by reference, and per-attempt full-map String
+        // Borrowed, never cloned: per-attempt full-map String
         // clones dominated big-span wall time (DIGIWARR).
         if self.ctx.expr_names_memo.is_none() && self.expr_names.is_empty() {
             for (off, entry) in self.ctx.variables.iter() {
@@ -3135,7 +3114,7 @@ impl Engine {
         Some(pos + 2)
     }
 
-    /// Twin of `attempt_local_if`: frame-local compare-skip.
+    /// Frame-local compare-skip.
     pub fn attempt_local_if(&mut self, pos: i64) -> RowVerdict {
         if let Some(stop) = self.frame_byte_chain(pos) {
             return RowVerdict::Commit(stop);
@@ -3458,7 +3437,6 @@ impl Engine {
         }
     }
 
-    /// Twin of `_local_word_call_update`.
     fn local_word_call_update(&self, pos: i64) -> Option<(String, &'static str)> {
         let tail = self.insns.get(pos as usize..pos as usize + 8)?;
         if tail.iter().any(|i| i.reloc)
@@ -3486,7 +3464,6 @@ impl Engine {
         Some((dest, op))
     }
 
-    /// Twin of `attempt_real_trunc_callarg`.
     pub fn attempt_real_trunc_callarg(&mut self, pos: i64) -> RowVerdict {
         let first_addr = crate::span::at(&self.insns, pos).addr;
         for (text, mid, _) in self.real_parses_cached(pos) {
@@ -3523,7 +3500,6 @@ impl Engine {
         RowVerdict::Next
     }
 
-    /// Twin of `attempt_word_shr_div`.
     pub fn attempt_word_shr_div(&mut self, pos: i64) -> RowVerdict {
         let Some((dst, src, divisor, byte_length)) =
             s1a::word_shr_div_assign(&self.insns, pos)
@@ -3554,7 +3530,6 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `attempt_word_div`.
     pub fn attempt_word_div(&mut self, pos: i64) -> RowVerdict {
         let Some((dst, src, divisor, byte_length)) =
             s1a::word_div_assign(&self.insns, pos)
@@ -3585,7 +3560,6 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `attempt_read_str_local`.
     pub fn attempt_read_str_local(&mut self, pos: i64) -> RowVerdict {
         let Some((file_off, depth, maxlen, byte_length)) =
             s1a::read_str_local_call(&self.insns, pos, &self.helper_names)
@@ -3619,7 +3593,6 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `attempt_repeat_bool_far`.
     pub fn attempt_repeat_bool_far(&mut self, pos: i64) -> RowVerdict {
         let Some((seg, off, top, byte_length, inverted)) =
             s1a::repeat_bool_far_end(&self.insns, pos).map(|(seg, off, top, bytes, jump)| {
@@ -3682,7 +3655,6 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `attempt_seek`.
     pub fn attempt_seek(&mut self, pos: i64) -> RowVerdict {
         let Some((file_off, position, byte_length)) =
             s1a::seek_const_call(&self.insns, pos, &self.helper_names)
@@ -3723,7 +3695,6 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `attempt_repeat_cond`.
     pub fn attempt_repeat_cond(&mut self, pos: i64) -> RowVerdict {
         let Some(got) = s1a::repeat_cond_end(&self.insns, pos) else {
             return RowVerdict::Next;
@@ -4013,7 +3984,6 @@ impl Engine {
         Some(())
     }
 
-    /// Twin of `attempt_param_cond`.
     pub fn attempt_param_cond(&mut self, pos: i64) -> RowVerdict {
         if let Some(stop) = self.word_pair_equality(pos) {
             return RowVerdict::Commit(stop);
@@ -4137,7 +4107,6 @@ impl Engine {
         self.commit_cond_scoped(Some(got), pos, Some(&text), false, true)
     }
 
-    /// Twin of `attempt_random_int_self`.
     pub fn attempt_random_int_self(&mut self, pos: i64) -> RowVerdict {
         let hit = std::panic::catch_unwind(|| {
             s1a::random_int_self_op(&self.insns, pos, &self.helper_names)
@@ -4165,7 +4134,6 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `attempt_random_sub`.
     pub fn attempt_random_sub(&mut self, pos: i64) -> RowVerdict {
         let hit = std::panic::catch_unwind(|| {
             s1a::random_sub_call(&self.insns, pos, &self.helper_names)
@@ -4197,7 +4165,6 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `attempt_close`.
     pub fn attempt_close(&mut self, pos: i64) -> RowVerdict {
         let mut hit =
             s1a::close_call(&self.insns, pos, &self.helper_names);
@@ -4250,7 +4217,6 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `attempt_random_byte_self`.
     pub fn attempt_random_byte_self(&mut self, pos: i64) -> RowVerdict {
         let hit = std::panic::catch_unwind(|| {
             s1a::random_byte_self_op(&self.insns, pos, &self.helper_names)
@@ -4278,7 +4244,6 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `attempt_byte_add_word`.
     pub fn attempt_byte_add_word(&mut self, pos: i64) -> RowVerdict {
         let hit = std::panic::catch_unwind(|| {
             s1a::byte_add_word(&self.insns, pos)
@@ -4509,7 +4474,6 @@ impl Engine {
         ])
     }
 
-    /// Twin of `attempt_far_param_store`.
     pub fn attempt_far_store(&mut self, pos: i64) -> RowVerdict {
         if self.ctx.g_plus {
             if let Some(stop) = self.far_record_moves(pos) {
@@ -4657,7 +4621,6 @@ impl Engine {
         RowVerdict::Commit(pos + 4)
     }
 
-    /// Twin of `attempt_halt`.
     pub fn attempt_halt(&mut self, pos: i64) -> RowVerdict {
         if pos + 2 > self.insns.len() as i64 {
             return RowVerdict::Next;
@@ -4765,7 +4728,6 @@ impl Engine {
         Some((format!("  {dest} := {dest} {op} {src};"), pos + len as i64))
     }
 
-    /// Twin of `attempt_long_arith`.
     pub fn attempt_long_arith(&mut self, pos: i64) -> RowVerdict {
         if let Some((line, stop)) = self.far_long_update(pos) {
             self.commit_flat(pos, stop, line);
@@ -4867,7 +4829,6 @@ impl Engine {
         self.commit_line(pos, stop, format!("  repeat until Byte({name}) = {value};"))
     }
 
-    /// Twin of `attempt_near_call`.
     pub fn attempt_near_call(&mut self, pos: i64) -> RowVerdict {
         if let Some(stop) = self.repeat_byte_call(pos) {
             return RowVerdict::Commit(stop);
@@ -5018,7 +4979,6 @@ impl Engine {
         Some(pos + 8)
     }
 
-    /// Twin of `attempt_ifield_byte_if`.
     pub fn attempt_ifield_byte_if(&mut self, pos: i64) -> RowVerdict {
         if let Some(stop) = self.field_long_else(pos).or_else(|| self.widened_field_param_guard(pos)) {
             return RowVerdict::Commit(stop);
@@ -5072,7 +5032,6 @@ impl Engine {
         }
     }
 
-    /// Twin of `attempt_read_int`.
     pub fn attempt_read_int(&mut self, pos: i64) -> RowVerdict {
         let Some((file_off, dest, terminator, byte_length)) =
             s1a::read_int_call(&self.insns, pos, &self.helper_names)
@@ -5120,7 +5079,6 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `attempt_read_str_farfield`.
     pub fn attempt_read_str_farfield(&mut self, pos: i64) -> RowVerdict {
         let hit = std::panic::catch_unwind(|| {
             s1a::read_str_farfield_call(
@@ -5171,7 +5129,6 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `attempt_ptr_assign`.
     pub fn attempt_ptr_assign(&mut self, pos: i64) -> RowVerdict {
         if let Some(stop) = self.frame_pointer_parts(pos) {
             return RowVerdict::Commit(stop);
@@ -5214,7 +5171,6 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `attempt_read_str_tablecell`.
     pub fn attempt_read_str_tablecell(&mut self, pos: i64) -> RowVerdict {
         let hit = std::panic::catch_unwind(|| {
             s1a::read_str_tablecell_call(
@@ -5264,7 +5220,6 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `attempt_str_eq_repeat`.
     pub fn attempt_str_eq_repeat(&mut self, pos: i64) -> RowVerdict {
         let first_addr = crate::span::at(&self.insns, pos).addr;
         let cond = std::panic::catch_unwind(|| {
@@ -5310,7 +5265,6 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `attempt_str_eq_table`.
     pub fn attempt_str_eq_table(&mut self, pos: i64) -> RowVerdict {
         let first_addr = crate::span::at(&self.insns, pos).addr;
         let cond = std::panic::catch_unwind(|| {
@@ -5501,7 +5455,6 @@ impl Engine {
             })
     }
 
-    /// Twin of `attempt_local_repeat`.
     pub fn attempt_local_repeat(&mut self, pos: i64) -> RowVerdict {
         if let Some(stop) = self.local_word_pair(pos).or_else(|| self.local_word_param_eq(pos)) {
             return RowVerdict::Commit(stop);
@@ -5620,7 +5573,6 @@ impl Engine {
         Some(())
     }
 
-    /// Twin of `attempt_ptr_source`.
     pub fn attempt_ptr_source(&mut self, pos: i64) -> RowVerdict {
         let got = std::panic::catch_unwind(|| {
             s1a::ptr_str_source(&self.insns, pos, &self.helper_names)
@@ -5664,7 +5616,6 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `attempt_read_int_wordcell`.
     pub fn attempt_read_int_wordcell(&mut self, pos: i64) -> RowVerdict {
         let hit = std::panic::catch_unwind(|| {
             s1a::read_int_wordcell_call(
@@ -5718,7 +5669,6 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `attempt_word_copy_frame`.
     pub fn attempt_word_copy_frame(&mut self, pos: i64) -> RowVerdict {
         if let Some(stop) = self.record_scatter(pos) {
             return RowVerdict::Commit(stop);
@@ -5769,7 +5719,6 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `attempt_ioresult_nonzero`.
     pub fn attempt_ioresult_nonzero(&mut self, pos: i64) -> RowVerdict {
         self.ioresult_condition(pos, X86_INS_JE, "<>")
     }
@@ -6036,7 +5985,6 @@ impl Engine {
         Some(stop as i64)
     }
 
-    /// Twin of `attempt_ifield_word_if`.
     pub fn attempt_ifield_word_if(&mut self, pos: i64) -> RowVerdict {
         if let Some(stop) = self.paired_field_zero_goto(pos) {
             return RowVerdict::Commit(stop);
@@ -6175,12 +6123,10 @@ impl Engine {
         Some((format!("{field} = {rhs}"), jump.branch_target?, length))
     }
 
-    /// Twin of `attempt_ioresult_zero`.
     pub fn attempt_ioresult_zero(&mut self, pos: i64) -> RowVerdict {
         self.ioresult_condition(pos, X86_INS_JNE, "=")
     }
 
-    /// Twin of `attempt_ptr_store`.
     pub fn attempt_ptr_store(&mut self, pos: i64) -> RowVerdict {
         if let Some(stop) = self.segment_memory(pos).or_else(|| self.port_io(pos)) {
             return RowVerdict::Commit(stop);
@@ -6225,7 +6171,6 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `attempt_random_cond`.
     pub fn attempt_random_cond(&mut self, pos: i64) -> RowVerdict {
         let got = std::panic::catch_unwind(|| {
             s1a::random_cond_cmp(&self.insns, pos, &self.helper_names)
@@ -6265,8 +6210,7 @@ impl Engine {
             jump.branch_target.unwrap(),
             head_len + 2,
         );
-        // The Python row contract passes a complete header. The source
-        // emitter uses only one wrapper for this single branch.
+        // The source emitter uses only one wrapper for this single branch.
         let statement = format!("  if {cond} then");
         match self.commit_cond(Some(got_tuple), pos, Some(&statement)) {
             Some(stop) => RowVerdict::Commit(stop),
@@ -6274,7 +6218,6 @@ impl Engine {
         }
     }
 
-    /// Twin of `attempt_read_int_plaintable`.
     pub fn attempt_read_int_plaintable(&mut self, pos: i64) -> RowVerdict {
         let hit = std::panic::catch_unwind(|| {
             s1a::read_int_plaintable_call(
@@ -6322,7 +6265,6 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `attempt_read_int_tablecell`.
     pub fn attempt_read_int_tablecell(&mut self, pos: i64) -> RowVerdict {
         let hit = std::panic::catch_unwind(|| {
             s1a::read_int_tablecell_call(
@@ -6422,7 +6364,6 @@ impl Engine {
         Some((self.take(pos, store.end() - load.addr)?, line))
     }
 
-    /// Twin of `attempt_word_arith`.
     pub fn attempt_word_arith(&mut self, pos: i64) -> RowVerdict {
         if self.ctx.g_plus {
             if let Some((stop, line)) = self.frame_scale(pos) {
@@ -6482,7 +6423,6 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `attempt_random_add`.
     pub fn attempt_random_add(&mut self, pos: i64) -> RowVerdict {
         let hit = std::panic::catch_unwind(|| {
             s1a::random_add_call(&self.insns, pos, &self.helper_names)
@@ -6536,7 +6476,6 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `attempt_record_str_assign`.
     pub fn attempt_record_str_assign(&mut self, pos: i64) -> RowVerdict {
         let lit = std::panic::catch_unwind(|| {
             crate::m1::str_chain_arm(&self.insns, pos)
@@ -6607,7 +6546,6 @@ impl Engine {
         RowVerdict::Commit(stop + 3)
     }
 
-    /// Twin of `attempt_assign`.
     pub fn attempt_assign(&mut self, pos: i64) -> RowVerdict {
         if let Some(stop) = self.captured_word_update(pos) {
             return RowVerdict::Commit(stop);
@@ -6834,7 +6772,6 @@ impl Engine {
         Some((self.take(pos, store.end() - arg.addr)?, key, line))
     }
 
-    /// Twin of `attempt_long_expr`.
     pub fn attempt_long_expr(&mut self, pos: i64) -> RowVerdict {
         if let Some((stop, key, line)) = self.nested_product_plus_call(pos) {
             self.found.crossed.insert(key);
@@ -6913,7 +6850,6 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `attempt_long_sub_call`.
     pub fn attempt_long_sub_call(&mut self, pos: i64) -> RowVerdict {
         let hit = std::panic::catch_unwind(|| {
             s1a::long_sub_call_assign(&self.insns, pos, &self.helper_names)
@@ -7005,7 +6941,6 @@ impl Engine {
         Some(tail)
     }
 
-    /// Twin of `attempt_or_ands`.
     pub fn attempt_or_ands(&mut self, pos: i64) -> RowVerdict {
         if let Some(stop) = self.flag_word_exit(pos) {
             return RowVerdict::Commit(stop);
@@ -7144,7 +7079,6 @@ impl Engine {
         }
     }
 
-    /// Twin of `attempt_str_repeat`.
     pub fn attempt_str_repeat(&mut self, pos: i64) -> RowVerdict {
         let first_addr = crate::span::at(&self.insns, pos).addr;
         let cond = std::panic::catch_unwind(|| {
@@ -7244,7 +7178,6 @@ impl Engine {
         Some(stop)
     }
 
-    /// Twin of `attempt_byte_widen`.
     pub fn attempt_byte_widen(&mut self, pos: i64) -> RowVerdict {
         if pos + 3 > self.insns.len() as i64 {
             return RowVerdict::Next;
@@ -7390,7 +7323,6 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `attempt_repeat_or`.
     pub fn attempt_repeat_or(&mut self, pos: i64) -> RowVerdict {
         let first_addr = crate::span::at(&self.insns, pos).addr;
         let got = s1a::repeat_cond_or_end(&self.insns, pos);
@@ -7506,7 +7438,6 @@ impl Engine {
         Some(stop)
     }
 
-    /// Twin of `attempt_upcase`.
     pub fn attempt_upcase(&mut self, pos: i64) -> RowVerdict {
         if self.ctx.compose || (self.ctx.bundle_rows && self.ctx.g_plus) {
             if let Some(stop) = self.child_upcase(pos) {
@@ -7662,7 +7593,6 @@ impl Engine {
         Some(stop)
     }
 
-    /// Twin of `_long_product_guard`.
     pub(crate) fn commit_long_product_guard(&mut self, pos: i64) -> Option<i64> {
         if self.insns.get(pos as usize)?.raw.first() == Some(&0xb8) {
             if let Some(stop) = self.commit_word_products(pos) {
@@ -7846,7 +7776,6 @@ impl Engine {
         Some((format!("{left} >= {right} + {call}"), target, length))
     }
 
-    /// Twin of `attempt_long_far`.
     pub fn attempt_long_far(&mut self, pos: i64) -> RowVerdict {
         let first_addr = crate::span::at(&self.insns, pos).addr;
         let got = std::panic::catch_unwind(|| {
@@ -7906,7 +7835,6 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `attempt_random_two`.
     pub fn attempt_random_two(&mut self, pos: i64) -> RowVerdict {
         let got = std::panic::catch_unwind(|| {
             s1a::random_two_call(&self.insns, pos, &self.helper_names)
@@ -7964,7 +7892,6 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `attempt_read_char`.
     pub fn attempt_read_char(&mut self, pos: i64) -> RowVerdict {
         let hit = std::panic::catch_unwind(|| {
             s1a::read_char_call(&self.insns, pos, &self.helper_names)
@@ -8011,7 +7938,6 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `attempt_read_str`.
     pub fn attempt_read_str(&mut self, pos: i64) -> RowVerdict {
         let hit = s1a::read_str_call(&self.insns, pos, &self.helper_names);
         if hit.is_none() {
@@ -8097,7 +8023,6 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `attempt_str_eq_local_far`.
     pub fn attempt_str_eq_local_far(&mut self, pos: i64) -> RowVerdict {
         if self.ctx.frame_locals.is_empty() && self.ctx.param_temps.is_empty()
         {
@@ -8187,7 +8112,6 @@ impl Engine {
         RowVerdict::Commit(stop + 1)
     }
 
-    /// Twin of `attempt_str_assign`.
     pub fn attempt_str_assign(&mut self, pos: i64) -> RowVerdict {
         if let Some(stop) = self.outer_string_assignment(pos) {
             return RowVerdict::Commit(stop);
@@ -8256,7 +8180,6 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `attempt_random`.
     pub fn attempt_random(&mut self, pos: i64) -> RowVerdict {
         let hit =
             s1a::random_call(&self.insns, pos, &self.helper_names);
@@ -8321,7 +8244,6 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `attempt_random_divmod`.
     pub fn attempt_random_divmod(&mut self, pos: i64) -> RowVerdict {
         let got = std::panic::catch_unwind(|| {
             s1a::random_divmod(&self.insns, pos, &self.helper_names)
@@ -8383,7 +8305,6 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `attempt_write_int_plaintable`.
     pub fn attempt_write_int_plaintable(&mut self, pos: i64) -> RowVerdict {
         let hit = std::panic::catch_unwind(|| {
             s1a::write_int_plaintable_call(
@@ -8477,7 +8398,6 @@ impl Engine {
         Some((body, vec![format!("({name} <= {lower})"), format!("({name} >= {upper})")]))
     }
 
-    /// Twin of `attempt_or`.
     pub fn attempt_or(&mut self, pos: i64) -> RowVerdict {
         let interval = self.interval_prefix(pos);
         let start = if interval.is_some() { pos + 10 } else { pos };
@@ -8648,7 +8568,6 @@ impl Engine {
               skip.end() - load.addr, skip.mnemonic.clone()))
     }
 
-    /// Twin of `attempt_arith_if`.
     pub fn attempt_arith_if(&mut self, pos: i64) -> RowVerdict {
         if let Some(stop) = self.scaled_product_exit(pos) {
             return RowVerdict::Commit(stop);
@@ -8745,7 +8664,6 @@ impl Engine {
         RowVerdict::Next
     }
 
-    /// Twin of `attempt_word_mod`.
     pub fn attempt_word_mod(&mut self, pos: i64) -> RowVerdict {
         if let Some(stop) = self.outer_byte_arithmetic(pos) {
             return RowVerdict::Commit(stop);
@@ -8785,7 +8703,7 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `attempt_eof_goto`: `if Eof(F) then goto L;`.
+    /// `if Eof(F) then goto L;`.
     pub fn attempt_eof_goto(&mut self, pos: i64) -> RowVerdict {
         let first_addr = crate::span::at(&self.insns, pos).addr;
         let Some((depth, cursor)) = self.frame_file_arm(pos) else {
@@ -8961,7 +8879,7 @@ impl Engine {
         Some(stop)
     }
 
-    /// Twin of `attempt_repeat_near`: near repeat terminator.
+    /// Near repeat terminator.
     pub fn attempt_repeat_near(&mut self, pos: i64) -> RowVerdict {
         if let Some(stop) = self.repeat_local_long_eq(pos).or_else(|| self.repeat_local_byte_flag(pos)) {
             return RowVerdict::Commit(stop);
@@ -9088,7 +9006,7 @@ impl Engine {
         Some((line, self.take(pos, length)?))
     }
 
-    /// Twin of `attempt_ifield_byte_const`: `T[i].B := K`.
+    /// `T[i].B := K`.
     pub fn attempt_ifield_byte_const(&mut self, pos: i64) -> RowVerdict {
         let total = self.insns.len() as i64;
         let got = std::panic::catch_unwind(|| {
@@ -9207,7 +9125,7 @@ impl Engine {
         Some((format!("({field} {rel} {value})"), skip.branch_target?, cmp + 2))
     }
 
-    /// Twin of `attempt_str_eq_local`: frame-local string if.
+    /// Frame-local string if.
     pub fn attempt_str_eq_local(&mut self, pos: i64) -> RowVerdict {
         if self.ctx.frame_locals.is_empty() && self.ctx.param_temps.is_empty()
         {
@@ -9393,7 +9311,7 @@ impl Engine {
         Some(format!("{} {op} 0", s1b_help::param_slot_name(index as i64)))
     }
 
-    /// Twin of `attempt_param_goto`: param `if` goto.
+    /// Param `if` goto.
     pub fn attempt_param_goto(&mut self, pos: i64) -> RowVerdict {
         if self.ctx.slots.is_empty()
             || pos + 2 >= self.insns.len() as i64
@@ -9474,7 +9392,7 @@ impl Engine {
         RowVerdict::Commit(total)
     }
 
-    /// Twin of `attempt_str_far_assign`: far string param assign.
+    /// Far string param assign.
     pub fn attempt_str_far_assign(&mut self, pos: i64) -> RowVerdict {
         let first_addr = crate::span::at(&self.insns, pos).addr;
         let src = std::panic::catch_unwind(|| {
@@ -9675,7 +9593,7 @@ impl Engine {
         Some(pos + 14)
     }
 
-    /// Twin of `attempt_byte_table_store`: `T[C] := K`.
+    /// `T[C] := K`.
     pub fn attempt_byte_table_store(&mut self, pos: i64) -> RowVerdict {
         if self.ctx.g_plus {
             if let Some(stop) = self.shifted_row_mod(pos) {
@@ -9955,7 +9873,7 @@ impl Engine {
         Some((text, kind.into(), 0, pos + 8))
     }
 
-    /// Twin of `attempt_ifield_byte_goto`: byte field if-goto.
+    /// Byte field if-goto.
     pub fn attempt_ifield_byte_goto(&mut self, pos: i64) -> RowVerdict {
         let first_addr = crate::span::at(&self.insns, pos).addr;
         let head = self.ifield_cmp_head(pos, 1).or_else(|| self.nested_zero_guard(pos, 1));
@@ -10048,7 +9966,7 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `attempt_ifield_word_goto`: word field if-goto.
+    /// Word field if-goto.
     pub fn attempt_ifield_word_goto(&mut self, pos: i64) -> RowVerdict {
         let first_addr = crate::span::at(&self.insns, pos).addr;
         let head = self.ifield_cmp_head(pos, 2).or_else(|| self.nested_zero_guard(pos, 2));
@@ -10188,7 +10106,7 @@ impl Engine {
         Some(format!("{integer} {op} {word}"))
     }
 
-    /// Twin of `attempt_ifield_zero_store` (T581/T582/T466): constants and CX-held words.
+    /// T581/T582/T466. Constants and CX-held words.
     pub fn attempt_ifield_zero_store(&mut self, pos: i64) -> RowVerdict {
         let total = self.insns.len() as i64;
         let rows = &self.insns[pos as usize..];
@@ -10435,7 +10353,7 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `attempt_word_zero_local`: `V := 0` frame word.
+    /// `V := 0` frame word.
     pub fn attempt_word_zero_local(&mut self, pos: i64) -> RowVerdict {
         if pos + 2 > self.insns.len() as i64 {
             return RowVerdict::Next;
@@ -10563,7 +10481,7 @@ impl Engine {
         Some((parts, body, b[10].branch_target?, body - a[0].addr))
     }
 
-    /// Twin of `attempt_num_or`: numeric or-chain if.
+    /// Numeric or-chain if.
     pub fn attempt_num_or(&mut self, pos: i64) -> RowVerdict {
         if let Some(stop) = self.shifted_row_exit(pos) {
             return RowVerdict::Commit(stop);
@@ -10676,7 +10594,7 @@ impl Engine {
         RowVerdict::Next
     }
 
-    /// Twin of `attempt_str_charelem`: char-element string if.
+    /// Char-element string if.
     pub fn attempt_str_charelem(&mut self, pos: i64) -> RowVerdict {
         let first_addr = crate::span::at(&self.insns, pos).addr;
         let got = std::panic::catch_unwind(|| {
@@ -10940,7 +10858,7 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `attempt_word_table_goto`: table element if-goto.
+    /// Table element if-goto.
     pub fn attempt_word_table_goto(&mut self, pos: i64) -> RowVerdict {
         let first_addr = crate::span::at(&self.insns, pos).addr;
         let got = std::panic::catch_unwind(|| {
@@ -11016,7 +10934,7 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `attempt_byte_table_if`: `if T[C] = K then`.
+    /// `if T[C] = K then`.
     pub fn attempt_byte_table_if(&mut self, pos: i64) -> RowVerdict {
         if self.ctx.g_plus {
             if let Some(stop) = self.indexed_byte_guard(pos) {
@@ -11152,7 +11070,7 @@ impl Engine {
         }
     }
 
-    /// Twin of `attempt_open`: Reset/Rewrite(f).
+    /// Reset/Rewrite(f).
     pub fn attempt_open(&mut self, pos: i64) -> RowVerdict {
         let first_addr = crate::span::at(&self.insns, pos).addr;
         let mut size = None;
@@ -11535,7 +11453,7 @@ impl Engine {
         None
     }
 
-    /// Twin of `attempt_ifield_word_read`: `W := T[i].F`.
+    /// `W := T[i].F`.
     pub fn attempt_ifield_word_read(&mut self, pos: i64) -> RowVerdict {
         let total = self.insns.len() as i64;
         if let Some((stop, line)) = self.param_dx_store(pos) {
@@ -11742,7 +11660,7 @@ impl Engine {
         Some(stop)
     }
 
-    /// Twin of `attempt_ptr_empty`: pointer field empty test.
+    /// Pointer field empty test.
     pub fn attempt_ptr_empty(&mut self, pos: i64) -> RowVerdict {
         if let Some(stop) = self.pointer_length_use(pos) {
             return RowVerdict::Commit(stop);
@@ -11906,7 +11824,7 @@ impl Engine {
         RowVerdict::Commit(stop + 1)
     }
 
-    /// Twin of `attempt_repeat_arith`: computed repeat exit.
+    /// Computed repeat exit.
     pub fn attempt_repeat_arith(&mut self, pos: i64) -> RowVerdict {
         let first_addr = crate::span::at(&self.insns, pos).addr;
         let total = self.insns.len() as i64;
@@ -12006,7 +11924,7 @@ impl Engine {
         self.ctx.entries.get(&self.ctx.paragraph)?.get(start).map(String::as_str)
     }
 
-    /// Twin of `attempt_byte_const`: byte constant stores.
+    /// Byte constant stores.
     pub fn attempt_byte_const(&mut self, pos: i64) -> RowVerdict {
         let first = crate::span::at(&self.insns, pos);
         // A Byte value occupies one stack word, but assignment only
@@ -12122,7 +12040,7 @@ impl Engine {
         RowVerdict::Commit(pos + 1)
     }
 
-    /// Twin of `attempt_local_repeat_or`: local or-repeat exit.
+    /// Local or-repeat exit.
     pub fn attempt_local_repeat_or(&mut self, pos: i64) -> RowVerdict {
         let first_addr = crate::span::at(&self.insns, pos).addr;
         let total = self.insns.len() as i64;
@@ -12225,7 +12143,7 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `attempt_bool_call_if`: `if F(args) then`.
+    /// `if F(args) then`.
     pub fn attempt_bool_call_if(&mut self, pos: i64) -> RowVerdict {
         let first_addr = crate::span::at(&self.insns, pos).addr;
         let got = self.resolve_bool_call(pos);
@@ -12550,7 +12468,7 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `attempt_arith_far`: far computed if.
+    /// Far computed if.
     pub fn attempt_arith_far(&mut self, pos: i64) -> RowVerdict {
         let first_addr = crate::span::at(&self.insns, pos).addr;
         let got = std::panic::catch_unwind(|| {
@@ -12642,7 +12560,7 @@ impl Engine {
         RowVerdict::Commit(pos + 5)
     }
 
-    /// Twin of `attempt_word_table_if`: `if T[C] < K then`.
+    /// `if T[C] < K then`.
     pub fn attempt_word_table_if(&mut self, pos: i64) -> RowVerdict {
         let scaled = std::panic::catch_unwind(|| {
             s1b_help::deep_scaled_index(
@@ -12756,7 +12674,7 @@ impl Engine {
         }
     }
 
-    /// Twin of `attempt_call_result`: user function result store.
+    /// User function result store.
     pub fn attempt_call_result(&mut self, pos: i64) -> RowVerdict {
         let hit = s1a::random_call(&self.insns, pos, &self.helper_names);
         let frame = hit.is_none();
@@ -12927,7 +12845,7 @@ impl Engine {
         Some((name.clone(), argument, addend, callee, length + store.raw.len() as i64))
     }
 
-    /// Twin of `attempt_random_pushed_trunc`: pushed-trunc long.
+    /// Pushed-trunc long.
     pub fn attempt_random_pushed_trunc(&mut self, pos: i64) -> RowVerdict {
         let first_addr = crate::span::at(&self.insns, pos).addr;
         let got = std::panic::catch_unwind(|| {
@@ -13027,7 +12945,7 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `attempt_word_table_read`: `L := T[C]`.
+    /// `L := T[C]`.
     pub fn attempt_word_table_read(&mut self, pos: i64) -> RowVerdict {
         let first_addr = crate::span::at(&self.insns, pos).addr;
         let scaled = std::panic::catch_unwind(|| {
@@ -13143,7 +13061,7 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `attempt_str_repeat_or`: string or-repeat exit.
+    /// String or-repeat exit.
     pub fn attempt_str_repeat_or(&mut self, pos: i64) -> RowVerdict {
         if let Some(stop) = self.string_search(pos) {
             return RowVerdict::Commit(stop);
@@ -13466,7 +13384,7 @@ impl Engine {
         Some(pos + 1)
     }
 
-    /// Twin of `attempt_bare_goto`: source-level goto.
+    /// Source-level goto.
     pub fn attempt_bare_goto(&mut self, pos: i64) -> RowVerdict {
         let first = crate::span::at(&self.insns, pos);
         if first.reloc
@@ -13612,7 +13530,7 @@ impl Engine {
         RowVerdict::Next
     }
 
-    /// Twin of `attempt_indexed_ptr_store`: ptable field store.
+    /// Ptable field store.
     pub fn attempt_indexed_ptr_store(&mut self, pos: i64) -> RowVerdict {
         let first_addr = crate::span::at(&self.insns, pos).addr;
         let scaled = std::panic::catch_unwind(|| {
@@ -13726,7 +13644,7 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `attempt_blockrw`: BlockRead/BlockWrite.
+    /// BlockRead/BlockWrite.
     pub fn attempt_blockrw(&mut self, pos: i64) -> RowVerdict {
         if let Some(hit) = self.typed_frame_transfer(pos) {
             return hit;
@@ -13839,7 +13757,7 @@ impl Engine {
         Some(statement)
     }
 
-    /// Twin of `attempt_real_trunc`: far Trunc div store.
+    /// Far Trunc div store.
     pub fn attempt_real_trunc(&mut self, pos: i64) -> RowVerdict {
         if pos + 10 > self.insns.len() as i64 {
             return RowVerdict::Next;
@@ -13973,7 +13891,7 @@ impl Engine {
         RowVerdict::Commit(pos + 10)
     }
 
-    /// Twin of `attempt_indexed_assign`: `T[C] := 'lit'`.
+    /// `T[C] := 'lit'`.
     pub fn attempt_indexed_assign(&mut self, pos: i64) -> RowVerdict {
         let access = s1a::frame_char_store(&self.insns, pos)
             .map(|(d, i, v, wide, len)| (d, i, v, wide, len, None))
@@ -14171,7 +14089,7 @@ impl Engine {
         self.ctx.far_arity.as_ref().is_some_and(|arity| arity.get(&(seg, off)) == Some(&words))
     }
 
-    /// Twin of `attempt_ioresult_check`: IOResult error call.
+    /// IOResult error call.
     pub fn attempt_ioresult_check(&mut self, pos: i64) -> RowVerdict {
         let first = crate::span::at(&self.insns, pos);
         if !self.is_helper(first, "ioresult") {
@@ -14284,7 +14202,7 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `attempt_str_pair_repeat`: `until A = B`.
+    /// `until A = B`.
     pub fn attempt_str_pair_repeat(&mut self, pos: i64) -> RowVerdict {
         let first_addr = crate::span::at(&self.insns, pos).addr;
         let got = std::panic::catch_unwind(|| {
@@ -14399,7 +14317,7 @@ impl Engine {
         RowVerdict::Commit(total)
     }
 
-    /// Twin of `attempt_word_table_store`: `T[C] := V`.
+    /// `T[C] := V`.
     pub fn attempt_word_table_store(&mut self, pos: i64) -> RowVerdict {
         let first_addr = crate::span::at(&self.insns, pos).addr;
         let mut value = None;
@@ -14575,7 +14493,7 @@ impl Engine {
         self.commit_cond_scoped(Some(got), pos, Some(&text), false, true)
     }
 
-    /// Twin of `attempt_byte_table_goto`: table if-goto.
+    /// Table if-goto.
     pub fn attempt_byte_table_goto(&mut self, pos: i64) -> RowVerdict {
         if let Some(result) = self.frame_string_guards(pos) {
             return result;
@@ -14745,7 +14663,7 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `attempt_far_call_result`: far result store.
+    /// Far result store.
     pub fn attempt_far_call_result(&mut self, pos: i64) -> RowVerdict {
         let first_addr = crate::span::at(&self.insns, pos).addr;
         let hit = std::panic::catch_unwind(|| {
@@ -14891,7 +14809,7 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `attempt_str_empty_or`: empty-or-pair or-if.
+    /// Empty-or-pair or-if.
     pub fn attempt_str_empty_or(&mut self, pos: i64) -> RowVerdict {
         let first_addr = crate::span::at(&self.insns, pos).addr;
         if pos + 5 > self.insns.len() as i64 {
@@ -15032,7 +14950,7 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `attempt_bool_call_or`: `if F1 or F2 then`.
+    /// `if F1 or F2 then`.
     pub fn attempt_bool_call_or(&mut self, pos: i64) -> RowVerdict {
         if pos >= self.insns.len() as i64 {
             return RowVerdict::Next;
@@ -15223,7 +15141,7 @@ impl Engine {
         Some(store + 8)
     }
 
-    /// Twin of `attempt_real_trunc_store`: Trunc store.
+    /// Trunc store.
     pub fn attempt_real_trunc_store(&mut self, pos: i64) -> RowVerdict {
         let first_addr = crate::span::at(&self.insns, pos).addr;
         let total = self.insns.len() as i64;
@@ -15456,7 +15374,7 @@ impl Engine {
         Some(RowVerdict::Commit(stop))
     }
 
-    /// Twin of `attempt_if_else_near`: near then-else.
+    /// Near then-else.
     pub fn attempt_if_else_near(&mut self, pos: i64) -> RowVerdict {
         if let Some(stop) = self.byte_length_else(pos) {
             return RowVerdict::Commit(stop);
@@ -15600,7 +15518,7 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `attempt_random_frame`: frame Random store.
+    /// Frame Random store.
     pub fn attempt_random_frame(&mut self, pos: i64) -> RowVerdict {
         let first_addr = crate::span::at(&self.insns, pos).addr;
         let hit = std::panic::catch_unwind(|| {
@@ -15723,7 +15641,7 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `attempt_random_index`: Random table index.
+    /// Random table index.
     pub fn attempt_random_index(&mut self, pos: i64) -> RowVerdict {
         let first_addr = crate::span::at(&self.insns, pos).addr;
         let got = std::panic::catch_unwind(|| {
@@ -15840,7 +15758,7 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `attempt_real_trunc_selfop`: indexed Trunc self-op.
+    /// Indexed Trunc self-op.
     pub fn attempt_real_trunc_selfop(&mut self, pos: i64) -> RowVerdict {
         let first_addr = crate::span::at(&self.insns, pos).addr;
         let total = self.insns.len() as i64;
@@ -15967,7 +15885,6 @@ impl Engine {
         RowVerdict::Next
     }
 
-    /// Twin of `_local_word_call`.
     fn local_word_call(&self, mut pos: i64) -> Option<(i64, String)> {
         let mut args = Vec::new();
         while let Some((depth, size)) = crate::m1::lea_str_arm(&self.insns, pos) {
@@ -15994,7 +15911,6 @@ impl Engine {
         Some((pos + 1, format!("  {name}({});", args.join(", "))))
     }
 
-    /// Twin of `attempt_trivial`.
     pub fn attempt_trivial(&mut self, pos: i64) -> RowVerdict {
         let first_addr = crate::span::at(&self.insns, pos).addr;
         if self.insns[pos as usize].raw.first() == Some(&0x8d) {
@@ -16096,7 +16012,7 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `attempt_val`: `Val(S, V, Code)`.
+    /// `Val(S, V, Code)`.
     pub fn attempt_val(&mut self, pos: i64) -> RowVerdict {
         if let Some(stop) = self.param_count_guard(pos) {
             return RowVerdict::Commit(stop);
@@ -16251,7 +16167,7 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `attempt_str_idx_cmp`: indexed char if-goto.
+    /// Indexed char if-goto.
     pub fn attempt_str_idx_cmp(&mut self, pos: i64) -> RowVerdict {
         // S[Length(S)] uses the very same frame displacement twice:
         // the length byte in AL and the indexed character through DI.
@@ -16395,10 +16311,8 @@ impl Engine {
                 crate::m1::DefSrc::Chain(kind, val, _) => {
                     self.str_src_text(kind, &StrOperand::Int(*val))
                 }
-                // A farray source falls through to
-                // _frame_string(tuple) in the original,
-                // which never resolves (locals key ints),
-                // so the row always declines it.
+                // A farray source has no string name, so the row
+                // always declines it.
                 crate::m1::DefSrc::Farray(_, _, _) => None,
             };
             let (ikind, ival) = push_arg_kind_val(&idx);
@@ -16483,7 +16397,7 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `attempt_str_pair_repeat_or`: pair or-repeat.
+    /// Pair or-repeat.
     pub fn attempt_str_pair_repeat_or(&mut self, pos: i64) -> RowVerdict {
         let first_addr = crate::span::at(&self.insns, pos).addr;
         let total = self.insns.len() as i64;
@@ -16609,7 +16523,7 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `attempt_ioresult_near`: near IOResult call.
+    /// Near IOResult call.
     pub fn attempt_ioresult_near(&mut self, pos: i64) -> RowVerdict {
         let first = crate::span::at(&self.insns, pos);
         if !self.is_helper(first, "ioresult") {
@@ -16735,7 +16649,7 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `attempt_random_call_arg`: Random call argument.
+    /// Random call argument.
     pub fn attempt_random_call_arg(&mut self, pos: i64) -> RowVerdict {
         let first_addr = crate::span::at(&self.insns, pos).addr;
         let got = std::panic::catch_unwind(|| {
@@ -16867,7 +16781,7 @@ impl Engine {
         RowVerdict::Next
     }
 
-    /// Twin of `attempt_str_callres`: `if S = F(args) then`.
+    /// `if S = F(args) then`.
     pub fn attempt_str_callres(&mut self, pos: i64) -> RowVerdict {
         let first_addr = crate::span::at(&self.insns, pos).addr;
         if self.ret_plus.is_empty() {
@@ -17015,7 +16929,7 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `attempt_word_table_sub`: `T[C] -= A`.
+    /// `T[C] -= A`.
     pub fn attempt_word_table_sub(&mut self, pos: i64) -> RowVerdict {
         let first_addr = crate::span::at(&self.insns, pos).addr;
         if pos + 2 >= self.insns.len() as i64 {
@@ -17246,7 +17160,7 @@ impl Engine {
         Some(stop)
     }
 
-    /// Twin of `attempt_far_and`: far and-chain or short prefix test.
+    /// Far and-chain or short prefix test.
     pub fn attempt_far_and(&mut self, pos: i64) -> RowVerdict {
         if self.insns.get(pos as usize).is_some_and(|i| i.raw.first() == Some(&0xc4))
             && self.shifted_triple(pos).is_some()
@@ -17412,7 +17326,7 @@ impl Engine {
         RowVerdict::Next
     }
 
-    /// Twin of `attempt_real_trunc_pushleaf`: Trunc pushleaf op.
+    /// Trunc pushleaf op.
     pub fn attempt_real_trunc_pushleaf(&mut self, pos: i64) -> RowVerdict {
         let first_addr = crate::span::at(&self.insns, pos).addr;
         let total = self.insns.len() as i64;
@@ -17568,7 +17482,7 @@ impl Engine {
         RowVerdict::Next
     }
 
-    /// Twin of `attempt_str_pair`: `if A = B then`.
+    /// `if A = B then`.
     pub fn attempt_str_pair(&mut self, pos: i64) -> RowVerdict {
         let first_addr = crate::span::at(&self.insns, pos).addr;
         let got = std::panic::catch_unwind(|| {
@@ -17711,7 +17625,7 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `attempt_str_eq`: `if S = 'lit' then`.
+    /// `if S = 'lit' then`.
     pub fn attempt_str_eq(&mut self, pos: i64) -> RowVerdict {
         let first_addr = crate::span::at(&self.insns, pos).addr;
         let cond = std::panic::catch_unwind(|| {
@@ -17869,7 +17783,7 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `attempt_for_global`: global-counter for loop.
+    /// Global-counter for loop.
     pub fn attempt_for_global(&mut self, pos: i64) -> RowVerdict {
         self.global_counter_loop(pos, None)
     }
@@ -18164,7 +18078,7 @@ impl Engine {
         Some((AsgArm::Lit(offset), AsgArm::Lea(depth), cap, length))
     }
 
-    /// Twin of `attempt_lea_assign`: frame string assign.
+    /// Frame string assign.
     pub fn attempt_lea_assign(&mut self, pos: i64) -> RowVerdict {
         if self.ctx.g_plus {
             if let Some(stop) = self.frame_literal_store(pos) {
@@ -18350,9 +18264,8 @@ impl Engine {
                     None => return RowVerdict::Next,
                 }
             }
-            // A literal destination falls into the same
-            // frame_string else-branch in the original; a
-            // farray tuple never resolves there.
+            // A literal destination resolves as a frame string;
+            // a farray never does.
             crate::m1::AsgArm::Lit(val) => {
                 match self.frame_string(*val) {
                     Some(resolved) => {
@@ -18532,7 +18445,7 @@ impl Engine {
         Some(self.output_flag_gotos(stop, depths).unwrap_or(stop))
     }
 
-    /// Twin of `attempt_param_call`: recovered-signature call.
+    /// Recovered-signature call.
     pub fn attempt_param_call(&mut self, pos: i64) -> RowVerdict {
         if let Some(stop) = self.shifted_pair_call(pos) {
             return RowVerdict::Commit(stop);
@@ -18829,7 +18742,7 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `attempt_real_trunc_arith`: Trunc arith store.
+    /// Trunc arith store.
     pub fn attempt_real_trunc_arith(&mut self, pos: i64) -> RowVerdict {
         let first_addr = crate::span::at(&self.insns, pos).addr;
         let total = self.insns.len() as i64;
@@ -19005,7 +18918,7 @@ impl Engine {
         RowVerdict::Next
     }
 
-    /// Twin of `attempt_random_arith`: Random arith store.
+    /// Random arith store.
     pub fn attempt_random_arith(&mut self, pos: i64) -> RowVerdict {
         let first_addr = crate::span::at(&self.insns, pos).addr;
         let first = crate::span::at(&self.insns, pos);
@@ -19138,7 +19051,7 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `attempt_readln`: ReadLn forms.
+    /// ReadLn forms.
     pub fn attempt_readln(&mut self, pos: i64) -> RowVerdict {
         if let Some(stop) = self.frame_readln(pos) {
             return RowVerdict::Commit(stop);
@@ -19346,7 +19259,7 @@ impl Engine {
         RowVerdict::Commit(stop.unwrap())
     }
 
-    /// Twin of `attempt_param_copy`: value-string prologue.
+    /// Value-string prologue.
     pub fn attempt_param_copy(&mut self, pos: i64) -> RowVerdict {
         fn slot_of(
             ctx: &crate::s1b::SpanCtx,
@@ -19535,7 +19448,7 @@ impl Engine {
         }).collect()
     }
 
-    /// Twin of `attempt_chain_arg_call`: chain-arg call.
+    /// Chain-arg call.
     pub fn attempt_chain_arg_call(&mut self, pos: i64) -> RowVerdict {
         let first_addr = crate::span::at(&self.insns, pos).addr;
         let hit = std::panic::catch_unwind(|| {
@@ -19634,7 +19547,7 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `attempt_mixed_chain_call`: mixed-arg call.
+    /// Mixed-arg call.
     pub fn attempt_mixed_chain_call(&mut self, pos: i64) -> RowVerdict {
         let first_addr = crate::span::at(&self.insns, pos).addr;
         let hit = std::panic::catch_unwind(|| {
@@ -19774,7 +19687,7 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `attempt_real_trunc_pushop`: Trunc pushop store.
+    /// Trunc pushop store.
     pub fn attempt_real_trunc_pushop(&mut self, pos: i64) -> RowVerdict {
         let first_addr = crate::span::at(&self.insns, pos).addr;
         let total = self.insns.len() as i64;
@@ -20030,7 +19943,7 @@ impl Engine {
         Some(pos + 3)
     }
 
-    /// Twin of `attempt_goto`: `if C then goto L`.
+    /// `if C then goto L`.
     pub fn attempt_goto(&mut self, pos: i64) -> RowVerdict {
         if let Some(stop) = self.frame_exit_goto(pos) {
             return RowVerdict::Commit(stop);
@@ -20585,7 +20498,7 @@ impl Engine {
         Some((format!("{name}({arg}) + 1"), pos + inc as i64 + 1, crossed))
     }
 
-    /// Twin of `attempt_case`: `case SEL of` dispatch.
+    /// `case SEL of` dispatch.
     pub fn attempt_case(&mut self, pos: i64) -> RowVerdict {
         if pos >= self.insns.len() as i64 {
             return RowVerdict::Next;
@@ -20931,7 +20844,7 @@ impl Engine {
         RowVerdict::Commit(chain_pos)
     }
 
-    /// Twin of `attempt_char_arg_call`: coerced-char call.
+    /// Coerced-char call.
     pub fn attempt_char_arg_call(&mut self, pos: i64) -> RowVerdict {
         if (self.ctx.params.is_empty() && self.ctx.cross_slots.is_empty())
             || pos >= self.insns.len() as i64
@@ -21127,7 +21040,7 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `attempt_str_num`: `Str(v, s)`.
+    /// `Str(v, s)`.
     pub fn attempt_str_num(&mut self, pos: i64) -> RowVerdict {
         let got = std::panic::catch_unwind(|| {
             crate::m1::str_num_call_for_dialect(&self.insns, &self.probe_ctx, pos, self.ctx.g_plus)
@@ -21447,7 +21360,7 @@ impl Engine {
         Some((i64::from(off), names.join(" + ") + " * 3", length))
     }
 
-    /// Twin of `attempt_word_const`: word constant stores.
+    /// Word constant stores.
     pub fn attempt_word_const(&mut self, pos: i64) -> RowVerdict {
         let first = crate::span::at(&self.insns, pos);
         let hit = s1a::word_const_assign(first);
@@ -21856,7 +21769,7 @@ impl Engine {
         })
     }
 
-    /// Twin of `attempt_for_local`: frame-local for loop.
+    /// Frame-local for loop.
     pub fn attempt_for_local(&mut self, pos: i64) -> RowVerdict {
         if self.ctx.allow_for && self.ctx.g_plus {
             if let Some(body) = self.outer_start_for(pos) {
@@ -22398,7 +22311,7 @@ impl Engine {
         Some(pos + 3)
     }
 
-    /// Twin of `attempt_expr_call`: expression-arg call.
+    /// Expression-arg call.
     pub fn attempt_expr_call(&mut self, pos: i64) -> RowVerdict {
         use crate::span::Val;
         let first_addr = crate::span::at(&self.insns, pos).addr;
@@ -22861,7 +22774,7 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `attempt_incdec`: lone `Inc`/`Dec`.
+    /// Lone `Inc`/`Dec`.
     pub fn attempt_incdec(&mut self, pos: i64) -> RowVerdict {
         if let Some(stop) = self.local_word_stride(pos) {
             return RowVerdict::Commit(stop);
@@ -22967,7 +22880,7 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `attempt_expr_chain`: string chain assign.
+    /// String chain assign.
     pub fn attempt_expr_chain(&mut self, pos: i64) -> RowVerdict {
         if let Some(stop) = self.indexed_string_copy(pos) {
             return RowVerdict::Commit(stop);
@@ -23583,7 +23496,7 @@ impl Engine {
         RowVerdict::Commit(stop)
     }
 
-    /// Twin of `attempt_for_byte`: frame Byte for loop.
+    /// Frame Byte for loop.
     pub fn attempt_for_byte(&mut self, pos: i64) -> RowVerdict {
         if !self.ctx.allow_for {
             return RowVerdict::Next;
@@ -24028,7 +23941,7 @@ impl Engine {
     }
 }
 
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 mod local_word_param_eq_tests {
     use super::*;
     use crate::model::ParamSlotMirror;
@@ -24065,7 +23978,7 @@ mod local_word_param_eq_tests {
     }
 }
 
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 mod frame_exit_goto_tests {
     use super::*;
     use crate::s1b::SpanCtx;

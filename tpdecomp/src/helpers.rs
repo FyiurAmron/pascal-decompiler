@@ -1,19 +1,10 @@
 //! Internal runtime-helper shapes for TP 7.0 (entry-shape catalog).
-//!
-//! Twin of `helpers.py` (that file is deleted; this is the
-//! only copy). The `lru_cache` wrappers are dropped: scans
-//! run uncached and still beat the cached Python (see the
-//! port commit's benchmark note).
 
 use std::sync::OnceLock;
-
-#[cfg(feature = "python")]
-use pyo3::prelude::*;
 
 mod tp5;
 pub use tp5::{tp5_build, Tp5Build};
 
-#[cfg_attr(feature = "python", pyclass(module = "tpdecomp.tpdecomp_rs", get_all))]
 #[derive(Debug, Clone)]
 pub struct HelperShape {
     pub name: String,
@@ -22,102 +13,7 @@ pub struct HelperShape {
     pub note: String,
 }
 
-#[cfg(feature = "python")]
-#[pymethods]
-impl HelperShape {
-    #[new]
-    pub fn new(name: String, pops: i64, framed: bool, note: String) -> Self {
-        HelperShape {
-            name,
-            pops,
-            framed,
-            note,
-        }
-    }
-
-    fn __richcmp__(
-        &self,
-        other: &Self,
-        op: pyo3::pyclass::CompareOp,
-    ) -> pyo3::PyResult<bool> {
-        let a = (&self.name, self.pops, self.framed, &self.note);
-        let b = (&other.name, other.pops, other.framed, &other.note);
-        match op {
-            pyo3::pyclass::CompareOp::Eq => Ok(a == b),
-            pyo3::pyclass::CompareOp::Ne => Ok(a != b),
-            _ => Err(pyo3::exceptions::PyTypeError::new_err(
-                "'<' not supported between instances of 'HelperShape' and 'HelperShape'",
-            )),
-        }
-    }
-
-    fn __repr__(&self) -> String {
-        format!(
-            "HelperShape(name={}, pops={}, framed={}, note={})",
-            py_repr_str(&self.name),
-            self.pops,
-            if self.framed { "True" } else { "False" },
-            py_repr_str(&self.note)
-        )
-    }
-
-    fn __hash__(&self) -> u64 {
-        use std::collections::hash_map::DefaultHasher;
-        use std::hash::{Hash, Hasher};
-        let mut h = DefaultHasher::new();
-        self.name.hash(&mut h);
-        self.pops.hash(&mut h);
-        self.framed.hash(&mut h);
-        self.note.hash(&mut h);
-        h.finish()
-    }
-
-    fn __getnewargs__(&self) -> (String, i64, bool, String) {
-        (
-            self.name.clone(),
-            self.pops,
-            self.framed,
-            self.note.clone(),
-        )
-    }
-
-    fn __getstate__(&self) -> (String, i64, bool, String) {
-        (
-            self.name.clone(),
-            self.pops,
-            self.framed,
-            self.note.clone(),
-        )
-    }
-
-    fn __setstate__(&mut self, state: (String, i64, bool, String)) {
-        (self.name, self.pops, self.framed, self.note) = state;
-    }
-}
-
-#[cfg(feature = "python")]
-fn py_repr_str(s: &str) -> String {
-    let mut out = String::new();
-    let quote = if s.contains('\'') && !s.contains('"') { '"' } else { '\'' };
-    out.push(quote);
-    for c in s.chars() {
-        match c {
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\t' => out.push_str("\\t"),
-            '\r' => out.push_str("\\r"),
-            c if c == quote => {
-                out.push('\\');
-                out.push(c);
-            }
-            c => out.push(c),
-        }
-    }
-    out.push(quote);
-    out
-}
-
-/// Python slice `code[a:b]` clamping (negatives count from the end).
+/// `code[a:b]` with negatives counting from the end and clamped bounds.
 fn py_slice(code: &[u8], a: i64, b: i64) -> &[u8] {
     let len = code.len() as i64;
     let start = if a < 0 {
@@ -178,7 +74,7 @@ static SHAPES: &[(&str, &str, i64, bool, &str)] = &[
     ("8bdc36c47f08368b4f06368a4704fcf3", "fill_char", 8, false, "FillChar(dst, count, value) entry: rep stosb (probe F1..F5: same bytes in 7.0 and 7.01 links); the callee pops destination, count and value"),
 ];
 
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 mod native_catalog {
     use super::{SHAPES, SHAPES_INNER, SHAPES_LONG, SHAPES_MASKED, UNTYPED};
     use std::collections::HashSet;
@@ -323,7 +219,7 @@ fn hex_of(bytes: &[u8]) -> String {
 }
 
 /// All catalogued entry offsets found in a System code image.
-/// Shapes that the Python catalog lacks. The ds offset of ExitCode moves
+/// Shapes missing from the base catalog. The ds offset of ExitCode moves
 /// with the program's data too (`A3 32 00` in `corpus/synthetic/small/M04.EXE`).
 static SHAPES_RUNTIME: &[(&str, &str, &str, i64, bool)] = &[
     // TPC 7.0: ParamStr pops the index, leaving the hidden result pointer
@@ -463,110 +359,6 @@ pub fn shape_offsets(code: &[u8]) -> indexmap::IndexMap<i64, HelperShape> {
     found
 }
 
-#[cfg(feature = "python")]
-pub mod bridge {
-    use pyo3::prelude::*;
-
-    #[pyfunction]
-    fn helper_shape(
-        code: &[u8],
-        offset: i64,
-    ) -> Option<super::HelperShape> {
-        super::helper_shape(code, offset)
-    }
-
-    #[pyfunction]
-    fn shape_offsets(
-        code: &[u8],
-    ) -> indexmap::IndexMap<i64, super::HelperShape> {
-        super::shape_offsets(code)
-    }
-
-    #[pyfunction]
-    fn untyped_file_helpers() -> std::collections::HashSet<String> {
-        super::UNTYPED.iter().map(|s| s.to_string()).collect()
-    }
-
-    #[pyfunction]
-    fn catalog_shapes() -> Vec<(String, String, i64, bool, String)> {
-        super::SHAPES
-            .iter()
-            .map(|(f, n, p, fr, no)| {
-                (f.to_string(), n.to_string(), *p, *fr, no.to_string())
-            })
-            .collect()
-    }
-
-    #[pyfunction]
-    fn catalog_inner() -> Vec<(String, String, i64, bool, String)> {
-        super::SHAPES_INNER
-            .iter()
-            .map(|(f, n, p, fr, no)| {
-                (f.to_string(), n.to_string(), *p, *fr, no.to_string())
-            })
-            .collect()
-    }
-
-    #[pyfunction]
-    fn catalog_long() -> Vec<(String, String, i64, bool, String)> {
-        super::SHAPES_LONG
-            .iter()
-            .map(|(f, n, p, fr, no)| {
-                (f.to_string(), n.to_string(), *p, *fr, no.to_string())
-            })
-            .collect()
-    }
-
-    #[pyfunction]
-    fn catalog_masked() -> Vec<(String, String, String, i64, bool, String)> {
-        super::SHAPES_MASKED
-            .iter()
-            .map(|(f, m, n, p, fr, no)| {
-                (f.to_string(), m.to_string(), n.to_string(), *p, *fr, no.to_string())
-            })
-            .collect()
-    }
-
-    /// `helpers._shape_offsets_cached` twin: shape hits keyed by offset.
-    #[pyfunction]
-    fn shape_offsets_cached(
-        py: Python<'_>,
-        code: &Bound<PyAny>,
-    ) -> PyResult<Py<PyAny>> {
-        let helpers = py.import("tpdecomp.helpers")?;
-        let stop = code.len()? as i64 - 16;
-        let dict = pyo3::types::PyDict::new(py);
-        if stop > 0 {
-            for at in 0..stop {
-                let shape = helpers
-                    .getattr("_helper_shape_py")?
-                    .call1((code, at))?;
-                if !shape.is_none() {
-                    dict.call_method1("setdefault", (at, shape))?;
-                }
-            }
-        }
-        Ok(py
-            .import("builtins")?
-            .getattr("tuple")?
-            .call1((dict.call_method0("items")?,))?
-            .unbind())
-    }
-
-    pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-        m.add_class::<super::HelperShape>()?;
-        m.add_function(wrap_pyfunction!(helper_shape, m)?)?;
-        m.add_function(wrap_pyfunction!(shape_offsets, m)?)?;
-        m.add_function(wrap_pyfunction!(untyped_file_helpers, m)?)?;
-        m.add_function(wrap_pyfunction!(catalog_shapes, m)?)?;
-        m.add_function(wrap_pyfunction!(catalog_inner, m)?)?;
-        m.add_function(wrap_pyfunction!(catalog_long, m)?)?;
-        m.add_function(wrap_pyfunction!(catalog_masked, m)?)?;
-        m.add_function(wrap_pyfunction!(shape_offsets_cached, m)?)?;
-        Ok(())
-    }
-}
-
 struct Prepared {
     by_fingerprint: std::collections::HashMap<String, HelperShape>,
     masked: Vec<(Vec<u8>, Vec<u8>, HelperShape)>,
@@ -630,7 +422,7 @@ mod runtime_tests {
         code.extend(b"\x33\xc9\x33\xdb\xba\x5d\x00\x8e\xda\xfb\xa3\x32\x00\x8b\xc1\x0b\xc3\x74\x3d");
         assert!(!shape_offsets(&code).contains_key(&0x116));
         assert_eq!(runtime_shape_offsets(&code)[&0x116].name, "halt");
-        // The Python catalog's own form is found once.
+        // The base catalog's own form is found once.
         code[0x116 + 11] = 0xb8;
         code[0x116 + 12] = 0x00;
         let found = runtime_shape_offsets(&code);
@@ -663,7 +455,7 @@ mod runtime_tests {
         }
         let names: std::collections::HashMap<_, _> = runtime_shape_offsets(&code).into_iter()
             .map(|(at, shape)| (at, shape.name)).collect();
-        // The Python catalog calls the wrapper 0Ch below the multiply an add.
+        // The base catalog calls the wrapper 0Ch below the multiply an add.
         assert_eq!(shape_offsets(&code)[&0xd5e].name, "real_add");
         for (at, name) in [
             (0x291, "io_check"), (0x6fa, "text_write_real"), (0xd58, "real_add"), (0xd5e, "real_sub"),

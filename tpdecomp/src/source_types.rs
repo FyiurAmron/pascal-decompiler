@@ -883,7 +883,7 @@ pub(crate) fn refine_types(sources: &mut IndexMap<String, String>, rules: WordRu
     }
 }
 
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

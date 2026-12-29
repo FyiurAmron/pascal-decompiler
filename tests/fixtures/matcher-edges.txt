@@ -948,15 +948,6 @@
 5	-	null
 6	-	null
 7	-	null
-@randomize_call_edges 5
-%2
-0	9a00200030	lcall		true	-	12288:512	170
-0	90	mov		false	-	-	460
-0	512:randomize	5
--1	512:randomize	null
-1	512:randomize	null
-2	512:randomize	null
-0	512:str_insert	null
 @word_zero_assign_edges 4
 %2
 0	31c0	xor		false	-	-	1503
@@ -1880,20 +1871,6 @@
 3	-	null
 4	-	null
 -1	-	panic
-@ptr_table_byte_store_edges 7
-%5
-0	a13401	mov		false	-	-	460
-0	d1e7	shl		false	-	-	683
-0	d1e7	shl		false	-	-	683
-0	c4bd1000	les		false	-	-	334
-0	26c6450209	mov		false	-	-	460
-0	-	((s6:ptable,s6:global,308,0,4,16),2,9,5)
--1	-	null
-1	-	null
-2	-	null
-3	-	null
-4	-	null
-5	-	null
 @ptr_table_empty_cmp_edges 7
 %5
 0	a13401	mov		false	-	-	460
@@ -2009,22 +1986,6 @@
 6	512:file_assign	null
 7	512:file_assign	null
 -1	512:file_assign	panic
-@widened_byteprod_edges 8
-%6
-0	a03401	mov		false	-	-	460
-0	98	cwde		false	-	-	143
-0	8bf0	mov		false	-	-	460
-0	d1e0	shl		false	-	-	683
-0	01f0	add		false	-	-	8
-0	99	cdq		false	-	-	64
-0	-	(308,3,11)
--1	-	null
-1	-	null
-2	-	null
-3	-	null
-4	-	null
-5	-	null
-6	-	null
 @assign_call_edges 9
 %7
 0	bf3401	mov		false	-	-	460

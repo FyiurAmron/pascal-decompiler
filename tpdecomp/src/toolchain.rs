@@ -1,15 +1,8 @@
 //! Pinned toolchain identities (SHA-256 of extracted compiler files).
-//!
-//! Twin of `toolchain.py` (that file is deleted; this is the
-//! only copy).
 
-#[cfg(feature = "python")]
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use indexmap::IndexMap;
-#[cfg(feature = "python")]
-use pyo3::prelude::*;
 use sha2::{Digest, Sha256};
 
 /// Detect the installed layout relative to the binary, independent of cwd.
@@ -23,30 +16,7 @@ pub fn installed_config() -> Option<PathBuf> {
     config.is_file().then_some(config)
 }
 
-/// Repo root: parent of the directory holding this extension.
-///
-/// The Python original resolves its own file; the extension
-/// shared object ships beside it in every layout, so its
-/// `__file__` anchors the same root.
-#[cfg(feature = "python")]
-pub fn repo_root(py: Python<'_>) -> PyResult<PathBuf> {
-    let file: String = py
-        .import("tpdecomp.tpdecomp_rs")?
-        .getattr("__file__")?
-        .extract()?;
-    let resolved = PathBuf::from(&file)
-        .canonicalize()
-        .unwrap_or_else(|_| PathBuf::from(file));
-    resolved
-        .parent()
-        .and_then(|p| p.parent())
-        .map(|p| p.to_path_buf())
-        .ok_or_else(|| {
-            pyo3::exceptions::PyValueError::new_err("extension has no package root")
-        })
-}
-
-/// Python `int(s, 16)` acceptance (sign, single inner underscores).
+/// A signed hex integer with single inner underscores.
 fn valid_int_hex(s: &str) -> bool {
     let s = s.strip_prefix(['+', '-']).unwrap_or(s);
     if s.is_empty() {
@@ -68,12 +38,6 @@ fn valid_int_hex(s: &str) -> bool {
         }
     }
     digits > 0 && !prev_underscore
-}
-
-/// Repo-relative path -> SHA-256 hex, from tools/*.sha256.
-#[cfg(feature = "python")]
-pub fn expected_hashes(py: Python<'_>) -> PyResult<IndexMap<String, String>> {
-    Ok(expected_hashes_at(&repo_root(py)?))
 }
 
 pub fn expected_hashes_at(root: &Path) -> IndexMap<String, String> {
@@ -109,18 +73,6 @@ pub fn expected_hashes_at(root: &Path) -> IndexMap<String, String> {
         }
     }
     expected
-}
-
-#[cfg(feature = "python")]
-pub(crate) fn io_error(e: std::io::Error) -> PyErr {
-    use std::io::ErrorKind;
-    let msg = e.to_string();
-    match e.kind() {
-        ErrorKind::NotFound => {
-            pyo3::exceptions::PyFileNotFoundError::new_err(msg)
-        }
-        _ => pyo3::exceptions::PyOSError::new_err(msg),
-    }
 }
 
 /// Installed TP 7.x runtime libraries in stock preference order.
@@ -222,12 +174,6 @@ pub fn find_stock_tpu_at(
     None
 }
 
-/// SHA-256 hex of a file's bytes.
-#[cfg(feature = "python")]
-pub fn file_sha(path: &str) -> PyResult<String> {
-    file_sha_at(Path::new(path)).map_err(io_error)
-}
-
 pub fn file_sha_at(path: &Path) -> std::io::Result<String> {
     let mut file = std::fs::File::open(path)?;
     let mut digest = Sha256::new();
@@ -258,93 +204,4 @@ pub fn verify_file_at(
     let key = path_key(root, path);
     let want = expected.get(&key).or_else(|| expected.get(path.to_string_lossy().as_ref()))?;
     Some(file_sha_at(path).is_ok_and(|digest| digest == *want))
-}
-
-/// True on match, False on mismatch, None when not recorded.
-#[cfg(feature = "python")]
-pub fn verify_file(
-    py: Python<'_>,
-    path: &str,
-    expected: HashMap<String, String>,
-) -> Option<bool> {
-    let key = repo_root(py).map(|root| path_key(&root, Path::new(path)))
-        .unwrap_or_else(|_| path.to_owned());
-    let want = expected.get(&key).or_else(|| expected.get(path))?;
-    match file_sha_at(Path::new(path)) {
-        Ok(digest) => Some(digest == *want),
-        Err(_) => Some(false),
-    }
-}
-
-/// Raise ValueError when a recorded toolchain file mismatches.
-#[cfg(feature = "python")]
-pub fn check_recorded(py: Python<'_>, path: &str) -> PyResult<()> {
-    if verify_file(py, path, expected_hashes(py)?.into_iter().collect()) == Some(false) {
-        return Err(pyo3::exceptions::PyValueError::new_err(format!(
-            "toolchain file {} does not match its recorded SHA (re-run the extractor in tools/ or update tools/*.sha256)",
-            path
-        )));
-    }
-    Ok(())
-}
-
-#[cfg(feature = "python")]
-pub mod bridge {
-    use pyo3::prelude::*;
-
-    /// `toolchain.repo_root` twin.
-    ///
-    /// Repository root above the package.
-    #[pyfunction(name = "repo_root")]
-    fn repo_root_twin(py: Python<'_>) -> PyResult<Py<PyAny>> {
-        let path_cls =
-            py.import("pathlib")?.getattr("Path")?;
-        let here = py
-            .import("tpdecomp.toolchain")?
-            .getattr("__file__")?;
-        Ok(path_cls
-            .call1((here,))?
-            .call_method0("resolve")?
-            .getattr("parent")?
-            .getattr("parent")?
-            .unbind())
-    }
-
-
-    fn path_str(path: &Bound<PyAny>) -> PyResult<String> {
-        path.str()?.to_str().map(|s| s.to_string())
-    }
-
-    #[pyfunction]
-    fn expected_hashes(py: Python<'_>) -> PyResult<indexmap::IndexMap<String, String>> {
-        super::expected_hashes(py)
-    }
-
-    #[pyfunction]
-    fn file_sha(path: &Bound<PyAny>) -> PyResult<String> {
-        super::file_sha(&path_str(path)?)
-    }
-
-    #[pyfunction]
-    fn verify_file(
-        py: Python<'_>,
-        path: &Bound<PyAny>,
-        expected: std::collections::HashMap<String, String>,
-    ) -> PyResult<Option<bool>> {
-        Ok(super::verify_file(py, &path_str(path)?, expected))
-    }
-
-    #[pyfunction]
-    fn check_recorded(py: Python<'_>, path: &Bound<PyAny>) -> PyResult<()> {
-        super::check_recorded(py, &path_str(path)?)
-    }
-
-    pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-        m.add_function(wrap_pyfunction!(expected_hashes, m)?)?;
-        m.add_function(wrap_pyfunction!(file_sha, m)?)?;
-        m.add_function(wrap_pyfunction!(verify_file, m)?)?;
-        m.add_function(wrap_pyfunction!(check_recorded, m)?)?;
-        m.add_function(wrap_pyfunction!(repo_root_twin, m)?)?;
-        Ok(())
-    }
 }

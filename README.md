@@ -19,12 +19,10 @@ emu2, DOSBox-X and the three Turbo Pascal compilers for optional rebuilds.
 The script keeps existing compiler files and checks the TP 7.x hashes.
 After setup, add `--frozen` to the build command below to work offline.
 
-Standalone Rust is the only implementation under active development.
-Build it from the repository root with Rust 1.85+ and the Python bindings
-disabled:
+Build it from the repository root with Rust 1.85+:
 
 ```sh
-cargo build --release --no-default-features --bin tpdecomp
+cargo build --release
 build/target/release/tpdecomp --detect corpus/BOMBKI/BOMBKI.EXE
 build/target/release/tpdecomp corpus/BOMBKI/BOMBKI.EXE -m -v -o build/BOMBKI.PAS
 ```
@@ -62,7 +60,7 @@ build/target/release/tpdecomp corpus/BOMBKI/BOMBKI.EXE -p build/bombki-project -
 build/target/release/tpdecomp corpus/BOMBKI/MONSTRA.TPU -p build/monstra-unit --no-solve
 ```
 
-Without a compiler, standalone Rust uses the same source recovery as
+Without a compiler, `tpdecomp` uses the same source recovery as
 `--no-ledger`. When stock libraries are missing, it can identify known
 TP 7.x code blocks using embedded fingerprints and recover calls from
 their interface metadata. A byte-perfect result still requires a link
@@ -128,7 +126,7 @@ detected stock-unit patches and `--yes` accepts them.
   A project can retain an `.OBJ` or `.TPU` alongside documentary Pascal.
   Check which files actually participate in the link.
 
-For an oversized TP 7.0 main prefix, the standalone project can include
+For an oversized TP 7.0 main prefix, the project can include
 `TPDPFX.OBJ`. The native linker places its bytes before the executable
 entry point and updates relocations. Single-file output lists those bytes
 in Pascal source.
@@ -240,31 +238,19 @@ toolchains = 7.01, 7.0
 
 ## Tests
 
-Run the standalone tests with Python bindings disabled. The second command
-runs the opt-in checks, including compiler and stock-library tests.
+The second command runs the opt-in checks, including compiler and stock-library tests.
 
 ```sh
-cargo test --release --no-default-features
-cargo test --release --no-default-features --tests -- --ignored --test-threads=1
+cargo test --release
+cargo test --release --tests -- --ignored --test-threads=1
 ```
 
-To check synthetic Rust projects against the original EXEs, run
-`python3 tests/native_corpus/synthetic.py --link` with TPC installed.
+With TPC installed, `python3 tests/native_corpus/synthetic.py --link` links
+the programs of `corpus/synthetic` and compares them with the original EXEs.
+Use `--tp5` for the TP 5.0 and 5.5 programs.
 
-### Optional legacy comparisons
+`tests/de.sh NAME` builds the decompiler if needed and writes a project for
+`corpus/NAME` to `build/NAME`.
 
-The Python CLI and extension are retained for reference. `tests/de.sh`
-defaults to Rust; `DE=pyonly` selects pure Python and `DE=py` enables
-the extension where available.
-
-For a direct comparison, run `python3 tests/native_corpus/live_cli.py`
-with the compiler toolchains and emulator installed. The driver builds
-the standalone release with Cargo in offline mode, so fetch dependencies
-first. It saves results under `build/tmp/cli-parity-*/`, counts exact
-matches, and exits nonzero if Rust output is worse than Python's or cannot
-be classified.
-
-To compare the small generated programs in `corpus/synthetic`, run
-`python3 tests/native_corpus/synthetic.py`. It needs no compiler.
-
+The original Python decompiler was removed after the tag `last-python`.
 See the [analysis log](docs/analysis-log.md) for compiler experiments.

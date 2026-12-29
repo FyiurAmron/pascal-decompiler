@@ -429,7 +429,7 @@ impl Engine {
     }
 }
 
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::s1b::{RowVerdict, SpanCtx};

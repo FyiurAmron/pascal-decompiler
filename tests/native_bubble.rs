@@ -1,5 +1,3 @@
-#![cfg(not(feature = "python"))]
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use tpdecomp_rs::emu::{compile_make, verified_compiler_at, CompilerBuild};

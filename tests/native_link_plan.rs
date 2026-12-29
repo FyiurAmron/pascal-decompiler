@@ -1,5 +1,3 @@
-#![cfg(not(feature = "python"))]
-
 use indexmap::IndexMap;
 use tpdecomp_rs::bundle_plan::{
     cycle_implementation_edges, fix_link_order, predicted_link_order, startup_init_order,

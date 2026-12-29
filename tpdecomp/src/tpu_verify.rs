@@ -10,7 +10,7 @@ use regex::Regex;
 use crate::emu::{compile_all, compiler_dir_at, compiler_units_at, verified_compiler_at, CompileError, CompilerBuild};
 use crate::tpu_layout::{read_tpu, DosDateTime, ParsedTpu, TpuVersion};
 
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 #[path = "../../tests/native_helpers/tpu_verify_cases.rs"]
 mod native_tpu_verify;
 
@@ -48,7 +48,7 @@ fn sibling_inputs(path: &Path, output_stem: &str) -> IndexMap<String, Vec<u8>> {
 }
 
 impl TpuCompiler {
-    #[cfg(all(test, not(feature = "python")))]
+    #[cfg(test)]
     pub(crate) fn unused_in_test() -> Self {
         Self {
             version: "7.0", name: String::new(), alias: false, compiler: PathBuf::new(),

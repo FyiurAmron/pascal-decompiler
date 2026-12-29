@@ -16,7 +16,7 @@ use crate::x86_ids::{X86_INS_LCALL, X86_INS_LEA, X86_INS_LES};
 type Field = (&'static str, Option<i64>);
 type Counter = (i64, &'static str, i64);
 
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 #[test]
 fn singleton_folds_are_checked_against_original_tables() {
     let direct = b"\xbf\x68\x00\x1e\x57\xb8\x03\x00\x50\x9a\x10\x00\x01\x00\

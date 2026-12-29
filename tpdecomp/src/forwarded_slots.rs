@@ -228,7 +228,7 @@ pub(super) fn apply(changes: &[Change], locals: &[(String, String, i64)], ctx: &
     }
 }
 
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::model::ParamSlotMirror;

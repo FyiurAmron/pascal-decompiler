@@ -8,9 +8,6 @@ use tpdecomp_rs::s6::{disassemble_rs, MInsn};
 use super::{fv, helpers, span_replay, Corpus};
 
 fn args_fixture() -> &'static Corpus {
-    if let Some((live, _)) = super::live_capture() {
-        return live;
-    }
     static TEXT: OnceLock<String> = OnceLock::new();
     static CORPUS: OnceLock<Corpus> = OnceLock::new();
     CORPUS.get_or_init(|| Corpus::load(TEXT.get_or_init(|| {
@@ -91,8 +88,6 @@ fn assert_sweep_plan(name: &str, hand_only: bool) {
     }
     if hand_only {
         assert_eq!(span, 4);
-    } else if super::live_capture().is_some() {
-        assert!(span > 40, "only {span} nonempty captured spans");
     } else {
         assert_eq!(span, 61);
     }
@@ -193,8 +188,7 @@ fn param_arg_text_pos_edges() {
     let (length, first) = positions.next().unwrap();
     assert_eq!(first, -1);
     assert_eq!(positions.collect::<Vec<_>>(), [(length, -length), (length, length), (length, -length - 1)]);
-    // Rust panics at an invalid index; the Python probe guards those calls
-    // and maps the bounds failure to IndexError before calling the leaf.
+    // An invalid index panics.
     let (seen, panics) = replay("param_arg_text_pos_edges");
     assert_eq!((seen.len(), panics), (2, 2));
 }

@@ -1,17 +1,10 @@
-"""Compare pure Python and standalone Rust on `corpus/synthetic`.
-
-    python3 tests/native_corpus/synthetic.py            check every input
-    python3 tests/native_corpus/synthetic.py --update   record the findings
-
-`synthetic.json` lists the known directional findings per input. They are
-not all regressions: the classifier has no rule for some equivalent forms.
-A finding that is not listed fails, and so does a listed one that is gone.
+"""Decompile, link and check the programs of `corpus/synthetic`.
 
     python3 tests/native_corpus/synthetic.py --link [NAME...]
     python3 tests/native_corpus/synthetic.py --link --update
 
-links the Rust projects with TPC. `SYNTHETIC_JOBS=N` limits the parallel
-runs of both sweeps (each link starts an emulator). Every program was built from Pascal, so
+links the projects with TPC. `SYNTHETIC_JOBS=N` limits the parallel
+runs (each link starts an emulator). Every program was built from Pascal, so
 the goal is live source that rebuilds the whole EXE exactly.
 `synthetic_link.json` lists the programs with something left: whether the
 rebuilt EXE is exact, the differing bytes in main, the instructions left in
@@ -35,6 +28,7 @@ runs in the static runner of `TPDECOMP_STATIC_DIR` or in emu2.
 """
 
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import json
 import os
 import re
@@ -44,21 +38,17 @@ import subprocess
 import sys
 import tempfile
 
-sys.path.insert(0, str(Path(__file__).parent))
-import direction  # noqa: E402
-import live_cli  # noqa: E402
-
-ROOT = live_cli.ROOT
-sys.path.insert(0, str(ROOT))
-from tpdecomp import cli, emu  # noqa: E402
-from tpdecomp.toolchain import file_sha  # noqa: E402
-
+ROOT = Path(__file__).resolve().parents[2]
+TPDECOMP = ROOT / "build/target/release/tpdecomp"
 CORPUS = ROOT / "corpus/synthetic"
-BASELINE = Path(__file__).with_name("synthetic.json")
 LINK_BASELINE = Path(__file__).with_name("synthetic_link.json")
 TP5_BASELINE = Path(__file__).with_name("synthetic_tp5.json")
 TP5 = ("probes/5.0", "probes/5.5")
 DONE = {"exact": True, "diffs": 0, "asm": {}, "binaries": {}}
+COMMENT = re.compile(r"'(?:[^'\n]|'')*'|\{[^}]*\}|\(\*.*?\*\)", re.S)
+ASM_OPEN = re.compile(r"\s*asm\b", re.I)
+ASM_CLOSE = re.compile(r"\s*end;\s*$", re.I)
+ASM_END_TAIL = re.compile(r"\bend;\s*$", re.I)
 FAILED = {"exact": False, "diffs": -1, "asm": {}, "binaries": {"?": 0}}
 
 
@@ -76,57 +66,32 @@ def inputs_tp5():
     return sorted(str(path.relative_to(CORPUS)) for group in TP5 for path in (CORPUS / group).glob("*.EXE"))
 
 
-def run(command, name, work, main_only=False):
-    """Return the exit status and the output files."""
-    work.mkdir(parents=True)
-    options = ["-m", "-o", str(work / "MAIN.PAS")] if main_only else [
-        "--no", "--no-solve", "--no-ledger", "-p", str(work)]
-    environment = {**os.environ, "TPDECOMP_RUST": "0", "TPDECOMP_JOBS": "1"}
-    result = subprocess.run([*command, str(CORPUS / name), *options], cwd=ROOT,
-                            capture_output=True, timeout=300, env=environment)
-    return result.returncode, {path.name: path.read_bytes() for path in work.iterdir()}
+def strip_comments(text):
+    """Remove comments but keep strings and line breaks."""
+    return COMMENT.sub(lambda m: m[0] if m[0][0] == "'" else "\n" * m[0].count("\n") or " ", text)
 
 
-def findings(name, work):
-    """List every way in which the Rust output may be worse."""
-    commands = {"py": [sys.executable, "de.py"], "rs": [live_cli.RUST]}
-    found = []
-    if name.endswith(".EXE"):
-        status = {side: run(command, name, work / f"main-{side}", True)[0]
-                  for side, command in commands.items()}
-        if status["rs"] and not status["py"]:
-            found.append("main only: Rust failed")
-    sides = {side: run(command, name, work / side) for side, command in commands.items()}
-    (py_status, py), (rs_status, rs) = sides["py"], sides["rs"]
-    if py_status:
-        return found
-    if rs_status:
-        return found + ["project: Rust failed"]
-    companions = live_cli.system_companions((py, rs))
-    for file in sorted(py.keys() | rs.keys()):
-        if py.get(file) == rs.get(file) or file.rsplit(".", 1)[0] in companions:
-            continue
-        if file not in rs:
-            found.append(f"{file}: only Python")
-        elif file in py and file.endswith(".PAS"):
-            worse = direction.compare(py[file].decode("latin1"), rs[file].decode("latin1"), companions)[1]
-            found += [f"{file}: {item}" for item in worse]
-    return found
-
-
-def sweep(work):
-    # Only Rust has to handle the programs in `probes/`.
-    names = [name for name in inputs() if not name.startswith("probes/")]
-    with ThreadPoolExecutor(jobs(os.cpu_count())) as pool:
-        results = pool.map(lambda name: findings(name, work / name), names)
-        return {name: found for name, found in zip(names, results) if found}
+def instructions(text):
+    """Count the instructions and `db` lines in assembly blocks, without labels."""
+    count, in_asm = 0, False
+    for line in strip_comments(text).splitlines():
+        code = line.strip()
+        if in_asm and code == "end;":
+            in_asm = False
+        elif in_asm:
+            count += bool(code) and not re.fullmatch(r"@?L[0-9A-F]{4}:", code)
+        elif code == "asm":
+            in_asm = True
+        else:
+            count += bool(re.fullmatch(r"asm (.+) end;?", code))
+    return count
 
 
 def link(name, work):
     """Return the open defects of the linked project, or None if there are none."""
     work.mkdir(parents=True)
     environment = {**os.environ, "TPDECOMP_JOBS": "1"}
-    result = subprocess.run([live_cli.RUST, str(CORPUS / name), "--no", "-p", str(work)], cwd=ROOT,
+    result = subprocess.run([TPDECOMP, str(CORPUS / name), "--no", "-p", str(work)], cwd=ROOT,
                             capture_output=True, timeout=600, env=environment)
     log = (result.stderr + result.stdout).decode("latin1")
     stem = Path(name).stem
@@ -136,7 +101,7 @@ def link(name, work):
     sources = {path.name: path.read_text("latin1") for path in sorted(work.iterdir()) if path.suffix.upper() == ".PAS"}
     # Audit files (an underscore prefix) never reach the link.
     asm = {name: count for name, text in sources.items() if not name.startswith("_")
-           and (count := sum(len(routine.asm) for routine in direction.parse(text)))}
+           and (count := instructions(text))}
     sizes = {found[1]: found[2] for found in re.finditer(r"^  (\S+) +\S+ +\S+ +\S+ +\S+ / +(\S+) ", log, re.M)}
     binaries = {}
     for binary in linked_binaries(work, sources):
@@ -245,18 +210,30 @@ def tpc_command(compiler, number):
     environment = {name: value for name, value in os.environ.items() if not name.startswith("EMU2_")}
     runner = Path(os.environ.get("TPDECOMP_STATIC_DIR") or "/nonexistent").resolve() / number / "tpc"
     record = runner.with_suffix(".sha256")
-    if record.exists() and record.read_text().strip() == file_sha(compiler / "TPC.EXE"):
+    if record.exists() and record.read_text().strip() == hashlib.sha256((compiler / "TPC.EXE").read_bytes()).hexdigest():
         return [str(runner)], environment
-    emulator = emu.emu2_cmd()
+    directory = os.environ.get("EMU2_DIR")
+    emulator = shutil.which("emu2", path=directory or str(ROOT / "tools/emu2"))
+    if emulator is None and not directory:
+        emulator = shutil.which("emu2")
     if emulator is None:
         raise FileNotFoundError("neither a static TPC runner nor emu2 is available")
-    return [*emulator, "TPC.EXE"], environment
+    return [emulator, "TPC.EXE"], environment
 
 
 def line_counts(text):
     """Count Pascal and assembly lines as the CLI does, with `inline` as assembly."""
-    pascal, asm = cli.code_ratio(text)
-    code = direction.COMMENT.sub(lambda m: m[0] if m[0][0] == "'" else "\n" * m[0].count("\n"), text)
+    code = strip_comments(text)
+    pascal, asm, in_asm = 0, 0, False
+    for line in code.splitlines():
+        if not line.strip():
+            continue
+        opens = not in_asm and ASM_OPEN.match(line)
+        if opens or in_asm:
+            asm += 1
+            in_asm = not (ASM_END_TAIL.search(line) if opens else ASM_CLOSE.match(line))
+        else:
+            pascal += 1
     inline = sum(len([line for line in found[0].splitlines() if line.strip()])
                  for found in re.finditer(r"(?i)\binline\s*\([^)]*\)", code))
     return [pascal - inline, asm + inline]
@@ -266,7 +243,7 @@ def project_tp5(name, work):
     """Decompile a 5.0 or 5.5 program and compile the project as emitted."""
     work.mkdir(parents=True)
     stem = Path(name).stem
-    result = subprocess.run([live_cli.RUST, str(CORPUS / name), "--no", "-p", str(work)], cwd=ROOT,
+    result = subprocess.run([TPDECOMP, str(CORPUS / name), "--no", "-p", str(work)], cwd=ROOT,
                             capture_output=True, timeout=600, env={**os.environ, "TPDECOMP_JOBS": "1"})
     (work / "CLI.LOG").write_bytes(result.stdout + result.stderr)
     sources = {path.stem.upper(): path.read_text("latin1") for path in sorted(work.iterdir())
@@ -323,18 +300,14 @@ def write_rows(path, states):
     path.write_text("{\n" + rows + "\n}\n")
 
 
-def changes(expected, actual):
-    lines = []
-    for name in sorted(expected.keys() | actual.keys()):
-        old, new = expected.get(name, []), actual.get(name, [])
-        lines += [f"{name}: new: {item}" for item in new if item not in old]
-        lines += [f"{name}: gone: {item}" for item in old if item not in new]
-    return lines
-
-
 def main():
     os.chdir(ROOT)
-    work = live_cli.capture_directory()
+    if sys.argv[1:2] not in (["--link"], ["--tp5"]):
+        print(__doc__, file=sys.stderr)
+        return 2
+    subprocess.run(["cargo", "build", "--release", "--offline", "--bin", "tpdecomp"], check=True)
+    Path("build/tmp").mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(dir="build/tmp", prefix="synthetic-"))
     if sys.argv[1:2] == ["--link"]:
         names = sys.argv[2:]
         update = names == ["--update"]
@@ -346,22 +319,14 @@ def main():
         lines = link_changes({name: state for name, state in expected.items() if not names or name in names}, actual)
         print("\n".join(lines) or "no changes")
         return int(bool(lines))
-    if sys.argv[1:2] == ["--tp5"]:
-        names = sys.argv[2:]
-        update = names == ["--update"]
-        actual = sweep_tp5(work.resolve(), None if update else names)
-        if update:
-            write_rows(TP5_BASELINE, actual)
-            return 0
-        expected = json.loads(TP5_BASELINE.read_text())
-        lines = changes_tp5({name: state for name, state in expected.items() if not names or name in names}, actual)
-        print("\n".join(lines) or "no changes")
-        return int(bool(lines))
-    actual = sweep(work.resolve())
-    if sys.argv[1:] == ["--update"]:
-        BASELINE.write_text(json.dumps(actual, indent=1) + "\n")
+    names = sys.argv[2:]
+    update = names == ["--update"]
+    actual = sweep_tp5(work.resolve(), None if update else names)
+    if update:
+        write_rows(TP5_BASELINE, actual)
         return 0
-    lines = changes(json.loads(BASELINE.read_text()), actual)
+    expected = json.loads(TP5_BASELINE.read_text())
+    lines = changes_tp5({name: state for name, state in expected.items() if not names or name in names}, actual)
     print("\n".join(lines) or "no changes")
     return int(bool(lines))
 

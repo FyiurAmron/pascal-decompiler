@@ -1,6 +1,5 @@
 use std::collections::HashMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::OnceLock;
 
 use tpdecomp_rs::s6::MInsn;
 
@@ -13,16 +12,6 @@ pub fn replay<C, R: SweepValue>(
     parse: impl Fn(&str) -> C,
     matcher: impl Fn(&[MInsn], i64, &C) -> R,
 ) {
-    static LIVE_FIXTURE: OnceLock<Option<String>> = OnceLock::new();
-    let fixture = LIVE_FIXTURE
-        .get_or_init(|| {
-            std::env::var_os("TPDECOMP_LIVE_MATCHER_EDGES").map(|path| {
-                std::fs::read_to_string(&path)
-                    .unwrap_or_else(|err| panic!("cannot read live matcher fixture {path:?}: {err}"))
-            })
-        })
-        .as_deref()
-        .unwrap_or(fixture);
     let (header, windows) = fixture.split("\n@").skip(1).find_map(|group| {
         let (header, windows) = group.split_once('\n').unwrap();
         let (name, count) = header.split_once(' ').unwrap();

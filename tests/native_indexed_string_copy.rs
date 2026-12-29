@@ -1,5 +1,3 @@
-#![cfg(not(feature = "python"))]
-
 use tpdecomp_rs::model::{HelperMirror, ParamSlotMirror};
 use tpdecomp_rs::nested::frame_of;
 use tpdecomp_rs::s1b::{Engine, RowVerdict, SpanCtx};

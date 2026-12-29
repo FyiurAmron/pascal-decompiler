@@ -1,5 +1,3 @@
-#![cfg(not(feature = "python"))]
-
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::LazyLock;
@@ -30,7 +28,7 @@ impl Corpus {
     }
 }
 
-// Both cases inspect one live compile of the same fixture as the Python tests.
+// Both cases inspect one live compile of the same fixture.
 static PARAM: LazyLock<Corpus> = LazyLock::new(|| {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let compiler = verified_compiler_at(root, "7.01").unwrap();

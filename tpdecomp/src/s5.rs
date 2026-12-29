@@ -1,10 +1,5 @@
-//! S5: var-census twins plus the single bridge.
-//!
-//! `_var_items` (plus the anchored twin entry) as nested
-//! twins: pure insn scanners, two matcher sweeps over S1a
-//! twins, and the `_var_layout` combiner. Hoisted to
-//! Python (cached/shared): `_verified_code`, mz parsing,
-//! the helpers preamble, and the module flags.
+//! Variable census: pure instruction scanners, two matcher sweeps over
+//! the S1a matchers, and the layout combiner.
 
 use std::collections::{HashMap, HashSet};
 
@@ -13,8 +8,8 @@ use capstone::arch::x86::X86Insn;
 use crate::span::{MInsn, has_pfx};
 use crate::x86_ids::{X86_INS_CMP, X86_INS_DEC, X86_INS_DIV, X86_INS_IDIV, X86_INS_IMUL, X86_INS_INC, X86_INS_JA, X86_INS_JAE, X86_INS_JB, X86_INS_JBE, X86_INS_JCXZ, X86_INS_JE, X86_INS_JG, X86_INS_JGE, X86_INS_JL, X86_INS_JLE, X86_INS_JMP, X86_INS_JNE, X86_INS_JNO, X86_INS_JNP, X86_INS_JNS, X86_INS_JO, X86_INS_JP, X86_INS_JS, X86_INS_LCALL, X86_INS_MOV, X86_INS_MUL, X86_INS_PUSH, X86_INS_XOR};
 
-/// `int(hex, 16)` over a `0x`-led capture: Python accepts
-/// the prefix, `from_str_radix` does not (S1b-F lesson).
+/// Parse a hex capture that may start with `0x`, which
+/// `from_str_radix` does not accept.
 /// Offsets are image offsets (Capstone-bounded).
 fn parse_hex0x(digits: &str) -> i64 {
     let digits = digits.strip_prefix("0x").unwrap_or(digits);
@@ -56,17 +51,14 @@ once_re!(
     r"^(?:word ptr )?\[0x[0-9a-f]+\], (?:ax|bx|cx|dx|si|di)$"
 );
 
-/// Twin of `reconstruct._is_mem_dest`.
 pub fn is_mem_dest(op_str: &str) -> bool {
     mem_dest_re().is_match(op_str)
 }
 
-/// Twin of `reconstruct._is_reg_store`.
 pub fn is_reg_store(op_str: &str) -> bool {
     reg_store_re().is_match(op_str)
 }
 
-/// Twin of `reconstruct._native_file_io`.
 pub fn native_file_io(code: &[MInsn]) -> bool {
     let n = code.len();
     for i in 0..n.saturating_sub(2) {
@@ -112,7 +104,6 @@ fn runtime_file_io(code: &[MInsn], helper_names: &HashMap<i64, String>) -> bool 
     })
 }
 
-/// Twin of `reconstruct._collect_ds_refs`.
 pub fn collect_ds_refs(
     code: &[MInsn],
 ) -> (HashSet<i64>, HashSet<i64>, Vec<(i64, i64)>) {
@@ -171,7 +162,6 @@ pub const LONGINT_PUSH: u8 = 1;
 /// Longint evidence bits: load-backed pairs join.
 pub const LONGINT_LOAD: u8 = 2;
 
-/// Twin of `reconstruct._longint_pairs`.
 pub fn longint_pairs(code: &[MInsn]) -> HashMap<(i64, i64), u8> {
     let mut pairs: HashMap<(i64, i64), u8> = HashMap::new();
     let n = code.len();
@@ -200,7 +190,6 @@ pub fn longint_pairs(code: &[MInsn]) -> HashMap<(i64, i64), u8> {
     pairs
 }
 
-/// Twin of `reconstruct._integer_refs`.
 pub fn integer_refs(code: &[MInsn]) -> HashSet<i64> {
     let mut marked = HashSet::new();
     for (i, ins) in code.iter().enumerate() {
@@ -223,7 +212,6 @@ pub fn integer_refs(code: &[MInsn]) -> HashSet<i64> {
     marked
 }
 
-/// Twin of `reconstruct._unsigned_word_refs`.
 pub fn unsigned_word_refs(code: &[MInsn]) -> HashSet<i64> {
     let mut marked = HashSet::new();
     for (i, ins) in code.iter().enumerate() {
@@ -266,7 +254,6 @@ fn string_evidence_jump(insn: &MInsn) -> bool {
         | X86_INS_JNS | X86_INS_JO | X86_INS_JP | X86_INS_JS)
 }
 
-/// Twin of `reconstruct._site_is_string`.
 pub fn site_is_string(code: &[MInsn], i: i64) -> bool {
     let n = code.len() as i64;
     let mut j = i - 1;
@@ -353,7 +340,6 @@ pub fn site_is_string(code: &[MInsn], i: i64) -> bool {
     false
 }
 
-/// Twin of `reconstruct._classify_256`.
 pub fn classify_256(code: &[MInsn], sites: &[(i64, i64)]) -> HashSet<i64> {
     let mut strings = HashSet::new();
     for (off, i) in sites.iter() {
@@ -364,7 +350,6 @@ pub fn classify_256(code: &[MInsn], sites: &[(i64, i64)]) -> HashSet<i64> {
     strings
 }
 
-/// Twin of `reconstruct._shortstring_cmps`.
 pub fn shortstring_cmps(
     code: &[MInsn],
     sites: &[(i64, i64)],
@@ -401,7 +386,6 @@ pub fn shortstring_cmps(
     found
 }
 
-/// Twin of `reconstruct._byte_kind_weights`.
 pub fn byte_kind_weights(code: &[MInsn]) -> HashMap<i64, (i64, i64, i64)> {
     let mut weights: HashMap<i64, [i64; 3]> = HashMap::new();
     for (i, ins) in code.iter().enumerate() {
@@ -434,7 +418,7 @@ pub fn byte_kind_weights(code: &[MInsn]) -> HashMap<i64, (i64, i64, i64)> {
     weights.into_iter().map(|(off, w)| (off, (w[0], w[1], w[2]))).collect()
 }
 
-/// Twin of `reconstruct._element_refs` over streams.
+/// Offsets that element accesses reach in the streams.
 pub fn element_refs(streams: &[&[MInsn]]) -> HashSet<i64> {
     let mut safe = HashSet::new();
     let mut unsafe_ = HashSet::new();
@@ -462,7 +446,7 @@ pub fn element_refs(streams: &[&[MInsn]]) -> HashSet<i64> {
     safe.difference(&unsafe_).copied().collect()
 }
 
-/// Twin of the `_string_caps` sweep loop over streams.
+/// Sweep the streams for string capacities.
 pub fn string_caps_sweep(
     streams: &[Vec<MInsn>],
     helper_names: &HashMap<i64, String>,
@@ -472,10 +456,6 @@ pub fn string_caps_sweep(
         span_starts: HashSet::new(),
         ret_bytes: HashMap::new(),
         cross_bytes: None,
-        helpers_id: 0,
-        starts_id: 0,
-        ret_id: 0,
-        cross_id: None,
     };
     let mut caps: HashMap<i64, i64> = HashMap::new();
     let mut bad: HashSet<i64> = HashSet::new();
@@ -547,7 +527,7 @@ pub fn string_caps_sweep(
     caps
 }
 
-/// Twin of the `_streq_var_operands` sweep loop.
+/// Sweep the streams for `var` operands of string comparisons.
 pub fn streq_sweep(
     streams: &[Vec<MInsn>],
     helper_names: &HashMap<i64, String>,
@@ -580,12 +560,10 @@ pub struct LayoutFlags {
     pub conservative_bytes: bool,
     pub scalar_bytes: bool,
     pub scalar_run_max: i64,
-    /// Use every named runtime call as evidence, not only the shapes that
-    /// the Python implementation knows.
+    /// Use every named runtime call as evidence, not only the fixed shapes.
     pub runtime_evidence: bool,
 }
 
-/// Twin of `reconstruct._var_layout`.
 #[allow(clippy::too_many_arguments)]
 pub fn var_layout(
     base: i64,
@@ -885,8 +863,8 @@ pub fn var_layout(
     Some(items)
 }
 
-/// Twin of the `_var_items` body past the hoisted
-/// preamble (verified code, mz size, helpers, flags).
+/// Build the variable layout from verified code, image size, helpers and
+/// flags.
 #[allow(clippy::too_many_arguments)]
 pub fn var_core(
     code: &[MInsn],
@@ -1166,318 +1144,4 @@ fn join_real_cells(items: Vec<(String, i64, i64)>, reals: &HashSet<i64>) -> Vec<
         index += 1;
     }
     out
-}
-
-/// Test-only probes (differentials; production uses
-/// the S5 bridge, never these per-scan calls).
-#[cfg(feature = "python")]
-pub mod probe {
-    use pyo3::prelude::*;
-    use pyo3::types::{PyDict, PyList, PySet};
-
-    use super as twin;
-    use crate::span::SpanView;
-    use std::collections::{HashMap, HashSet};
-
-    fn to_pyset(py: Python<'_>, items: &HashSet<i64>) -> Py<PySet> {
-        PySet::new(py, items.iter()).unwrap().unbind()
-    }
-
-    #[pyfunction]
-    fn s5_native_file_io(view: &SpanView) -> bool {
-        twin::native_file_io(&view.insns)
-    }
-
-    #[pyfunction]
-    fn s5_collect_ds_refs(
-        py: Python<'_>,
-        view: &SpanView,
-    ) -> PyResult<Py<pyo3::types::PyTuple>> {
-        let (words, bytes, sites) = twin::collect_ds_refs(&view.insns);
-        let out = pyo3::types::PyTuple::new(
-            py,
-            [
-                to_pyset(py, &words).into_any(),
-                to_pyset(py, &bytes).into_any(),
-                PyList::new(py, sites)?.unbind().into_any(),
-            ],
-        )?;
-        Ok(out.unbind())
-    }
-
-    #[pyfunction]
-    fn s5_longint_pairs(
-        py: Python<'_>,
-        view: &SpanView,
-    ) -> PyResult<Py<PyDict>> {
-        let pairs = twin::longint_pairs(&view.insns);
-        let out = PyDict::new(py);
-        for ((lo, hi), bits) in pairs.iter() {
-            let mut kinds = Vec::new();
-            if bits & twin::LONGINT_PUSH != 0 {
-                kinds.push("push");
-            }
-            if bits & twin::LONGINT_LOAD != 0 {
-                kinds.push("load");
-            }
-            out.set_item(
-                (*lo, *hi),
-                PySet::new(py, kinds)?.unbind(),
-            )?;
-        }
-        Ok(out.unbind())
-    }
-
-    #[pyfunction]
-    fn s5_integer_refs(
-        py: Python<'_>,
-        view: &SpanView,
-    ) -> PyResult<Py<PySet>> {
-        Ok(to_pyset(py, &twin::integer_refs(&view.insns)))
-    }
-
-    #[pyfunction]
-    fn s5_unsigned_word_refs(
-        py: Python<'_>,
-        view: &SpanView,
-    ) -> PyResult<Py<PySet>> {
-        Ok(to_pyset(py, &twin::unsigned_word_refs(&view.insns)))
-    }
-
-    #[pyfunction]
-    fn s5_site_is_string(
-        view: &SpanView,
-        pos: i64,
-    ) -> bool {
-        twin::site_is_string(&view.insns, pos)
-    }
-
-    #[pyfunction]
-    fn s5_classify_256(
-        py: Python<'_>,
-        view: &SpanView,
-        sites: Vec<(i64, i64)>,
-    ) -> PyResult<Py<PySet>> {
-        Ok(to_pyset(py, &twin::classify_256(&view.insns, &sites)))
-    }
-
-    #[pyfunction]
-    fn s5_shortstring_cmps(
-        py: Python<'_>,
-        view: &SpanView,
-        sites: Vec<(i64, i64)>,
-    ) -> PyResult<Py<PySet>> {
-        Ok(to_pyset(py, &twin::shortstring_cmps(&view.insns, &sites)))
-    }
-
-    #[pyfunction]
-    fn s5_byte_kind_weights(
-        py: Python<'_>,
-        view: &SpanView,
-    ) -> PyResult<Py<PyDict>> {
-        let weights = twin::byte_kind_weights(&view.insns);
-        let out = PyDict::new(py);
-        for (off, (signed, unsigned, widened)) in weights.iter() {
-            out.set_item(off, (signed, unsigned, widened))?;
-        }
-        Ok(out.unbind())
-    }
-
-    #[pyfunction]
-    fn s5_element_refs(
-        py: Python<'_>,
-        view: &SpanView,
-    ) -> PyResult<Py<PySet>> {
-        Ok(to_pyset(py, &twin::element_refs(&[&view.insns])))
-    }
-
-    fn names_of(helpers: &Bound<PyDict>) -> PyResult<HashMap<i64, String>> {
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract()?;
-            let name: String = value.getattr("name")?.extract()?;
-            names.insert(off, name);
-        }
-        Ok(names)
-    }
-
-    #[pyfunction]
-    fn s5_string_caps_sweep(
-        py: Python<'_>,
-        view: &SpanView,
-        helpers: &Bound<PyDict>,
-    ) -> PyResult<Py<PyDict>> {
-        let caps = twin::string_caps_sweep(
-            &[view.insns.clone()],
-            &names_of(helpers)?,
-        );
-        let out = PyDict::new(py);
-        for (off, cap) in caps.iter() {
-            out.set_item(off, cap)?;
-        }
-        Ok(out.unbind())
-    }
-
-    #[pyfunction]
-    fn s5_streq_sweep(
-        py: Python<'_>,
-        view: &SpanView,
-        helpers: &Bound<PyDict>,
-    ) -> PyResult<Py<PySet>> {
-        Ok(to_pyset(
-            py,
-            &twin::streq_sweep(&[view.insns.clone()], &names_of(helpers)?),
-        ))
-    }
-
-    #[pyfunction]
-    #[pyo3(signature = (base, data_size, word_refs, byte_refs, push_offs, longints, strings, word_cells, shortstrings, short_cells, extra_bytes, elements, caps, foreign_refs, conservative, scalar_bytes, scalar_run_max))]
-    #[allow(clippy::too_many_arguments)]
-    fn s5_var_layout(
-        base: i64,
-        data_size: i64,
-        word_refs: &Bound<pyo3::types::PyAny>,
-        byte_refs: &Bound<pyo3::types::PyAny>,
-        push_offs: &Bound<pyo3::types::PyAny>,
-        longints: &Bound<PyDict>,
-        strings: &Bound<pyo3::types::PyAny>,
-        word_cells: &Bound<pyo3::types::PyAny>,
-        shortstrings: &Bound<pyo3::types::PyAny>,
-        short_cells: &Bound<pyo3::types::PyAny>,
-        extra_bytes: &Bound<pyo3::types::PyAny>,
-        elements: &Bound<pyo3::types::PyAny>,
-        caps: Option<&Bound<PyDict>>,
-        foreign_refs: &Bound<pyo3::types::PyAny>,
-        conservative: bool,
-        scalar_bytes: bool,
-        scalar_run_max: i64,
-    ) -> PyResult<Option<Vec<(String, i64, i64)>>> {
-        fn intset(obj: &Bound<pyo3::types::PyAny>) -> PyResult<HashSet<i64>> {
-            let mut out = HashSet::new();
-            for item in obj.try_iter()? {
-                out.insert(item?.extract::<i64>()?);
-            }
-            Ok(out)
-        }
-        let mut pairs = HashMap::with_capacity(longints.len());
-        for (key, value) in longints.iter() {
-            let pair = key.cast::<pyo3::types::PyTuple>()?;
-            let kinds: HashSet<String> = value.extract()?;
-            let mut bits = 0u8;
-            for kind in kinds.iter() {
-                if kind == "push" {
-                    bits |= twin::LONGINT_PUSH;
-                } else if kind == "load" {
-                    bits |= twin::LONGINT_LOAD;
-                }
-            }
-            pairs.insert(
-                (
-                    pair.get_item(0)?.extract::<i64>()?,
-                    pair.get_item(1)?.extract::<i64>()?,
-                ),
-                bits,
-            );
-        }
-        let mut capmap = HashMap::new();
-        if let Some(dict) = caps {
-            for (key, value) in dict.iter() {
-                capmap.insert(
-                    key.extract::<i64>()?,
-                    value.extract::<i64>()?,
-                );
-            }
-        }
-        let flags = twin::LayoutFlags {
-            conservative_bytes: conservative,
-            scalar_bytes,
-            scalar_run_max,
-            runtime_evidence: false,
-        };
-        Ok(twin::var_layout(
-            base,
-            data_size,
-            &intset(word_refs)?,
-            &intset(byte_refs)?,
-            &intset(push_offs)?,
-            &pairs,
-            &intset(strings)?,
-            &intset(word_cells)?,
-            &intset(shortstrings)?,
-            &intset(short_cells)?,
-            &intset(extra_bytes)?,
-            &intset(elements)?,
-            &capmap,
-            &intset(foreign_refs)?,
-            &flags,
-        ))
-    }
-
-    pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-        m.add_function(wrap_pyfunction!(s5_native_file_io, m)?)?;
-        m.add_function(wrap_pyfunction!(s5_collect_ds_refs, m)?)?;
-        m.add_function(wrap_pyfunction!(s5_longint_pairs, m)?)?;
-        m.add_function(wrap_pyfunction!(s5_integer_refs, m)?)?;
-        m.add_function(wrap_pyfunction!(s5_unsigned_word_refs, m)?)?;
-        m.add_function(wrap_pyfunction!(s5_site_is_string, m)?)?;
-        m.add_function(wrap_pyfunction!(s5_classify_256, m)?)?;
-        m.add_function(wrap_pyfunction!(s5_shortstring_cmps, m)?)?;
-        m.add_function(wrap_pyfunction!(s5_byte_kind_weights, m)?)?;
-        m.add_function(wrap_pyfunction!(s5_element_refs, m)?)?;
-        m.add_function(wrap_pyfunction!(s5_string_caps_sweep, m)?)?;
-        m.add_function(wrap_pyfunction!(s5_streq_sweep, m)?)?;
-        m.add_function(wrap_pyfunction!(s5_var_layout, m)?)?;
-        Ok(())
-    }
-}
-
-/// The S5 subsystem bridge: the var census in one FFI
-/// crossing per entry. Returns the item list or None.
-#[cfg(feature = "python")]
-pub mod bridge {
-    use pyo3::prelude::*;
-    use pyo3::types::PyDict;
-
-    use super as twin;
-    use crate::span::insns_from_list;
-    use std::collections::HashMap;
-
-    #[pyfunction]
-    #[pyo3(signature = (code, kind_code, data_size, helpers, conservative, scalar_bytes, scalar_run_max))]
-    fn var_bundle(
-        code: &Bound<pyo3::types::PyAny>,
-        kind_code: &Bound<pyo3::types::PyAny>,
-        data_size: i64,
-        helpers: &Bound<PyDict>,
-        conservative: bool,
-        scalar_bytes: bool,
-        scalar_run_max: i64,
-    ) -> PyResult<Option<Vec<(String, i64, i64)>>> {
-        let code = insns_from_list(code)?;
-        let kind_code = insns_from_list(kind_code)?;
-        let mut names = HashMap::with_capacity(helpers.len());
-        for (key, value) in helpers.iter() {
-            let off: i64 = key.extract()?;
-            let name: String = value.extract()?;
-            names.insert(off, name);
-        }
-        let flags = twin::LayoutFlags {
-            conservative_bytes: conservative,
-            scalar_bytes,
-            scalar_run_max,
-            runtime_evidence: false,
-        };
-        Ok(twin::var_core(
-            &code,
-            &kind_code,
-            data_size,
-            &names,
-            &flags,
-        ))
-    }
-
-    pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-        m.add_function(wrap_pyfunction!(var_bundle, m)?)?;
-        Ok(())
-    }
 }

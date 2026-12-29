@@ -79,7 +79,7 @@ impl<'a> LayoutEvidence<'a> {
         ).unwrap());
         let ctx = ProbeCtx {
             helper_names: helpers.clone(), span_starts: HashSet::new(), ret_bytes: HashMap::new(),
-            cross_bytes: None, helpers_id: 0, starts_id: 0, ret_id: 0, cross_id: None,
+            cross_bytes: None,
         };
         let mut capacities = IndexMap::new();
         let mut rejected = HashSet::new();

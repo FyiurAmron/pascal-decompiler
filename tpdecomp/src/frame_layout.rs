@@ -799,7 +799,7 @@ fn merge_long_locals(
     }
 }
 
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 mod native_array_layout {
     use super::carve_frame_arrays;
 

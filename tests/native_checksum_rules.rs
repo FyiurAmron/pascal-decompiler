@@ -1,5 +1,3 @@
-#![cfg(not(feature = "python"))]
-
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::OnceLock;

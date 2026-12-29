@@ -1,5 +1,3 @@
-#![cfg(not(feature = "python"))]
-
 use std::collections::HashMap;
 
 use tpdecomp_rs::s1a::{basm, db_note, shortenable_jump};

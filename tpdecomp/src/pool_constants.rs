@@ -108,11 +108,6 @@ impl Pool {
         }
         false
     }
-
-    pub fn merge(&mut self, other: Self) {
-        self.strings.extend(other.strings);
-        self.constants.extend(other.constants);
-    }
 }
 
 const SET_TYPE: &str = "TSETP";

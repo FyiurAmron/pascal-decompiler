@@ -1,17 +1,11 @@
-//! Rust twins of the M1 string/arm matcher family (see docs/rust-porting-todo.md).
-//!
-//! Each twin mirrors one pure `tpdecomp.disasm` matcher exactly over
-//! a `SpanView` (+ `ProbeCtx` where the original takes context
-//! maps). Internal calls stay in Rust; only routed entry points go
-//! through `_accel` probes. Ported bottom-up in dependency layers;
-//! this file grows one layer per batch.
+//! String and arm matchers over `(insns, pos)` plus the context maps of
+//! `ProbeCtx`, in dependency layers.
 
 use crate::span::{has_pfx, MInsn, ProbeCtx, Val, at, i_le, slice2, slice3, slice4, slice5, slice6, slice_span, u_le};
 use crate::x86_ids::{X86_INS_ADD, X86_INS_CALL, X86_INS_JE, X86_INS_JNE, X86_INS_LCALL, X86_INS_LDS, X86_INS_LEA, X86_INS_LES, X86_INS_MOV, X86_INS_PUSH};
 
 // ---- L0 leaves ----
 
-/// Twin of `disasm._adv_chain`.
 pub fn adv_chain(v: &[MInsn], mut pos: i64, bytelen: i64) -> Option<i64> {
     let mut total: i64 = 0;
     while pos < v.len() as i64 && total < bytelen {
@@ -25,7 +19,6 @@ pub fn adv_chain(v: &[MInsn], mut pos: i64, bytelen: i64) -> Option<i64> {
     }
 }
 
-/// Twin of `disasm._ifield_adjust`.
 pub fn ifield_adjust(v: &[MInsn], pos: i64, total: i64) -> (i64, i64) {
     if pos < total && !at(v, pos).reloc {
         let raw = &at(v, pos).raw;
@@ -39,7 +32,6 @@ pub fn ifield_adjust(v: &[MInsn], pos: i64, total: i64) -> (i64, i64) {
     (0, pos)
 }
 
-/// Twin of `disasm._ifield_consumer`.
 pub fn ifield_consumer(
     v: &[MInsn],
     pos: i64,
@@ -65,7 +57,6 @@ pub fn ifield_consumer(
     None
 }
 
-/// Twin of `disasm._ifield_outer_mul`.
 pub fn ifield_outer_mul(
     v: &[MInsn],
     pos: i64,
@@ -97,8 +88,6 @@ pub fn ifield_outer_mul(
     Some((factor, disp, pos + 3))
 }
 
-/// Twin of `disasm._index_di_load` (single insn; internal use plus
-/// a positional probe for differential tests).
 pub fn index_di_load(m: &MInsn) -> Option<(&'static str, i64)> {
     if m.reloc || m.id != X86_INS_MOV {
         return None;
@@ -127,7 +116,6 @@ pub fn index_di_load(m: &MInsn) -> Option<(&'static str, i64)> {
     None
 }
 
-/// Twin of `disasm._ifield_shifts`.
 pub fn ifield_shifts(
     v: &[MInsn],
     pos: i64,
@@ -162,7 +150,6 @@ pub fn ifield_shifts(
     Some((factor, end))
 }
 
-/// Twin of `disasm._word_push_cell`.
 pub fn word_push_cell(
     v: &[MInsn],
     index: i64,
@@ -197,7 +184,6 @@ pub fn word_push_cell(
     None
 }
 
-/// Twin of `disasm.lea_str_arm`.
 pub fn lea_str_arm(v: &[MInsn], index: i64) -> Option<(i64, i64)> {
     if index + 3 > v.len() as i64 {
         return None;
@@ -233,7 +219,6 @@ pub fn lea_str_arm(v: &[MInsn], index: i64) -> Option<(i64, i64)> {
     Some((-depth, bytelen))
 }
 
-/// Twin of `disasm.text_file_arm`.
 pub fn text_file_arm(v: &[MInsn], index: i64) -> Option<(i64, i64)> {
     if index < v.len() as i64
         && !matches!(at(v, index).raw.first(), Some(0xbf) | Some(0x8d))
@@ -273,7 +258,7 @@ pub fn text_file_arm(v: &[MInsn], index: i64) -> Option<(i64, i64)> {
     None
 }
 
-/// Twin of `disasm._word_push_adjust` (never misses).
+/// Never misses.
 pub fn word_push_adjust(v: &[MInsn], mut pos: i64) -> (i64, i64, i64) {
     let mut imm: i64 = 0;
     let mut steps: i64 = 0;
@@ -308,8 +293,6 @@ pub fn word_push_adjust(v: &[MInsn], mut pos: i64) -> (i64, i64, i64) {
     (imm, steps, pos)
 }
 
-/// Twin of `disasm._index_counter_load` (single insn; internal use
-/// plus a positional probe for differential tests).
 pub fn index_counter_load(m: &MInsn) -> Option<(&'static str, i64, i64)> {
     if m.reloc || m.id != X86_INS_MOV {
         return None;
@@ -359,19 +342,8 @@ pub fn index_counter_load(m: &MInsn) -> Option<(&'static str, i64, i64)> {
     None
 }
 
-#[cfg(feature = "python")]
-fn val3(a: Val, b: Val, c: Val) -> Val {
-    Val::Tuple(vec![a, b, c])
-}
-
-#[cfg(feature = "python")]
-fn val2(a: Val, b: Val) -> Val {
-    Val::Tuple(vec![a, b])
-}
-
 // ---- L0 big leaves (B2) ----
 
-/// Twin of `disasm._indexed_length_arg`.
 pub fn indexed_length_arg(
     v: &[MInsn],
     index: i64,
@@ -479,7 +451,6 @@ pub fn indexed_length_arg(
     Some((folded, stride, counter, length, pos + 3 - index))
 }
 
-/// Twin of `disasm.frame_array_arm`.
 pub fn frame_array_arm(
     v: &[MInsn],
     index: i64,
@@ -573,7 +544,6 @@ pub fn frame_array_arm(
     Some((folded, stride, counter, pos + 4 - index))
 }
 
-/// Twin of `disasm.str_char_operand`.
 pub fn str_char_operand(
     v: &[MInsn],
     index: i64,
@@ -675,7 +645,6 @@ pub fn str_char_operand(
     Some((operand, pos + 1 - index))
 }
 
-/// Twin of `disasm.ptr_table_arm`.
 pub fn ptr_table_arm(
     v: &[MInsn],
     index: i64,
@@ -801,7 +770,6 @@ pub fn ptr_table_arm(
     Some(((space, ident, 0, factor, base), pos + 1 - index))
 }
 
-/// Twin of `disasm.str_table_arm`.
 pub fn str_table_arm(
     v: &[MInsn],
     index: i64,
@@ -1057,7 +1025,6 @@ pub fn str_table_arm(
 
 // ---- L1 (B3) ----
 
-/// Twin of `disasm._ifield_chain`.
 pub fn ifield_chain(
     v: &[MInsn],
     index: i64,
@@ -1118,7 +1085,6 @@ pub fn ifield_chain(
     Some((("counter", space, ident, adjust), factor, end))
 }
 
-/// Twin of `disasm._word_push_diff`.
 pub fn word_push_diff(
     v: &[MInsn],
     pos: i64,
@@ -1138,7 +1104,6 @@ pub fn word_push_diff(
     Some(((mspace, mident, mkind, mimm, msteps), endpos))
 }
 
-/// Twin of `disasm.ptr_table_field_arm`.
 pub fn ptr_table_field_arm(
     v: &[MInsn],
     index: i64,
@@ -1161,7 +1126,6 @@ pub fn ptr_table_field_arm(
     Some((part, field, length))
 }
 
-/// Twin of `disasm.str_chain_arm`.
 pub fn str_chain_arm(
     v: &[MInsn],
     index: i64,
@@ -1225,14 +1189,13 @@ pub fn str_chain_arm(
 /// `("counter", space, ident, adjust)`.
 pub type Counter4 = (&'static str, &'static str, i64, i64);
 
-/// The inner part of an `_ifield_scaled` hit.
+/// The inner part of an `ifield_scaled` hit.
 #[derive(Clone, Copy)]
 pub enum ScaledInner {
     Counter(Counter4),
     Ifield(Counter4, i64, i64),
 }
 
-/// Twin of `disasm._ifield_scaled`.
 pub fn ifield_scaled(
     v: &[MInsn],
     index: i64,
@@ -1291,7 +1254,6 @@ pub fn ifield_scaled(
     None
 }
 
-/// Twin of `disasm.ptr_table_push_arm`.
 pub fn ptr_table_push_arm(
     v: &[MInsn],
     index: i64,
@@ -1475,17 +1437,6 @@ impl Minu {
     }
 }
 
-/// The exact `("counter", space, ident, adjust)` tuple.
-pub fn counter4_val(c: Counter4) -> Val {
-    let (tag, space, ident, adjust) = c;
-    Val::Tuple(vec![
-        Val::Str(tag.to_string()),
-        Val::Str(space.to_string()),
-        Val::Int(ident),
-        Val::Int(adjust),
-    ])
-}
-
 /// The exact tagged table part tuple.
 pub fn table_part_val(tag: &str, part: (&str, i64, i64, i64, i64)) -> Val {
     let (space, ident, adjust, factor, base) = part;
@@ -1600,7 +1551,6 @@ impl DefHit {
     }
 }
 
-/// Twin of `disasm.word_push_arg`.
 pub fn word_push_arg(v: &[MInsn], index: i64) -> Option<PushArg> {
     if index >= v.len() as i64 {
         return None;
@@ -1647,8 +1597,6 @@ pub fn word_push_arg(v: &[MInsn], index: i64) -> Option<PushArg> {
     {
         return Some(PushArg::MovGlobal(u_le(&first.raw[1..3]), 6, 2));
     }
-    // `_indexed_length_arg` is total (proven by its sweep), so the
-    // `try/except` around it is dead defense; call it directly.
     if let Some((folded, stride, counter, length, count)) =
         indexed_length_arg(v, index)
     {
@@ -1739,7 +1687,6 @@ pub fn word_push_arg(v: &[MInsn], index: i64) -> Option<PushArg> {
     ))
 }
 
-/// Twin of `disasm.str_table_eq_cmp`.
 pub fn str_table_eq_cmp(
     v: &[MInsn],
     ctx: &ProbeCtx,
@@ -1783,7 +1730,7 @@ pub fn str_table_eq_cmp(
 
 // ---- L3 (B5) ----
 
-/// `disasm._STR_ARM_FIRST`: accepted head bytes of string arms.
+/// Accepted head bytes of string arms.
 fn is_str_arm_first(b: u8) -> bool {
     matches!(
         b,
@@ -1791,7 +1738,6 @@ fn is_str_arm_first(b: u8) -> bool {
     )
 }
 
-/// Twin of `disasm.scaled_word_field`.
 pub fn scaled_word_field(
     v: &[MInsn],
     index: i64,
@@ -1813,7 +1759,6 @@ pub enum OperandArm {
     Ptable((&'static str, i64, i64, i64, i64, i64), i64),
 }
 
-/// Twin of `disasm.str_operand_arm`.
 pub fn str_operand_arm(v: &[MInsn], index: i64) -> Option<OperandArm> {
     if index < v.len() as i64 {
         let head = at(v, index);
@@ -1851,7 +1796,6 @@ pub enum AppendPart {
     Ptable((&'static str, i64, i64, i64, i64, i64)),
 }
 
-/// Twin of `disasm.str_expr_append`.
 pub fn str_expr_append(
     v: &[MInsn],
     ctx: &ProbeCtx,
@@ -1899,7 +1843,6 @@ pub enum TailDst {
     Ptable((&'static str, i64, i64, i64, i64, i64)),
 }
 
-/// Twin of `disasm.str_expr_tail`.
 pub fn str_expr_tail(
     v: &[MInsn],
     ctx: &ProbeCtx,
@@ -2014,7 +1957,6 @@ impl AsgArm {
     }
 }
 
-/// Twin of `disasm.lea_str_assign`.
 pub fn lea_str_assign(
     v: &[MInsn],
     ctx: &ProbeCtx,
@@ -2156,7 +2098,6 @@ pub enum DefHit {
     Char(i64, (&'static str, i64, i64), i64),
 }
 
-/// Twin of `disasm.str_expr_def`.
 pub fn str_expr_def(
     v: &[MInsn],
     ctx: &ProbeCtx,
@@ -2298,8 +2239,7 @@ fn chain_parts(
     Some((hit.temp(), parts, pos))
 }
 
-/// Twin of `disasm.str_chain_arg_call` (`paragraph` is dead in
-/// the original too - kept for signature parity).
+/// `paragraph` is unused.
 pub fn str_chain_arg_call(
     v: &[MInsn],
     ctx: &ProbeCtx,
@@ -2346,8 +2286,7 @@ pub fn str_chain_arg_call(
         } else {
             return None;
         };
-    // An overflowing far key misses, exactly like Python (real
-    // keys are u16 pairs; only adversarial maps could match).
+    // An overflowing far key misses (real keys are u16 pairs).
     if want.is_none() || want.unwrap() != 4 * args.len() as i64 {
         return None;
     }
@@ -2358,8 +2297,7 @@ pub fn str_chain_arg_call(
     Some((target, args, length))
 }
 
-/// Twin of `disasm.str_mixed_arg_call` (`paragraph` is dead in
-/// the original too - kept for signature parity).
+/// `paragraph` is unused.
 pub fn str_mixed_arg_call(
     v: &[MInsn],
     ctx: &ProbeCtx,
@@ -2542,7 +2480,6 @@ pub enum NumValue {
     Recfield(bool, ScaledInner, i64, i64, i64),
 }
 
-/// Twin of `disasm.str_num_call`.
 pub fn str_num_call(
     v: &[MInsn],
     ctx: &ProbeCtx,
@@ -2898,8 +2835,7 @@ fn is_push_reg(text: &str) -> bool {
     matches!(text.as_bytes(), b"push di" | b"push si" | b"push bx")
 }
 
-/// `text[4:].partition(",")[0]` on bytes (exact for every input;
-/// short texts give empty, like Python slicing).
+/// The text between byte 4 and the first comma; empty for short texts.
 fn text_head(text: &str) -> &[u8] {
     let after = text.as_bytes().get(4..).unwrap_or(b"");
     after.split(|b| *b == b',').next().unwrap_or(b"")
@@ -2910,7 +2846,6 @@ mod scaled_outer_args;
 
 type CallArgs = (i64, Vec<(&'static str, i64, i64)>, i64);
 
-/// Twin of `disasm.call_with_args`.
 #[allow(clippy::too_many_arguments)]
 pub fn call_with_args(
     v: &[MInsn],
@@ -3048,7 +2983,7 @@ fn scan_call_args(
             }
             if let Some(cross) = ctx.cross_bytes.as_ref() {
                 // Real keys fit (u16 segment/offset); a huge key
-                // misses every real entry, exactly like Python.
+                // misses every real entry.
                 let key128 = ((seg as i128) << 16) | (off as i128);
                 let key: Option<i64> = i64::try_from(key128).ok();
                 let want = key.and_then(|k| cross.get(&k).copied());
@@ -3294,773 +3229,4 @@ fn scan_call_args(
         return None;
     }
     None
-}
-
-/// `_accel` probes for the L0 twins (free functions: PyO3 allows
-/// only one `#[pymethods]` block per class).
-#[cfg(feature = "python")]
-pub mod probe {
-    use pyo3::prelude::*;
-
-    use super as twin;
-    use crate::span::{ProbeCtx, SpanView, Val, at};
-
-    #[pyfunction]
-    fn adv_chain(view: &SpanView, pos: i64, bytelen: i64) -> Option<i64> {
-        twin::adv_chain(&view.insns, pos, bytelen)
-    }
-
-    #[pyfunction]
-    fn probe_ifield_adjust(view: &SpanView, pos: i64, total: i64) -> (i64, i64) {
-        twin::ifield_adjust(&view.insns, pos, total)
-    }
-
-    #[pyfunction]
-    fn probe_ifield_consumer(
-        view: &SpanView,
-        pos: i64,
-        total: i64,
-    ) -> Option<Val> {
-        twin::ifield_consumer(&view.insns, pos, total)
-            .map(|(a, b, c)| twin::val3(Val::Int(a), Val::Int(b), Val::Int(c)))
-    }
-
-    #[pyfunction]
-    fn probe_ifield_outer_mul(
-        view: &SpanView,
-        pos: i64,
-        total: i64,
-    ) -> Option<Val> {
-        twin::ifield_outer_mul(&view.insns, pos, total)
-            .map(|(a, b, c)| twin::val3(Val::Int(a), Val::Int(b), Val::Int(c)))
-    }
-
-    #[pyfunction]
-    fn index_di_load_at(view: &SpanView, pos: i64) -> Option<Val> {
-        twin::index_di_load(at(&view.insns, pos)).map(|(s, v)| {
-            twin::val2(Val::Str(s.to_string()), Val::Int(v))
-        })
-    }
-
-    #[pyfunction]
-    fn probe_ifield_shifts(
-        view: &SpanView,
-        pos: i64,
-        total: i64,
-    ) -> Option<Val> {
-        twin::ifield_shifts(&view.insns, pos, total)
-            .map(|(a, b)| twin::val2(Val::Int(a), Val::Int(b)))
-    }
-
-    #[pyfunction]
-    fn word_push_cell(view: &SpanView, index: i64) -> Option<Val> {
-        twin::word_push_cell(&view.insns, index).map(|(s, v, k)| {
-            twin::val3(
-                Val::Str(s.to_string()),
-                Val::Int(v),
-                Val::Str(k.to_string()),
-            )
-        })
-    }
-
-    #[pyfunction]
-    fn probe_lea_str_arm(view: &SpanView, index: i64) -> Option<Val> {
-        twin::lea_str_arm(&view.insns, index)
-            .map(|(a, b)| twin::val2(Val::Int(a), Val::Int(b)))
-    }
-
-    #[pyfunction]
-    fn probe_text_file_arm(view: &SpanView, index: i64) -> Option<Val> {
-        twin::text_file_arm(&view.insns, index)
-            .map(|(a, b)| twin::val2(Val::Int(a), Val::Int(b)))
-    }
-
-    #[pyfunction]
-    fn word_push_adjust(view: &SpanView, pos: i64) -> (i64, i64, i64) {
-        twin::word_push_adjust(&view.insns, pos)
-    }
-
-    #[pyfunction]
-    fn index_counter_load_at(view: &SpanView, pos: i64) -> Option<Val> {
-        twin::index_counter_load(at(&view.insns, pos)).map(|(s, v, z)| {
-            twin::val3(Val::Str(s.to_string()), Val::Int(v), Val::Int(z))
-        })
-    }
-
-    #[pyfunction]
-    fn indexed_length_arg(view: &SpanView, index: i64) -> Option<Val> {
-        twin::indexed_length_arg(&view.insns, index).map(
-            |(folded, stride, (space, ident), length, count)| {
-                Val::Tuple(vec![
-                    Val::Str("adj".to_string()),
-                    Val::Tuple(vec![
-                        Val::Str("farray".to_string()),
-                        Val::Tuple(vec![
-                            Val::Int(folded),
-                            Val::Int(stride),
-                            Val::Tuple(vec![
-                                Val::Str(space.to_string()),
-                                Val::Int(ident),
-                            ]),
-                        ]),
-                        Val::Int(0),
-                        Val::Str("byte".to_string()),
-                    ]),
-                    Val::Int(length),
-                    Val::Int(count),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn frame_array_arm(view: &SpanView, index: i64) -> Option<Val> {
-        twin::frame_array_arm(&view.insns, index).map(
-            |(folded, stride, (space, ident), count)| {
-                Val::Tuple(vec![
-                    Val::Int(folded),
-                    Val::Int(stride),
-                    Val::Tuple(vec![
-                        Val::Str(space.to_string()),
-                        Val::Int(ident),
-                    ]),
-                    Val::Int(count),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn str_char_operand(view: &SpanView, index: i64) -> Option<Val> {
-        twin::str_char_operand(&view.insns, index).map(
-            |((space, ident, adjust), count)| {
-                Val::Tuple(vec![
-                    Val::Tuple(vec![
-                        Val::Str(space.to_string()),
-                        Val::Int(ident),
-                        Val::Int(adjust),
-                    ]),
-                    Val::Int(count),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn ptr_table_arm(view: &SpanView, index: i64) -> Option<Val> {
-        twin::ptr_table_arm(&view.insns, index).map(
-            |((space, ident, adjust, factor, base), count)| {
-                Val::Tuple(vec![
-                    Val::Tuple(vec![
-                        Val::Str("ptable".to_string()),
-                        Val::Str(space.to_string()),
-                        Val::Int(ident),
-                        Val::Int(adjust),
-                        Val::Int(factor),
-                        Val::Int(base),
-                    ]),
-                    Val::Int(count),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn ifield_chain(
-        view: &SpanView,
-        index: i64,
-        total: i64,
-    ) -> Option<Val> {
-        twin::ifield_chain(&view.insns, index, total).map(
-            |((tag, space, ident, adjust), factor, end)| {
-                Val::Tuple(vec![
-                    Val::Tuple(vec![
-                        Val::Str(tag.to_string()),
-                        Val::Str(space.to_string()),
-                        Val::Int(ident),
-                        Val::Int(adjust),
-                    ]),
-                    Val::Int(factor),
-                    Val::Int(end),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn word_push_diff(view: &SpanView, pos: i64) -> Option<Val> {
-        twin::word_push_diff(&view.insns, pos).map(
-            |((space, ident, kind, imm, steps), endpos)| {
-                Val::Tuple(vec![
-                    Val::Tuple(vec![
-                        Val::Str(space.to_string()),
-                        Val::Int(ident),
-                        Val::Str(kind.to_string()),
-                        Val::Int(imm),
-                        Val::Int(steps),
-                    ]),
-                    Val::Int(endpos),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn ptr_table_field_arm(view: &SpanView, index: i64) -> Option<Val> {
-        twin::ptr_table_field_arm(&view.insns, index).map(
-            |((space, ident, adjust, factor, base), field, length)| {
-                Val::Tuple(vec![
-                    Val::Tuple(vec![
-                        Val::Str("ptable".to_string()),
-                        Val::Str(space.to_string()),
-                        Val::Int(ident),
-                        Val::Int(adjust),
-                        Val::Int(factor),
-                        Val::Int(base),
-                    ]),
-                    Val::Int(field),
-                    Val::Int(length),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    #[pyo3(signature = (view, ctx, index, paragraph=None, shapes_only=false, pushed_bias=0))]
-    fn call_with_args(
-        view: &SpanView,
-        ctx: &ProbeCtx,
-        index: i64,
-        paragraph: Option<i64>,
-        shapes_only: bool,
-        pushed_bias: i64,
-    ) -> Option<Val> {
-        twin::call_with_args(
-            &view.insns,
-            ctx,
-            index,
-            paragraph,
-            shapes_only,
-            pushed_bias,
-        )
-        .map(|(target, args, length)| {
-            Val::Tuple(vec![
-                Val::Int(target),
-                Val::List(
-                    args.into_iter()
-                        .map(|(kind, count, start)| {
-                            Val::Tuple(vec![
-                                Val::Str(kind.to_string()),
-                                Val::Int(count),
-                                Val::Int(start),
-                            ])
-                        })
-                        .collect(),
-                ),
-                Val::Int(length),
-            ])
-        })
-    }
-
-    fn counter4_val(c: twin::Counter4) -> Val {
-        twin::counter4_val(c)
-    }
-
-    fn table_part_val(
-        tag: &str,
-        part: (&str, i64, i64, i64, i64),
-    ) -> Val {
-        twin::table_part_val(tag, part)
-    }
-
-    fn push_arg_val(hit: twin::PushArg) -> Val {
-        hit.val()
-    }
-
-    #[pyfunction]
-    fn ifield_scaled(
-        view: &SpanView,
-        index: i64,
-        total: i64,
-    ) -> Option<Val> {
-        twin::ifield_scaled(&view.insns, index, total).map(
-            |(inner, factor, end)| {
-                let inner_val = match inner {
-                    twin::ScaledInner::Counter(c) => counter4_val(c),
-                    twin::ScaledInner::Ifield(c, f, disp) => Val::Tuple(vec![
-                        Val::Str("ifield".to_string()),
-                        counter4_val(c),
-                        Val::Int(f),
-                        Val::Int(disp),
-                        Val::Int(2),
-                    ]),
-                };
-                Val::Tuple(vec![
-                    Val::Tuple(vec![inner_val, Val::Int(factor)]),
-                    Val::Int(end),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn ptr_table_push_arm(view: &SpanView, index: i64) -> Option<Val> {
-        twin::ptr_table_push_arm(&view.insns, index).map(
-            |(part, field, length)| {
-                Val::Tuple(vec![
-                    table_part_val("ptable", part),
-                    Val::Int(field),
-                    Val::Int(length),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn word_push_arg(view: &SpanView, index: i64) -> Option<Val> {
-        twin::word_push_arg(&view.insns, index).map(push_arg_val)
-    }
-
-    #[pyfunction]
-    fn str_table_eq_cmp(
-        view: &SpanView,
-        ctx: &ProbeCtx,
-        index: i64,
-    ) -> Option<Val> {
-        twin::str_table_eq_cmp(&view.insns, ctx, index).map(
-            |(part, literal, target, length, text)| {
-                Val::Tuple(vec![
-                    table_part_val("table", part),
-                    Val::Int(literal),
-                    Val::Int(target),
-                    Val::Int(length),
-                    Val::Str(text.to_string()),
-                ])
-            },
-        )
-    }
-
-    fn ptable7_val(part: (&str, i64, i64, i64, i64, i64)) -> Val {
-        twin::ptable7_val(part)
-    }
-
-    fn asg_arm_val(arm: twin::AsgArm) -> (Val, Val) {
-        match arm {
-            twin::AsgArm::Lit(v) => {
-                (Val::Str("lit".to_string()), Val::Int(v))
-            }
-            twin::AsgArm::Mov(v) => {
-                (Val::Str("mov".to_string()), Val::Int(v))
-            }
-            twin::AsgArm::Lea(v) => {
-                (Val::Str("lea".to_string()), Val::Int(v))
-            }
-            twin::AsgArm::Farray(folded, stride, (space, ident)) => (
-                Val::Str("farray".to_string()),
-                Val::Tuple(vec![
-                    Val::Int(folded),
-                    Val::Int(stride),
-                    Val::Tuple(vec![
-                        Val::Str(space.to_string()),
-                        Val::Int(ident),
-                    ]),
-                ]),
-            ),
-            twin::AsgArm::Ptr(v) => {
-                (Val::Str("ptr".to_string()), Val::Int(v))
-            }
-            twin::AsgArm::Table(part) => (
-                Val::Str("table".to_string()),
-                table_part_val("table", part),
-            ),
-            twin::AsgArm::Ptable(part) => (
-                Val::Str("ptable".to_string()),
-                ptable7_val(part),
-            ),
-        }
-    }
-
-    fn def_src_val(src: twin::DefSrc) -> Val {
-        src.val()
-    }
-
-    #[pyfunction]
-    fn scaled_word_field(view: &SpanView, index: i64) -> Option<Val> {
-        twin::scaled_word_field(&view.insns, index).map(
-            |(inner, factor, disp, width, count)| {
-                let inner_val = match inner {
-                    twin::ScaledInner::Counter(c) => counter4_val(c),
-                    twin::ScaledInner::Ifield(c, f, d) => Val::Tuple(vec![
-                        Val::Str("ifield".to_string()),
-                        counter4_val(c),
-                        Val::Int(f),
-                        Val::Int(d),
-                        Val::Int(2),
-                    ]),
-                };
-                Val::Tuple(vec![
-                    Val::Tuple(vec![
-                        Val::Str("ifield".to_string()),
-                        inner_val,
-                        Val::Int(factor),
-                        Val::Int(disp),
-                        Val::Int(width),
-                    ]),
-                    Val::Int(count),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn str_operand_arm(view: &SpanView, index: i64) -> Option<Val> {
-        twin::str_operand_arm(&view.insns, index).map(|arm| match arm {
-            twin::OperandArm::Chain(kind, value) => Val::Tuple(vec![
-                Val::Str(kind.to_string()),
-                Val::Int(value),
-                Val::Int(3),
-            ]),
-            twin::OperandArm::Table(part, length) => Val::Tuple(vec![
-                Val::Str("table".to_string()),
-                table_part_val("table", part),
-                Val::Int(length),
-            ]),
-            twin::OperandArm::Ptable(part, length) => Val::Tuple(vec![
-                Val::Str("ptable".to_string()),
-                ptable7_val(part),
-                Val::Int(length),
-            ]),
-        })
-    }
-
-    #[pyfunction]
-    fn str_expr_append(
-        view: &SpanView,
-        ctx: &ProbeCtx,
-        index: i64,
-    ) -> Option<Val> {
-        twin::str_expr_append(&view.insns, ctx, index).map(
-            |(part, length)| Val::Tuple(vec![part.val(), Val::Int(length)]),
-        )
-    }
-
-    #[pyfunction]
-    fn str_expr_tail(
-        view: &SpanView,
-        ctx: &ProbeCtx,
-        index: i64,
-    ) -> Option<Val> {
-        twin::str_expr_tail(&view.insns, ctx, index).map(
-            |(dst, maxlen, length)| {
-                let (kind, val) = match dst {
-                    twin::TailDst::Chain(kind, value) => (
-                        Val::Str(kind.to_string()),
-                        Val::Int(value),
-                    ),
-                    twin::TailDst::Table(part) => (
-                        Val::Str("table".to_string()),
-                        table_part_val("table", part),
-                    ),
-                    twin::TailDst::Farray(folded, stride, (space, ident)) => (
-                        Val::Str("farray".to_string()),
-                        Val::Tuple(vec![
-                            Val::Int(folded),
-                            Val::Int(stride),
-                            Val::Tuple(vec![
-                                Val::Str(space.to_string()),
-                                Val::Int(ident),
-                            ]),
-                        ]),
-                    ),
-                    twin::TailDst::Ptable(part) => (
-                        Val::Str("ptable".to_string()),
-                        ptable7_val(part),
-                    ),
-                };
-                Val::Tuple(vec![
-                    kind,
-                    val,
-                    Val::Int(maxlen),
-                    Val::Int(length),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn lea_str_assign(
-        view: &SpanView,
-        ctx: &ProbeCtx,
-        index: i64,
-    ) -> Option<Val> {
-        twin::lea_str_assign(&view.insns, ctx, index).map(
-            |(src, dst, maxlen, length)| {
-                let (src_kind, src_val) = asg_arm_val(src);
-                let (dst_kind, dst_val) = asg_arm_val(dst);
-                Val::Tuple(vec![
-                    src_kind,
-                    src_val,
-                    dst_kind,
-                    dst_val,
-                    Val::Int(maxlen),
-                    Val::Int(length),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn str_expr_def(
-        view: &SpanView,
-        ctx: &ProbeCtx,
-        index: i64,
-    ) -> Option<Val> {
-        twin::str_expr_def(&view.insns, ctx, index).map(|hit| match hit {
-            twin::DefHit::Copy(src, temp, length) => Val::Tuple(vec![
-                Val::Str("copy".to_string()),
-                Val::Int(temp),
-                Val::Tuple(vec![def_src_val(src)]),
-                Val::Int(length),
-            ]),
-            twin::DefHit::CopyFn(src, idx, cnt, temp, length) => {
-                Val::Tuple(vec![
-                    Val::Str("copyfn".to_string()),
-                    Val::Int(temp),
-                    Val::Tuple(vec![
-                        def_src_val(src),
-                        push_arg_val(idx),
-                        push_arg_val(cnt),
-                    ]),
-                    Val::Int(length),
-                ])
-            }
-            twin::DefHit::Char(temp, (space, ident, adjust), length) => {
-                Val::Tuple(vec![
-                    Val::Str("char".to_string()),
-                    Val::Int(temp),
-                    Val::Tuple(vec![
-                        Val::Str(space.to_string()),
-                        Val::Int(ident),
-                        Val::Int(adjust),
-                    ]),
-                    Val::Int(length),
-                ])
-            }
-        })
-    }
-
-    #[pyfunction]
-    #[pyo3(signature = (view, ctx, index, paragraph=None))]
-    fn str_chain_arg_call(
-        view: &SpanView,
-        ctx: &ProbeCtx,
-        index: i64,
-        paragraph: Option<i64>,
-    ) -> Option<Val> {
-        twin::str_chain_arg_call(&view.insns, ctx, index, paragraph).map(
-            |(target, args, length)| {
-                Val::Tuple(vec![
-                    Val::Int(target),
-                    Val::List(
-                        args.into_iter()
-                            .map(|(temp, parts)| {
-                                Val::Tuple(vec![
-                                    Val::Int(temp),
-                                    Val::List(parts),
-                                ])
-                            })
-                            .collect(),
-                    ),
-                    Val::Int(length),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    #[pyo3(signature = (view, ctx, index, paragraph=None))]
-    fn str_mixed_arg_call(
-        view: &SpanView,
-        ctx: &ProbeCtx,
-        index: i64,
-        paragraph: Option<i64>,
-    ) -> Option<Val> {
-        twin::str_mixed_arg_call(&view.insns, ctx, index, paragraph).map(
-            |(target, items, length)| {
-                Val::Tuple(vec![
-                    Val::Int(target),
-                    Val::List(
-                        items
-                            .into_iter()
-                            .map(|item| match item {
-                                twin::MixedItem::Chain(temp, parts) => {
-                                    Val::Tuple(vec![
-                                        Val::Str("chain".to_string()),
-                                        Val::Int(temp),
-                                        Val::List(parts),
-                                    ])
-                                }
-                                twin::MixedItem::Plain(kind, pushes, start) => {
-                                    Val::Tuple(vec![
-                                        Val::Str("plain".to_string()),
-                                        Val::Str(kind.to_string()),
-                                        Val::Int(pushes),
-                                        Val::Int(start),
-                                    ])
-                                }
-                            })
-                            .collect(),
-                    ),
-                    Val::Int(length),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn str_num_call(
-        view: &SpanView,
-        ctx: &ProbeCtx,
-        index: i64,
-    ) -> Option<Val> {
-        twin::str_num_call(&view.insns, ctx, index).map(
-            |(value, (kind, val), maxlen, length)| {
-                let value_val = match value {
-                    twin::NumValue::AdjustedByte(..) | twin::NumValue::OuterByte(..) => unreachable!("G+ only"),
-                    twin::NumValue::Long(hi, lo) => Val::Tuple(vec![
-                        Val::Str("long".to_string()),
-                        Val::Int(hi),
-                        Val::Int(lo),
-                    ]),
-                    twin::NumValue::Mem(signed, space, ident, size) => {
-                        Val::Tuple(vec![
-                            Val::Str("mem".to_string()),
-                            Val::Bool(signed),
-                            Val::Str(space.to_string()),
-                            Val::Int(ident),
-                            Val::Int(size),
-                        ])
-                    }
-                    twin::NumValue::Indexed(signed, base, slot) => {
-                        Val::Tuple(vec![
-                            Val::Str("indexed".to_string()),
-                            Val::Bool(signed),
-                            Val::Int(base),
-                            Val::Int(slot),
-                        ])
-                    }
-                    twin::NumValue::Recfield(
-                        signed,
-                        inner,
-                        factor,
-                        disp,
-                        width,
-                    ) => {
-                        let inner_val = match inner {
-                            twin::ScaledInner::Counter(c) => {
-                                counter4_val(c)
-                            }
-                            twin::ScaledInner::Ifield(c, f, d) => {
-                                Val::Tuple(vec![
-                                    Val::Str("ifield".to_string()),
-                                    counter4_val(c),
-                                    Val::Int(f),
-                                    Val::Int(d),
-                                    Val::Int(2),
-                                ])
-                            }
-                        };
-                        Val::Tuple(vec![
-                            Val::Str("recfield".to_string()),
-                            Val::Bool(signed),
-                            Val::Tuple(vec![
-                                Val::Str("ifield".to_string()),
-                                inner_val,
-                                Val::Int(factor),
-                                Val::Int(disp),
-                                Val::Int(width),
-                            ]),
-                        ])
-                    }
-                };
-                Val::Tuple(vec![
-                    value_val,
-                    Val::Tuple(vec![
-                        Val::Str(kind.to_string()),
-                        Val::Int(val),
-                    ]),
-                    Val::Int(maxlen),
-                    Val::Int(length),
-                ])
-            },
-        )
-    }
-
-    #[pyfunction]
-    fn str_chain_arm(view: &SpanView, index: i64) -> Option<Val> {
-        twin::str_chain_arm(&view.insns, index).map(|(kind, value, len)| {
-            Val::Tuple(vec![
-                Val::Str(kind.to_string()),
-                Val::Int(value),
-                Val::Int(len),
-            ])
-        })
-    }
-
-    #[pyfunction]
-    fn str_table_arm(view: &SpanView, index: i64) -> Option<Val> {
-        twin::str_table_arm(&view.insns, index).map(
-            |((space, ident, adjust, factor, base), count)| {
-                Val::Tuple(vec![
-                    Val::Tuple(vec![
-                        Val::Str("table".to_string()),
-                        Val::Str(space.to_string()),
-                        Val::Int(ident),
-                        Val::Int(adjust),
-                        Val::Int(factor),
-                        Val::Int(base),
-                    ]),
-                    Val::Int(count),
-                ])
-            },
-        )
-    }
-
-    pub fn register(m: &Bound<PyModule>) -> PyResult<()> {
-        m.add_function(wrap_pyfunction!(adv_chain, m)?)?;
-        m.add_function(wrap_pyfunction!(probe_ifield_adjust, m)?)?;
-        m.add_function(wrap_pyfunction!(probe_ifield_consumer, m)?)?;
-        m.add_function(wrap_pyfunction!(probe_ifield_outer_mul, m)?)?;
-        m.add_function(wrap_pyfunction!(index_di_load_at, m)?)?;
-        m.add_function(wrap_pyfunction!(probe_ifield_shifts, m)?)?;
-        m.add_function(wrap_pyfunction!(word_push_cell, m)?)?;
-        m.add_function(wrap_pyfunction!(probe_lea_str_arm, m)?)?;
-        m.add_function(wrap_pyfunction!(probe_text_file_arm, m)?)?;
-        m.add_function(wrap_pyfunction!(word_push_adjust, m)?)?;
-        m.add_function(wrap_pyfunction!(index_counter_load_at, m)?)?;
-        m.add_function(wrap_pyfunction!(indexed_length_arg, m)?)?;
-        m.add_function(wrap_pyfunction!(frame_array_arm, m)?)?;
-        m.add_function(wrap_pyfunction!(str_char_operand, m)?)?;
-        m.add_function(wrap_pyfunction!(ptr_table_arm, m)?)?;
-        m.add_function(wrap_pyfunction!(str_table_arm, m)?)?;
-        m.add_function(wrap_pyfunction!(call_with_args, m)?)?;
-        m.add_function(wrap_pyfunction!(ifield_chain, m)?)?;
-        m.add_function(wrap_pyfunction!(ifield_scaled, m)?)?;
-        m.add_function(wrap_pyfunction!(ptr_table_push_arm, m)?)?;
-        m.add_function(wrap_pyfunction!(word_push_arg, m)?)?;
-        m.add_function(wrap_pyfunction!(str_table_eq_cmp, m)?)?;
-        m.add_function(wrap_pyfunction!(scaled_word_field, m)?)?;
-        m.add_function(wrap_pyfunction!(str_operand_arm, m)?)?;
-        m.add_function(wrap_pyfunction!(str_expr_append, m)?)?;
-        m.add_function(wrap_pyfunction!(str_expr_tail, m)?)?;
-        m.add_function(wrap_pyfunction!(lea_str_assign, m)?)?;
-        m.add_function(wrap_pyfunction!(str_expr_def, m)?)?;
-        m.add_function(wrap_pyfunction!(str_chain_arg_call, m)?)?;
-        m.add_function(wrap_pyfunction!(str_mixed_arg_call, m)?)?;
-        m.add_function(wrap_pyfunction!(str_num_call, m)?)?;
-        m.add_function(wrap_pyfunction!(word_push_diff, m)?)?;
-        m.add_function(wrap_pyfunction!(ptr_table_field_arm, m)?)?;
-        m.add_function(wrap_pyfunction!(str_chain_arm, m)?)?;
-        Ok(())
-    }
 }

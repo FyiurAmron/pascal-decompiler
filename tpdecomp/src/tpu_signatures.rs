@@ -304,7 +304,7 @@ fn save_signature_cache(path: &Path, cache: &SignatureCache) -> std::io::Result<
     result
 }
 
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 mod native_stock_signature_checks {
     use super::*;
 

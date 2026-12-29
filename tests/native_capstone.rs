@@ -1,5 +1,3 @@
-#![cfg(not(feature = "python"))]
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use capstone::arch::x86::ArchMode;
@@ -8,9 +6,6 @@ use capstone::prelude::*;
 #[path = "native_corpus/inputs.rs"]
 #[allow(dead_code)]
 mod inputs;
-
-#[path = "native_corpus/live_decode.rs"]
-mod live_decode;
 
 fn decode_hex(text: &str) -> Vec<u8> {
     assert_eq!(text.len() % 2, 0);
@@ -61,32 +56,8 @@ fn s6_id_derivation() {
 }
 
 #[test]
-fn disassemble_memoizes_shared_objects() {
-    use std::sync::Arc;
-    use tpdecomp_rs::s6::disassemble_shared;
-
-    let code = b"\x90\x90";
-    let mut first = disassemble_shared(code, 0, &Default::default());
-    let second = disassemble_shared(code, 0, &Default::default());
-    assert_eq!(first, second);
-    assert!(first.iter().zip(&second).all(|(a, b)| Arc::ptr_eq(a, b)));
-    first.push(Arc::clone(&second[0]));
-    assert_eq!(disassemble_shared(code, 0, &Default::default()).len(), 2);
-}
-
-#[test]
-fn s6_has_pfx_twin() {
+fn s6_has_pfx() {
     use tpdecomp_rs::span::has_pfx;
-
-    if let Some(path) = std::env::var_os("TPDECOMP_TEST_NATIVE_ORACLE") {
-        type Case = (Vec<u8>, Vec<u8>, bool);
-        let cases: Vec<Case> = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-        assert_eq!(cases.len(), 108);
-        for (raw, wanted, expected) in cases {
-            assert_eq!(has_pfx(&raw, &wanted), expected, "{raw:02x?}, {wanted:02x?}");
-        }
-        return;
-    }
 
     for first in [0xf0, 0xf2, 0xf3, 0x26, 0x04, 0x90] {
         for second in [0xf0, 0x01, 0xa4] {
@@ -208,10 +179,6 @@ fn s6_map_matches_live_capstone() {
 #[test]
 fn s6_digiwarr_buffers_match() {
     use tpdecomp_rs::s6::disassemble_rs;
-
-    if live_decode::check(101, false) {
-        return;
-    }
 
     let fixture = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(
         include_bytes!("fixtures/s6-digiwarr-buffers.txt.zlib"), 32 * 1024 * 1024,

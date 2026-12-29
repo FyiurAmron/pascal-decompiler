@@ -1,5 +1,3 @@
-#![cfg(not(feature = "python"))]
-
 use tpdecomp_rs::tpulines::{decode_section, reflow_body, LineView};
 
 use tpdecomp_rs::tpu_layout::VarSym;

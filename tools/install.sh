@@ -25,7 +25,7 @@ if [[ -L $bin || -L $config || ( -e $bin && ! -f $config ) ]]; then
     echo "Refusing to overwrite an unrelated command or symbolic link" >&2
     exit 1
 fi
-cargo build --locked --release --no-default-features --bin tpdecomp --target-dir build/target
+cargo build --locked --release --bin tpdecomp --target-dir build/target
 "${publish[@]}" install -Dm644 tpdecomp.ini "$config"
 "${publish[@]}" install -Dm755 build/target/release/tpdecomp "$bin"
 "$bin" --detect corpus/BOMBKI/BOMBKI.EXE

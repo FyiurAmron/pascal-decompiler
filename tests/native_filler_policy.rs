@@ -1,5 +1,3 @@
-#![cfg(not(feature = "python"))]
-
 use std::sync::Mutex;
 
 use tpdecomp_rs::data_layout::{

@@ -13824,6 +13824,11 @@ at (8, 0) and (25, 0) throughout and are omitted.
   are 20 `imul` rows and 30 register `mov` or `add` rows in the non-canonical
   direction. `hot_cross` exists only in the Python decompiler. The TODO items
   about these were removed or narrowed.
+- 2026-12-29 The Python decompiler, its PyO3 bindings, the pytest suite and
+  the live comparisons with it were removed after the tag `last-python`.
+  The builds before and after the removal gave the same detection and the
+  same unlinked project for all 524 EXE and TPU files of `corpus/` and
+  `tests/fixtures/`.
 - 2026-12-27 Squashed history: entries of this date for DIGIWARR.EXE
   and BUBBLE.EXE name the squashed commit that contains each measured change.
   Their figures were measured on the original commits, so a checkout of
@@ -16537,3 +16542,12 @@ at (8, 0) and (25, 0) throughout and are omitted.
   1,068 core tests, both differential suites, and eight DOSBox checks
   passed. DIGIWARR retained the exact link and cyan System comment;
   BOMBKI output matched in 2.62 s wall.
+
+- Removed the Rust code that only served the Python bindings: argument-shape
+  checks, probe wrappers, a shared decode cache, the object IDs in `ProbeCtx`
+  and six matchers that only their tests called, with their fixture rows.
+  A check with the library made private to the binary lists the remaining
+  unused items; those are entry points and fields that the tests read.
+  Comments no longer describe functions as twins of Python ones. All 524
+  EXE, TPU and TPL inputs under `corpus` and `tests/fixtures` decompile as
+  before.

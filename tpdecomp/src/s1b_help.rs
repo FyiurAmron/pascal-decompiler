@@ -1,10 +1,7 @@
-//! S1b-1: module-level helper twins (`unit_reconstruct`).
+//! Module-level helpers of the span rows and nested matchers.
 //!
-//! These twin the module functions the span rows and nested
-//! helpers call. Twins take `&SpanCtx` (or `&mut` for the two
-//! memoizing helpers) plus native args; the engine calls them
-//! directly, and the test-only probes convert a live ctx per
-//! call.
+//! They take `&SpanCtx` (or `&mut` for the two memoizing helpers) plus
+//! native args.
 
 use std::collections::{HashMap, HashSet};
 
@@ -12,10 +9,6 @@ use indexmap::IndexMap;
 use num_bigint::BigInt;
 use num_rational::BigRational;
 use num_traits::{One, Signed, Zero};
-#[cfg(feature = "python")]
-use pyo3::prelude::*;
-#[cfg(feature = "python")]
-use pyo3::types::PyAny;
 
 use crate::model::ParamSlotMirror;
 use crate::s1a;
@@ -39,7 +32,7 @@ pub(crate) fn immediate_argument(value: i64, slot: &ParamSlotMirror) -> Option<S
     }
 }
 
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 #[test]
 fn immediate_push_requires_the_shortest_signed_encoding() {
     let decode = |code: &[u8]| {
@@ -53,22 +46,20 @@ fn immediate_push_requires_the_shortest_signed_encoding() {
     assert_eq!(decode(&[0x68, 0x7f, 0xff]), Some(-129));
     assert_eq!(decode(&[0x68, 0x80, 0]), Some(128));
 }
-#[cfg(feature = "python")]
-use crate::s1b::{insns_from_rows, span_ctx_from_py};
 use crate::s1b::SpanCtx;
 use crate::span::{MInsn, has_pfx};
 use crate::x86_ids::{X86_INS_CALL, X86_INS_JA, X86_INS_JAE, X86_INS_JB, X86_INS_JBE, X86_INS_JE, X86_INS_JG, X86_INS_JGE, X86_INS_JL, X86_INS_JLE, X86_INS_JNE, X86_INS_LCALL, X86_INS_LDS, X86_INS_LEA, X86_INS_LES, X86_INS_MOV, X86_INS_PUSH, X86_INS_XOR};
 
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 #[path = "../../tests/native_helpers/render.rs"]
 mod native_render_helpers;
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 #[path = "../../tests/native_helpers/span.rs"]
 mod native_span_helpers;
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 #[path = "../../tests/native_helpers/tpu_sweeps.rs"]
 mod native_tpu_helpers;
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 #[path = "../../tests/native_helpers/long_var_arg.rs"]
 mod long_var_arg;
 
@@ -141,8 +132,7 @@ pub(crate) fn call_text(name: &str, arguments: &[String]) -> String {
     if arguments.is_empty() { name.to_owned() } else { format!("{name}({})", arguments.join(", ")) }
 }
 
-/// Twin of `reconstruct.param_slot_name`: Pascal name of the
-/// index-th recovered parameter.
+/// Pascal name of the index-th recovered parameter.
 pub fn param_slot_name(index: i64) -> String {
     format!("A{index}")
 }
@@ -183,8 +173,7 @@ pub(crate) fn shift_immediate(insn: &MInsn) -> Option<ImmediateShift<'_>> {
     Some(ImmediateShift { op, width: 1 + (opcode & 1), rm, displacement, count })
 }
 
-/// Twin of `unit_reconstruct._far_param_name`: parameter name
-/// for a far `var` slot at stack depth `depth`.
+/// Parameter name for a far `var` slot at stack depth `depth`.
 pub fn far_param_name(ctx: &SpanCtx, depth: i64) -> Option<String> {
     for (index, slot) in ctx.slots.iter().enumerate() {
         if slot.offset == depth && slot.is_var {
@@ -194,8 +183,7 @@ pub fn far_param_name(ctx: &SpanCtx, depth: i64) -> Option<String> {
     None
 }
 
-/// Twin of `unit_reconstruct._var_text`: Pascal text for a
-/// named variable.
+/// Pascal text for a named variable.
 pub fn var_text(
     ctx: &SpanCtx,
     offset: i64,
@@ -208,8 +196,7 @@ pub fn var_text(
     }
 }
 
-/// Twin of `unit_reconstruct._value_param`: (source name,
-/// slot) for a value parameter at `[bp+depth]`.
+/// (source name, slot) for a value parameter at `[bp+depth]`.
 pub fn value_param(
     ctx: &SpanCtx,
     depth: i64,
@@ -229,9 +216,8 @@ pub fn value_param(
     None
 }
 
-/// Twin of `unit_reconstruct._ctx_ret_of`: this span's callee
-/// argwords map, memoized on the ctx (lazy like the original:
-/// computed on first call, then reused).
+/// This span's callee argwords map, memoized on the ctx (lazy like the
+/// original: computed on first call, then reused).
 pub fn ctx_ret_of(ctx: &mut SpanCtx) -> IndexMap<i64, i64> {
     if ctx.ret_of_memo.is_none() {
         let mut got = IndexMap::with_capacity(ctx.params.len());
@@ -248,8 +234,7 @@ pub fn ctx_ret_of(ctx: &mut SpanCtx) -> IndexMap<i64, i64> {
     ctx.ret_of_memo.clone().unwrap()
 }
 
-/// Twin of `unit_reconstruct._ctx_span_set`: this span's
-/// located-span set, memoized on the ctx.
+/// This span's located-span set, memoized on the ctx.
 pub fn ctx_span_set(ctx: &mut SpanCtx) -> HashSet<i64> {
     if ctx.span_set_memo.is_none() {
         ctx.span_set_memo = Some(ctx.spans.iter().copied().collect());
@@ -257,8 +242,7 @@ pub fn ctx_span_set(ctx: &mut SpanCtx) -> HashSet<i64> {
     ctx.span_set_memo.clone().unwrap()
 }
 
-/// System block-34 wrapper offsets relative to `real_mul`
-/// (`unit_reconstruct._REAL_WRAPPERS`).
+/// System block-34 wrapper offsets relative to `real_mul`.
 pub const REAL_WRAPPERS: [(i64, &str); 7] = [
     (-0x12, "real_add"),
     (-0x0C, "real_sub"),
@@ -269,8 +253,7 @@ pub const REAL_WRAPPERS: [(i64, &str); 7] = [
     (0x18, "real_trunc"),
 ];
 
-/// Twin of `unit_reconstruct._real_helper`: name of a System
-/// block-34 wrapper call, else None.
+/// Name of a System block-34 wrapper call, else None.
 pub fn real_helper(ctx: &SpanCtx, ins: &MInsn) -> Option<String> {
     if ins.id != X86_INS_LCALL {
         return None;
@@ -296,8 +279,7 @@ pub fn real_helper(ctx: &SpanCtx, ins: &MInsn) -> Option<String> {
         .map(|(_, name)| name.to_string())
 }
 
-/// Twin of `unit_reconstruct._fed_numer_text`: `Random(N)[ + C]`
-/// numerator text fed to Real.
+/// `Random(N)[ + C]` numerator text fed to Real.
 pub fn fed_numer_text(
     ctx: &SpanCtx,
     limit: i64,
@@ -319,8 +301,7 @@ pub fn fed_numer_text(
     Some(base)
 }
 
-/// Twin of `unit_reconstruct._record_name`: Pascal name of a
-/// carved record array, with its prefix applied.
+/// Pascal name of a carved record array, with its prefix applied.
 pub fn record_name(ctx: &SpanCtx, base: i64) -> Option<String> {
     let var = ctx.variables.get(&base)?;
     if var.1 == "record" {
@@ -333,8 +314,7 @@ pub fn record_name(ctx: &SpanCtx, base: i64) -> Option<String> {
     None
 }
 
-/// Twin of `unit_reconstruct._text_file_name`: Pascal name for
-/// a Text file arm, global or frame-local.
+/// Pascal name for a Text file arm, global or frame-local.
 pub fn text_file_name(ctx: &SpanCtx, file_off: i64) -> Option<String> {
     if file_off < 0 {
         let entry = ctx.frame_locals.get(&-file_off)?;
@@ -350,8 +330,7 @@ pub fn text_file_name(ctx: &SpanCtx, file_off: i64) -> Option<String> {
     Some(format!("{}{}", ctx.prefix, variable.0))
 }
 
-/// Twin of `unit_reconstruct._untyped_file_name`: Pascal name
-/// for an untyped/typed file arm, global or frame-local.
+/// Pascal name for an untyped/typed file arm, global or frame-local.
 pub fn untyped_file_name(
     ctx: &SpanCtx,
     file_off: i64,
@@ -371,8 +350,7 @@ pub fn untyped_file_name(
     Some(format!("{}{}", ctx.prefix, variable.0))
 }
 
-/// Twin of `unit_reconstruct._far_string_param`: string
-/// parameter name for a far pointer slot at `depth`.
+/// String parameter name for a far pointer slot at `depth`.
 pub fn far_string_param(
     ctx: &SpanCtx,
     depth: i64,
@@ -394,9 +372,8 @@ pub fn far_string_param(
     None
 }
 
-/// Twin of `unit_reconstruct._counter_kind`: lowercase kind of
-/// a flat ("counter", space, ident, adjust) tuple, else None.
-/// `tag`/`space` are the first two elements; the adjust never
+/// Lowercase kind of a flat ("counter", space, ident, adjust) tuple, else
+/// None. `tag`/`space` are the first two elements; the adjust never
 /// matters.
 pub fn counter_kind(
     ctx: &SpanCtx,
@@ -438,36 +415,7 @@ pub enum MoveBufTarget {
     Pair(i64, String),
 }
 
-#[cfg(any(test, feature = "python"))]
-#[derive(Clone, Debug)]
-pub enum BufferProbeInput {
-    Integer(i64),
-    Tuple(usize, Result<i64, crate::span::ProbeArgsError>, String),
-    Unsupported,
-}
-
-#[cfg(any(test, feature = "python"))]
-pub fn move_buf_probe(
-    ctx: &SpanCtx, kind: &str, target: BufferProbeInput,
-) -> Result<Option<String>, crate::span::ProbeArgsError> {
-    let operand = match target {
-        BufferProbeInput::Integer(value) => MoveBufTarget::Int(value),
-        BufferProbeInput::Tuple(len, segment, offset) if kind == "abs" => {
-            crate::span::check_probe_arity(len, 2)?;
-            MoveBufTarget::Pair(segment?, offset)
-        }
-        _ => return Ok(None),
-    };
-    Ok(move_buf_text(ctx, kind, &operand))
-}
-
-#[cfg(any(test, feature = "python"))]
-pub fn has_pointer_table_field(len: usize) -> bool {
-    len >= 7
-}
-
-/// Twin of `unit_reconstruct._move_buf_text`: Pascal text for
-/// a Move/FillChar buffer arm.
+/// Pascal text for a Move/FillChar buffer arm.
 pub fn move_buf_text(
     ctx: &SpanCtx,
     buf_kind: &str,
@@ -509,8 +457,7 @@ pub fn move_buf_text(
     }
 }
 
-/// Twin of `unit_reconstruct._deep_scaled_index`:
-/// `_scaled_index` plus the disp16 word index load.
+/// `scaled_index` plus the disp16 word index load.
 pub fn deep_scaled_index(
     insns: &[MInsn],
     pos: i64,
@@ -550,10 +497,8 @@ pub fn deep_scaled_index(
     Some(((scope, "local", -disp), factor, cursor))
 }
 
-/// Twin of `unit_reconstruct._char_src_text`: Char-operand
-/// spelling for the str_of_char rows and the Write char
-/// group. `adjust` rides along unused, exactly like the
-/// original's ignored default.
+/// Char-operand spelling for the str_of_char rows and the Write char group.
+/// `adjust` is unused.
 pub fn char_src_text(
     ctx: &SpanCtx,
     space: &str,
@@ -729,7 +674,7 @@ fn frac_of_decimal(text: &str) -> Option<BigRational> {
     Some(rational)
 }
 
-/// Python `format(value, f".{prec}g")` for a finite nonzero
+/// Like C `%.{prec}g` for a finite nonzero
 /// f64: `prec` significant digits, fixed when the decimal
 /// exponent sits in `[-4, prec)`, scientific otherwise, no
 /// trailing zeros. The significant digits come from Rust's
@@ -810,11 +755,10 @@ fn py_g_format(value: f64, prec: usize) -> String {
     }
 }
 
-/// Twin of `unit_reconstruct._real_literal`: Pascal decimal
-/// literal for one six-byte Turbo Real value. The interval
-/// check runs over exact big rationals (f64-exact target,
-/// exact decimal parses, exact power-of-two unit), so the
-/// shortest-valid choice matches bit for bit.
+/// Pascal decimal literal for one six-byte Turbo Real value. The interval
+/// check runs over exact big rationals (f64-exact target, exact decimal
+/// parses, exact power-of-two unit), so the shortest-valid choice matches
+/// bit for bit.
 pub fn real_literal(raw: &[u8]) -> String {
     let exp = raw[0] as i32;
     let mut mantissa = 0u64;
@@ -880,11 +824,11 @@ pub fn real_literal(raw: &[u8]) -> String {
     // Unreachable in practice (the 14-digit candidates always
     // validate: their relative error beats the 2^-40 interval
     // by two orders of magnitude); a plain fallback keeps the
-    // twin total.
+    // function total.
     format!("{value:?}").replace('e', "E")
 }
 
-/// Skip-meaning table (`disasm.JCC_SKIP`): (relation,
+/// Skip-meaning table: (relation,
 /// signedness or None) by mnemonic; overflow/parity jumps
 /// decline like missing ones.
 pub fn jcc_skip(id: i64, raw: &[u8]) -> Option<(&'static str, Option<&'static str>)> {
@@ -906,8 +850,7 @@ pub fn jcc_skip(id: i64, raw: &[u8]) -> Option<(&'static str, Option<&'static st
     }
 }
 
-/// The shared `cmp [bp+OFF], IMM` text pattern (compiled
-/// once; the original's `re.match` compiles per call).
+/// The shared `cmp [bp+OFF], IMM` text pattern.
 pub fn param_cmp_pattern() -> &'static regex::Regex {
     static PATTERN: std::sync::OnceLock<regex::Regex> =
         std::sync::OnceLock::new();
@@ -919,8 +862,7 @@ pub fn param_cmp_pattern() -> &'static regex::Regex {
     })
 }
 
-/// Twin of `reconstruct._pas_string_parts`: juxtaposed
-/// literal elements spelling a short-string payload.
+/// Juxtaposed literal elements spelling a short-string payload.
 pub fn pas_string_parts(text: &[u8]) -> Vec<String> {
     let mut parts = Vec::new();
     let mut literal = String::new();
@@ -945,8 +887,7 @@ pub fn pas_string_parts(text: &[u8]) -> Vec<String> {
     parts
 }
 
-/// Twin of `reconstruct._pas_string_literal`: Pascal source
-/// spelling of a short-string payload.
+/// Pascal source spelling of a short-string payload.
 pub fn pas_string_literal(text: &[u8]) -> String {
     let joined = pas_string_parts(text).join("");
     if joined.is_empty() {
@@ -956,8 +897,7 @@ pub fn pas_string_literal(text: &[u8]) -> String {
     }
 }
 
-/// Widths of the sign-flippable scalar cell kinds
-/// (`unit_reconstruct._SCALAR_WIDTHS`).
+/// Widths of the sign-flippable scalar cell kinds.
 pub fn scalar_width(kind: &str) -> Option<i64> {
     match kind {
         "byte" | "shortint" => Some(1),
@@ -966,8 +906,7 @@ pub fn scalar_width(kind: &str) -> Option<i64> {
     }
 }
 
-/// The `var`-slot kind a cell kind must spell
-/// (`unit_reconstruct._param_arg_text`'s `want` map).
+/// The `var`-slot kind a cell kind must spell.
 pub fn var_want(typename: &str) -> Option<&'static str> {
     match typename {
         "Byte" | "Boolean" => Some("byte"),
@@ -982,9 +921,7 @@ pub fn var_want(typename: &str) -> Option<&'static str> {
 
 use std::sync::OnceLock;
 
-/// Compiled `_param_arg_text` text patterns (module-level
-/// `re.match` calls compile per call in the original; the
-/// patterns are constant so one build serves all scans).
+/// Compiled text patterns of `param_arg_text`.
 pub struct ArgPatterns {
     /// `mov al, byte ptr [...]` low-byte cell load.
     pub byte_cell: regex::Regex,
@@ -1028,8 +965,7 @@ fn insn_text(ins: &MInsn) -> String {
         .to_string()
 }
 
-/// Parse a regex-2/3 numeric source (hex or decimal, unbounded
-/// like the original's `int()`).
+/// Parse an unbounded numeric source (hex or decimal).
 fn parse_bigint(text: &str) -> num_bigint::BigInt {
     if let Some(hex) = text.strip_prefix("0x") {
         num_bigint::BigInt::parse_bytes(hex.as_bytes(), 16).unwrap()
@@ -1073,12 +1009,11 @@ pub(crate) fn string_table_byte(
     actual
 }
 
-/// Twin of `unit_reconstruct._param_arg_text`: Pascal text for
-/// one call argument, else None. Every map but `variables`,
-/// `record_text`, and `own_slots` stays optional exactly like
-/// the original (live callers pass Some for the four ctx maps
-/// and vary only `sink`/`vsink`/`param_temps`); `order`,
-/// `sink`, and `vsink` mutate in place.
+/// Pascal text for one call argument, else None. Every map but `variables`,
+/// `record_text`, and `own_slots` stays optional
+/// (live callers pass Some for the four ctx maps and vary only
+/// `sink`/`vsink`/`param_temps`); `order`, `sink`, and `vsink` mutate in
+/// place.
 #[allow(clippy::too_many_arguments)]
 pub fn param_arg_text(
     insns: &[MInsn],
@@ -1556,8 +1491,8 @@ pub fn param_arg_text(
     None
 }
 
-/// Twin of `reconstruct._array_element`: (array name, index)
-/// holding `offset`, else None (first match in map order).
+/// (array name, index) holding `offset`, else None (first match in map
+/// order).
 pub fn array_element(
     arrays: &IndexMap<i64, (String, i64)>,
     offset: i64,
@@ -1570,8 +1505,8 @@ pub fn array_element(
     None
 }
 
-/// Twin of `_SpanCtx.own_name`: the entries spelling of an
-/// intra-paragraph target, defaulting to `Pxxxx`.
+/// The entries spelling of an intra-paragraph target, defaulting to
+/// `Pxxxx`.
 pub fn own_name(ctx: &SpanCtx, target: i64) -> String {
     ctx.entries
         .get(&ctx.paragraph)
@@ -1580,8 +1515,7 @@ pub fn own_name(ctx: &SpanCtx, target: i64) -> String {
         .unwrap_or_else(|| format!("P{target:04X}"))
 }
 
-/// Twin of `unit_reconstruct._byte_target`: Pascal name for a
-/// byte destination, scalar cell or array member.
+/// Pascal name for a byte destination, scalar cell or array member.
 pub fn byte_target(ctx: &SpanCtx, offset: i64) -> Option<String> {
     if let Some(entry) = ctx.variables.get(&offset) {
         if entry.1 == "byte" || entry.1 == "shortint" {
@@ -1592,8 +1526,7 @@ pub fn byte_target(ctx: &SpanCtx, offset: i64) -> Option<String> {
     Some(format!("{name}[{index}]"))
 }
 
-/// Twin of `unit_reconstruct._widen_name`: Pascal name for a
-/// widened cell of one of `kinds`.
+/// Pascal name for a widened cell of one of `kinds`.
 pub fn widen_name(
     ctx: &SpanCtx,
     scope: &str,
@@ -1621,10 +1554,8 @@ pub fn widen_name(
     Some(name)
 }
 
-/// Twin of `unit_reconstruct._ifield_kind`: layout kind for
-/// one scaled word-field part, else None. Only the factor,
-/// displacement, and width matter (the tag and counter ride
-/// along unused).
+/// Layout kind for one scaled word-field part, else None. Only the factor,
+/// displacement, and width matter (the tag and counter ride along unused).
 pub fn ifield_kind(
     ctx: &SpanCtx,
     factor: i64,
@@ -1654,8 +1585,7 @@ pub fn ifield_kind(
     None
 }
 
-/// Twin of `unit_reconstruct._word_ref_entry`: (Pascal name,
-/// declared kind) for a scalar word cell.
+/// (Pascal name, declared kind) for a scalar word cell.
 pub fn word_ref_entry(
     ctx: &SpanCtx,
     tag: &str,
@@ -1693,7 +1623,7 @@ pub(crate) fn signed_global_byte(ctx: &SpanCtx, addr: i64) -> Option<String> {
 }
 
 /// Resolve a word reference whose tag has not yet been validated.
-#[cfg(any(test, feature = "python"))]
+#[cfg(test)]
 pub fn word_ref_entry_with_tag(
     ctx: &SpanCtx,
     tag: &crate::span::Val,
@@ -1703,8 +1633,7 @@ pub fn word_ref_entry_with_tag(
     word_ref_entry(ctx, tag, val)
 }
 
-/// Twin of `unit_reconstruct._real_const`: (literal, stop)
-/// for a Real constant loaded into `regs`.
+/// (literal, stop) for a Real constant loaded into `regs`.
 pub fn real_const(
     insns: &[MInsn],
     pos: i64,
@@ -1742,8 +1671,7 @@ pub fn real_const(
     Some((real_literal(&raw), cursor))
 }
 
-/// Twin of `unit_reconstruct._real_reg_leaf`: (text, stop)
-/// for a six-byte Real parameter loaded into `regs`.
+/// (text, stop) for a six-byte Real parameter loaded into `regs`.
 pub fn real_reg_leaf(
     ctx: &SpanCtx,
     insns: &[MInsn],
@@ -1896,8 +1824,7 @@ fn real_negation(insns: &[MInsn], mid: i64) -> bool {
     })
 }
 
-/// Twin of `unit_reconstruct._record_field_at`: (field text,
-/// kind, capacity) for a direct record-field address.
+/// (field text, kind, capacity) for a direct record-field address.
 pub fn record_field_at(
     ctx: &SpanCtx,
     addr: i64,
@@ -1929,11 +1856,9 @@ pub fn record_field_at(
     None
 }
 
-/// Twin of `unit_reconstruct._frame_array_element`: Pascal
-/// text for a frame string-array element `A[i]`. A malformed
-/// `array:` kind (non-numeric parts) skips instead of raising:
-/// the carver only writes numeric triples, so the raise is
-/// unreachable in practice.
+/// Pascal text for a frame string-array element `A[i]`. A malformed
+/// `array:` kind (non-numeric parts) skips instead of raising: the carver
+/// only writes numeric triples, so the raise is unreachable in practice.
 pub fn frame_array_element(
     ctx: &SpanCtx,
     folded: i64,
@@ -1980,11 +1905,10 @@ pub fn frame_array_element(
     None
 }
 
-/// Twin of `unit_reconstruct._call_args_text`: Pascal texts
-/// for call shapes over declarable slots. The ctx maps ride
-/// as refs (every caller passes the live maps); `order` and
-/// `vrelax` mutate in place with no rollback, exactly like
-/// the original (the row wrapper only rewinds found.order).
+/// Pascal texts for call shapes over declarable slots. The ctx maps ride as
+/// refs (every caller passes the live maps); `order` and `vrelax` mutate in
+/// place with no rollback (the row wrapper only
+/// rewinds found.order).
 #[allow(clippy::too_many_arguments)]
 pub fn call_args_text(
     insns: &[MInsn],
@@ -2039,7 +1963,6 @@ pub fn call_args_text(
     Some(items)
 }
 
-/// Twin of `unit_reconstruct._record_field_ref`:
 /// `Name[idx].Fxxxx` for one scaled record field.
 pub fn record_field_ref(
     ctx: &SpanCtx,
@@ -2095,10 +2018,9 @@ pub(crate) fn record_field_matching(
     None
 }
 
-/// Twin of `unit_reconstruct._word_table_text`: (element
-/// text, elem kind) for a plain word/integer table. Only the
-/// space, ident, adjust, factor, and base matter (the tag
-/// rides along unused).
+/// (element text, elem kind) for a plain word/integer table. Only the
+/// space, ident, adjust, factor, and base matter (the tag rides along
+/// unused).
 pub fn word_table_text(
     ctx: &SpanCtx,
     space: &str,
@@ -2148,11 +2070,9 @@ pub fn word_table_text(
     Some((format!("{name}[{counter}]"), layout.2.clone()))
 }
 
-/// Twin of `unit_reconstruct._ptr_table_field`: (field text,
-/// kind, capacity) for a pointer table field. A zero stride
-/// declines instead of raising: strides stay positive from
-/// arms and carves alike, so the range error is unreachable
-/// in practice.
+/// (field text, kind, capacity) for a pointer table field. A zero stride
+/// declines instead of raising: strides stay positive from arms and carves
+/// alike, so the range error is unreachable in practice.
 pub fn ptr_table_field(
     ctx: &SpanCtx,
     space: &str,
@@ -2241,8 +2161,7 @@ pub(crate) fn byte_for_table_bound(insns: &[MInsn]) -> Option<(&'static str, i64
     (space == "global" || offset > 0).then_some((space, offset, stride, base))
 }
 
-/// Twin of `unit_reconstruct._table_source_text`: Pascal text
-/// for one scaled string-table or record field.
+/// Pascal text for one scaled string-table or record field.
 pub fn table_source_text(
     ctx: &SpanCtx,
     space: &str,
@@ -2316,7 +2235,6 @@ pub fn record_string_arg(
     record_string_ref(ctx, &text, factor, base, None, false)
 }
 
-/// Twin of `unit_reconstruct._record_string_ref`.
 pub fn record_string_ref(
     ctx: &SpanCtx,
     index_text: &str,
@@ -2368,8 +2286,7 @@ pub fn record_string_ref(
     None
 }
 
-/// Twin of `unit_reconstruct._trunccall_at`: (call text, stop,
-/// result) for `F(Trunc(text))` at `mid`.
+/// (call text, stop, result) for `F(Trunc(text))` at `mid`.
 pub fn trunccall_at(
     ctx: &SpanCtx,
     insns: &[MInsn],
@@ -2491,8 +2408,7 @@ pub struct IfieldPart {
 }
 
 impl IfieldCounter {
-    /// Convert a twin `Counter4` (tag checked by the twin,
-    /// like the original's comparisons).
+    /// Convert a `Counter4`.
     pub fn from_counter4(
         tag: &str,
         space: &str,
@@ -2507,8 +2423,8 @@ impl IfieldCounter {
         )
     }
 
-    /// Convert a twin `ScaledInner` (a nested multiply reads
-    /// width 2, exactly like the original's hardcoded part).
+    /// Convert a `ScaledInner` (a nested multiply reads
+    /// width 2).
     pub fn from_scaled(inner: &crate::m1::ScaledInner) -> Self {
         match inner {
             crate::m1::ScaledInner::Counter(c) => {
@@ -2528,8 +2444,7 @@ impl IfieldCounter {
     }
 }
 
-/// Twin of `unit_reconstruct._ifield_counter_text`: Pascal
-/// text for a scaled-field counter, else None.
+/// Pascal text for a scaled-field counter, else None.
 pub fn ifield_counter_text(
     ctx: &SpanCtx,
     counter: &IfieldCounter,
@@ -2585,8 +2500,7 @@ pub fn ifield_counter_text(
     }
 }
 
-/// Twin of `unit_reconstruct._indexed_field_text`: Pascal
-/// text for one scaled word-field part, else None.
+/// Pascal text for one scaled word-field part, else None.
 pub fn indexed_field_text(
     ctx: &SpanCtx,
     part: &IfieldPart,
@@ -2595,8 +2509,7 @@ pub fn indexed_field_text(
     record_field_ref(ctx, &text, part.factor, part.disp, part.width)
 }
 
-/// Twin of `unit_reconstruct._real_second`: (text, stop) for
-/// a right-hand Real operand in cx:si:di.
+/// (text, stop) for a right-hand Real operand in cx:si:di.
 pub fn real_second(
     ctx: &SpanCtx,
     insns: &[MInsn],
@@ -2608,8 +2521,7 @@ pub fn real_second(
     real_reg_leaf(ctx, insns, pos, (1, 6, 7))
 }
 
-/// Twin of `unit_reconstruct._word_ref_text`: Pascal name for
-/// a scalar word leaf of the given kind, else None.
+/// Pascal name for a scalar word leaf of the given kind, else None.
 pub fn word_ref_text(
     ctx: &SpanCtx,
     tag: &str,
@@ -2623,11 +2535,8 @@ pub fn word_ref_text(
     Some(name)
 }
 
-/// Twin of `unit_reconstruct._ptr_table_text`: Pascal string
-/// text for a pointer table field.
-/// Twin of `unit_reconstruct._table_source_text` over a
-/// twin part value (the expr rows carry table/ptable
-/// parts as Vals).
+/// `table_source_text` over a part value (the expr rows carry table and
+/// pointer table parts as Vals).
 pub fn table_source_text_full(
     ctx: &SpanCtx,
     part: &crate::span::Val,
@@ -2652,8 +2561,7 @@ pub fn table_source_text_full(
     table_source_text(ctx, space, ident, adjust, factor, base, capacity)
 }
 
-/// Twin of `unit_reconstruct._ptr_table_text` over a twin
-/// part value.
+/// `ptr_table_text` over a part value.
 pub fn ptr_table_text_full(
     ctx: &SpanCtx,
     part: &crate::span::Val,
@@ -2707,8 +2615,7 @@ pub fn ptr_table_text(
     Some(text)
 }
 
-/// Twin of `unit_reconstruct._table_field_text`: Pascal text
-/// for a scaled record byte/word used as Write value.
+/// Pascal text for a scaled record byte/word used as Write value.
 #[allow(clippy::too_many_arguments)]
 pub fn table_field_text(
     ctx: &SpanCtx,
@@ -2749,8 +2656,7 @@ pub fn table_field_text(
     record_field_ref(ctx, &counter, factor, fd + addbase.unwrap_or(0), width)
 }
 
-/// Twin of `unit_reconstruct._word_signed_text`: name for a
-/// leaf widened as `kind`, casting a differing cell.
+/// Name for a leaf widened as `kind`, casting a differing cell.
 pub fn word_signed_text(
     ctx: &SpanCtx,
     tag: &str,
@@ -2782,11 +2688,9 @@ pub fn word_signed_text(
     None
 }
 
-/// Twin of `unit_reconstruct._call_fed_leaf`: (text, kind,
-/// stop) for a call result widened into dx:ax. The ctx memos
-/// and vrelax mutate in place, exactly like the original (a
-/// failed row leaves its relaxation votes behind; only
-/// found.order rewinds).
+/// (text, kind, stop) for a call result widened into dx:ax. The ctx memos
+/// and vrelax mutate in place (a failed row
+/// leaves its relaxation votes behind; only found.order rewinds).
 pub fn call_fed_leaf(
     ctx: &mut SpanCtx,
     insns: &[MInsn],
@@ -2822,10 +2726,6 @@ pub fn call_fed_leaf(
         span_starts: span_set,
         ret_bytes,
         cross_bytes: Some(cross_bytes),
-        helpers_id: 0,
-        starts_id: 0,
-        ret_id: 0,
-        cross_id: None,
     };
     let paragraph = ctx.paragraph;
     let hit = std::panic::catch_unwind(|| {
@@ -2893,8 +2793,7 @@ pub fn call_fed_leaf(
     None
 }
 
-/// Twin of `unit_reconstruct._int_leaf_load`: (text, kind,
-/// stop) for a scalar integer widened into dx:ax.
+/// (text, kind, stop) for a scalar integer widened into dx:ax.
 pub fn int_leaf_load(
     ctx: &mut SpanCtx,
     insns: &[MInsn],
@@ -3023,8 +2922,7 @@ pub fn int_leaf_load(
     None
 }
 
-/// Twin of `unit_reconstruct._long_leaf`: (text, kind, stop)
-/// for a 32-bit integer leaf in dx:ax.
+/// (text, kind, stop) for a 32-bit integer leaf in dx:ax.
 pub fn long_leaf(
     ctx: &mut SpanCtx,
     insns: &[MInsn],
@@ -3072,7 +2970,7 @@ pub fn long_leaf(
     int_leaf_load(ctx, insns, pos)
 }
 
-/// Real operator spellings (`unit_reconstruct._REAL_BINARY`).
+/// Real operator spellings.
 pub fn real_binary(name: &str) -> Option<&'static str> {
     match name {
         "real_add" => Some("+"),
@@ -3083,7 +2981,7 @@ pub fn real_binary(name: &str) -> Option<&'static str> {
     }
 }
 
-/// Real-compare skip relations (`unit_reconstruct._REAL_SKIP_JCC`).
+/// Real-compare skip relations.
 pub fn real_skip_jcc(id: i64, raw: &[u8]) -> Option<&'static str> {
     if has_pfx(raw, &[0xF2]) {
         return None;
@@ -3099,8 +2997,7 @@ pub fn real_skip_jcc(id: i64, raw: &[u8]) -> Option<&'static str> {
     }
 }
 
-/// Twin of `unit_reconstruct._real_int_leaf`: (text, stop)
-/// for an Integer/Word/LongInt promoted to Real.
+/// (text, stop) for an Integer/Word/LongInt promoted to Real.
 pub fn real_int_leaf(
     ctx: &mut SpanCtx,
     insns: &[MInsn],
@@ -3116,10 +3013,9 @@ pub fn real_int_leaf(
     Some((text, stop + 1))
 }
 
-/// Twin of `unit_reconstruct._real_parses`: every (text, stop,
-/// precedence) parse of a Real expression at `pos`. The memo
-/// is per top-level call (the engine layers its own
-/// per-position cache on top, like the nested real_parses).
+/// Every (text, stop, precedence) parse of a Real expression at `pos`. The
+/// memo is per top-level call (the engine layers its own per-position cache
+/// on top, like the nested real_parses).
 pub fn real_parses(
     ctx: &mut SpanCtx,
     insns: &[MInsn],
@@ -3309,8 +3205,7 @@ fn real_parses_memo(
     unique
 }
 
-/// Twin of `unit_reconstruct._real_cmp_at`: (left, right,
-/// relation, stop, header_stop) for a Real compare.
+/// (left, right, relation, stop, header_stop) for a Real compare.
 pub fn real_cmp_at(
     ctx: &mut SpanCtx,
     insns: &[MInsn],
@@ -3372,8 +3267,7 @@ pub(crate) fn real_cmp_with_leaves(
     None
 }
 
-/// Twin of `unit_reconstruct._realtruncx_text`: `Trunc(...)`
-/// for a write_stmt-delimited Real expression.
+/// `Trunc(...)` for a write_stmt-delimited Real expression.
 pub fn realtruncx_text(
     ctx: &mut SpanCtx,
     insns: &[MInsn],
@@ -3405,7 +3299,7 @@ pub enum ComputedOperand {
     Var(i64),
 }
 
-/// One computed-long group (the 14 `_computed_text` kinds).
+/// One computed-long group (the 14 `computed_text` kinds).
 #[derive(Clone, Debug)]
 pub enum ComputedGroup {
     Shl(i64, i64),
@@ -3424,9 +3318,8 @@ pub enum ComputedGroup {
     IncMulSub(i64, i64, i64, i64),
 }
 
-/// Twin of `reconstruct._computed_text`: (Pascal text, metric
-/// anchor) for a computed long group. `var_names` spells
-/// every variable with the unit prefix applied.
+/// (Pascal text, metric anchor) for a computed long group. `var_names`
+/// spells every variable with the unit prefix applied.
 pub fn computed_text(
     group: &ComputedGroup,
     var_names: &IndexMap<i64, (String, String)>,
@@ -3588,7 +3481,7 @@ pub fn computed_text(
     }
 }
 
-/// One `_render_write` group: the tag plus the tag's payload.
+/// One `render_write` group: the tag plus the tag's payload.
 /// Widths ride as ints (the matchers only build ints or
 /// nothing, and only zero-ness matters).
 #[derive(Clone, Debug)]
@@ -3646,10 +3539,9 @@ pub enum WriteGroup {
     Unknown,
 }
 
-/// Twin of `unit_reconstruct._render_write`: Pascal text for
-/// a compositional Write/WriteLn statement. `order` notes
-/// the literals the args name; the standard-file set rides
-/// along because the global is bundle-mutable.
+/// Pascal text for a compositional Write/WriteLn statement. `order` notes
+/// the literals the args name; the standard-file set rides along because
+/// the global is bundle-mutable.
 #[allow(clippy::too_many_arguments)]
 pub fn render_write(
     ctx: &mut SpanCtx,
@@ -3988,10 +3880,8 @@ pub fn render_write(
     Some(folded)
 }
 
-/// Twin of `reconstruct.expr_stmt`: (statement, byte
-/// length) for a word/byte expression store. The first
-/// matching shape family wins (its text deciding); the
-/// expr_store site bridges native-to-Val for its text twin.
+/// (statement, byte length) for a word/byte expression store. The first
+/// matching shape family wins (its text deciding).
 pub fn expr_stmt(
     insns: &[MInsn],
     pos: i64,
@@ -4036,7 +3926,7 @@ pub fn expr_stmt(
     None
 }
 
-/// Taken-meaning jcc relation (`reconstruct._JCC_REL`).
+/// Taken-meaning jcc relation.
 pub fn jcc_rel(mnemonic: &str) -> Option<&'static str> {
     match mnemonic {
         "je" => Some("="),
@@ -4053,7 +3943,7 @@ pub fn jcc_rel(mnemonic: &str) -> Option<&'static str> {
     }
 }
 
-/// Flipped relation (`reconstruct._REL_FLIP`).
+/// Flipped relation.
 pub fn rel_flip(rel: &str) -> Option<&'static str> {
     match rel {
         "<" => Some(">"),
@@ -4066,7 +3956,7 @@ pub fn rel_flip(rel: &str) -> Option<&'static str> {
     }
 }
 
-/// Complement relation (`reconstruct._REL_NOT`).
+/// Complement relation.
 pub fn rel_not(rel: &str) -> Option<&'static str> {
     match rel {
         "<" => Some(">="),
@@ -4079,7 +3969,7 @@ pub fn rel_not(rel: &str) -> Option<&'static str> {
     }
 }
 
-/// Taken-to-skip jcc map (`disasm._TAKEN_TO_SKIP`).
+/// Taken-to-skip jcc map.
 pub fn taken_to_skip(mnemonic: &str) -> Option<&'static str> {
     match mnemonic {
         "je" => Some("jne"),
@@ -4096,8 +3986,7 @@ pub fn taken_to_skip(mnemonic: &str) -> Option<&'static str> {
     }
 }
 
-/// Twin of `reconstruct._arith_guard_text`: condition text
-/// for one byte_arith_test guard, or None.
+/// Condition text for one byte_arith_test guard, or None.
 pub fn arith_guard_text(
     got: &(String, i64, i64, i64, String, i64, i64),
     role: &str,
@@ -4267,8 +4156,7 @@ pub fn or_ands_text(
     Some(cond_lines)
 }
 
-/// Twin of `reconstruct._pool_statement_lines`: dead
-/// statements pooling one record, wrapped past the cap.
+/// Dead statements pooling one record, wrapped past the cap.
 pub fn pool_statement_lines(
     text: &[u8],
     string_var: Option<&str>,
@@ -4312,8 +4200,7 @@ pub(crate) fn wrapped_literal(text: &[u8], opener: &str, closer: &str) -> Option
     Some(lines)
 }
 
-/// Twin of `unit_reconstruct._run_pool_lines`: dead
-/// statements pooling a span's whole literal run.
+/// Dead statements pooling a span's whole literal run.
 pub fn run_pool_lines(ctx: &SpanCtx) -> Option<Vec<String>> {
     // TPC gives up on a statement part after about 800 of these.
     if ctx.compose && ctx.run_order.len() > 700 {
@@ -4356,1153 +4243,4 @@ pub fn run_pool_lines(ctx: &SpanCtx) -> Option<Vec<String>> {
         lines.extend(wrapped);
     }
     Some(lines)
-}
-
-/// Test-only probes: one per twin, converting a live ctx per
-/// call (the S1a differential style).
-#[cfg(feature = "python")]
-pub mod probe {
-    use super::*;
-
-    #[pyfunction]
-    fn h_param_slot_name(index: i64) -> String {
-        param_slot_name(index)
-    }
-
-    #[pyfunction]
-    fn h_far_param_name(
-        ctx: &Bound<PyAny>,
-        depth: i64,
-    ) -> PyResult<Option<String>> {
-        let ctx = span_ctx_from_py(ctx)?;
-        Ok(far_param_name(&ctx, depth))
-    }
-
-    #[pyfunction]
-    fn h_var_text(
-        ctx: &Bound<PyAny>,
-        offset: i64,
-        entry: (String, String),
-    ) -> PyResult<String> {
-        let ctx = span_ctx_from_py(ctx)?;
-        Ok(var_text(&ctx, offset, &entry))
-    }
-
-    #[pyfunction]
-    fn h_value_param(
-        ctx: &Bound<PyAny>,
-        depth: i64,
-    ) -> PyResult<Option<(String, (i64, i64, bool, String, Option<i64>, bool, bool))>> {
-        let ctx = span_ctx_from_py(ctx)?;
-        Ok(value_param(&ctx, depth).map(|(name, slot)| {
-            (
-                name,
-                (
-                    slot.offset,
-                    slot.size,
-                    slot.is_var,
-                    slot.typename,
-                    slot.capacity,
-                    slot.is_link,
-                    slot.is_result,
-                ),
-            )
-        }))
-    }
-
-    #[pyfunction]
-    fn h_ctx_ret_of(
-        ctx: &Bound<PyAny>,
-    ) -> PyResult<(Vec<(i64, i64)>, Vec<(i64, i64)>)> {
-        let mut ctx = span_ctx_from_py(ctx)?;
-        let got = ctx_ret_of(&mut ctx);
-        let memo: Vec<(i64, i64)> = ctx
-            .ret_of_memo
-            .as_ref()
-            .unwrap()
-            .iter()
-            .map(|(k, v)| (*k, *v))
-            .collect();
-        Ok((got.into_iter().collect(), memo))
-    }
-
-    #[pyfunction]
-    fn h_ctx_span_set(ctx: &Bound<PyAny>) -> PyResult<(Vec<i64>, Vec<i64>)> {
-        let mut ctx = span_ctx_from_py(ctx)?;
-        let got = ctx_span_set(&mut ctx);
-        let mut items: Vec<i64> = got.into_iter().collect();
-        items.sort();
-        let mut memo: Vec<i64> = ctx
-            .span_set_memo
-            .as_ref()
-            .unwrap()
-            .iter()
-            .copied()
-            .collect();
-        memo.sort();
-        Ok((items, memo))
-    }
-
-    #[pyfunction]
-    fn h_real_helper(
-        ctx: &Bound<PyAny>,
-        row: (i64, Vec<u8>, String, String, bool, Option<i64>, Option<(i64, i64)>, i64),
-    ) -> PyResult<Option<String>> {
-        let ctx = span_ctx_from_py(ctx)?;
-        let ins = MInsn {
-            addr: row.0,
-            raw: row.1,
-            mnemonic: row.2,
-            op_str: row.3,
-            reloc: row.4,
-            branch_target: row.5,
-            far_call: row.6,
-            id: row.7,
-            original: None,
-        };
-        Ok(real_helper(&ctx, &ins))
-    }
-
-    #[pyfunction]
-    fn h_fed_numer_text(
-        ctx: &Bound<PyAny>,
-        limit: i64,
-        is_var: bool,
-        addend: i64,
-    ) -> PyResult<Option<String>> {
-        let ctx = span_ctx_from_py(ctx)?;
-        Ok(fed_numer_text(&ctx, limit, is_var, addend))
-    }
-
-    #[pyfunction]
-    fn h_record_name(
-        ctx: &Bound<PyAny>,
-        base: i64,
-    ) -> PyResult<Option<String>> {
-        let ctx = span_ctx_from_py(ctx)?;
-        Ok(record_name(&ctx, base))
-    }
-
-    #[pyfunction]
-    fn h_text_file_name(
-        ctx: &Bound<PyAny>,
-        file_off: i64,
-    ) -> PyResult<Option<String>> {
-        let ctx = span_ctx_from_py(ctx)?;
-        Ok(text_file_name(&ctx, file_off))
-    }
-
-    #[pyfunction]
-    fn h_untyped_file_name(
-        ctx: &Bound<PyAny>,
-        file_off: i64,
-    ) -> PyResult<Option<String>> {
-        let ctx = span_ctx_from_py(ctx)?;
-        Ok(untyped_file_name(&ctx, file_off))
-    }
-
-    #[pyfunction]
-    fn h_far_string_param(
-        ctx: &Bound<PyAny>,
-        depth: i64,
-        var_only: bool,
-    ) -> PyResult<Option<String>> {
-        let ctx = span_ctx_from_py(ctx)?;
-        Ok(far_string_param(&ctx, depth, var_only))
-    }
-
-    #[pyfunction]
-    fn h_counter_kind(
-        ctx: &Bound<PyAny>,
-        counter: (String, String, i64, i64),
-    ) -> PyResult<Option<String>> {
-        let ctx = span_ctx_from_py(ctx)?;
-        Ok(counter_kind(&ctx, &counter.0, &counter.1, counter.2))
-    }
-
-    #[pyfunction]
-    fn h_move_buf_text(
-        ctx: &Bound<PyAny>,
-        buf_kind: &str,
-        target: &Bound<PyAny>,
-    ) -> PyResult<Option<String>> {
-        let ctx = span_ctx_from_py(ctx)?;
-        if buf_kind == "abs" {
-            // Only the abs arm unpacks (and formats) the
-            // target; every other shape declines silently.
-            // Only the segment's `:X` format can fail (the
-            // offset renders through `{}`): str/float fail
-            // with ValueError, anything else with TypeError.
-            if let Ok(tuple) = target.cast::<pyo3::types::PyTuple>() {
-                use crate::span::ProbeArgsError;
-                crate::span::check_probe_arity(tuple.len(), 2)?;
-                let seg = tuple.get_item(0)?;
-                let (segment, offset) = if let Ok(seg) = seg.extract::<i64>() {
-                    (Ok(seg), tuple.get_item(1)?.str()?.to_string())
-                } else if seg.is_instance_of::<pyo3::types::PyString>()
-                    || seg.is_instance_of::<pyo3::types::PyFloat>()
-                {
-                    (Err(ProbeArgsError::Value), String::new())
-                } else {
-                    (Err(ProbeArgsError::Type), String::new())
-                };
-                return Ok(move_buf_probe(&ctx, buf_kind, BufferProbeInput::Tuple(tuple.len(), segment, offset))?);
-            }
-            return Ok(move_buf_probe(&ctx, buf_kind, BufferProbeInput::Unsupported)?);
-        }
-        let input = target.extract::<i64>().map_or(BufferProbeInput::Unsupported, BufferProbeInput::Integer);
-        Ok(move_buf_probe(&ctx, buf_kind, input)?)
-    }
-
-    #[pyfunction]
-    fn h_deep_scaled_index(
-        rows: &Bound<PyAny>,
-        pos: i64,
-        scope: Option<String>,
-    ) -> PyResult<Option<((Option<String>, String, i64), i64, i64)>> {
-        let insns = insns_from_rows(rows)?;
-        crate::s1b::check_pos_lo(insns.len() as i64, pos)?;
-        Ok(deep_scaled_index(&insns, pos, scope).map(
-            |((scope, space, ident), factor, cursor)| {
-                ((scope, space.to_string(), ident), factor, cursor)
-            },
-        ))
-    }
-
-    #[pyfunction]
-    fn h_real_literal(raw: Vec<u8>) -> PyResult<String> {
-        if raw.is_empty() {
-            // Crash-class parity: the original indexes raw[0].
-            return Err(pyo3::exceptions::PyIndexError::new_err(
-                "index out of range",
-            ));
-        }
-        Ok(real_literal(&raw))
-    }
-
-    #[pyfunction]
-    fn h_pas_string_literal(text: Vec<u8>) -> String {
-        pas_string_literal(&text)
-    }
-
-    #[pyfunction]
-    fn h_array_element(
-        ctx: &Bound<PyAny>,
-        offset: i64,
-    ) -> PyResult<Option<(String, i64)>> {
-        let ctx = span_ctx_from_py(ctx)?;
-        Ok(array_element(&ctx.arrays, offset))
-    }
-
-    #[pyfunction]
-    fn h_own_name(ctx: &Bound<PyAny>, target: i64) -> PyResult<String> {
-        let ctx = span_ctx_from_py(ctx)?;
-        Ok(own_name(&ctx, target))
-    }
-
-    #[pyfunction]
-    fn h_byte_target(
-        ctx: &Bound<PyAny>,
-        offset: i64,
-    ) -> PyResult<Option<String>> {
-        let ctx = span_ctx_from_py(ctx)?;
-        Ok(byte_target(&ctx, offset))
-    }
-
-    #[pyfunction]
-    fn h_widen_name(
-        ctx: &Bound<PyAny>,
-        parsed: (String, i64),
-        kinds: Vec<String>,
-    ) -> PyResult<Option<String>> {
-        let ctx = span_ctx_from_py(ctx)?;
-        let kinds: Vec<&str> =
-            kinds.iter().map(|k| k.as_str()).collect();
-        Ok(widen_name(&ctx, &parsed.0, parsed.1, &kinds))
-    }
-
-    #[pyfunction]
-    fn h_ifield_kind(
-        ctx: &Bound<PyAny>,
-        part: &Bound<PyAny>,
-    ) -> PyResult<Option<String>> {
-        let ctx = span_ctx_from_py(ctx)?;
-        let items: Vec<Bound<PyAny>> = part.extract()?;
-        crate::span::check_probe_arity(items.len(), 5)?;
-        let factor: i64 = items[2].extract()?;
-        let disp: i64 = items[3].extract()?;
-        let width: i64 = items[4].extract()?;
-        Ok(ifield_kind(&ctx, factor, disp, width))
-    }
-
-    #[pyfunction]
-    fn h_word_ref_entry(
-        ctx: &Bound<PyAny>,
-        tag: &Bound<PyAny>,
-        val: i64,
-    ) -> PyResult<Option<(String, String)>> {
-        let ctx = span_ctx_from_py(ctx)?;
-        // Only strings matter to the resolver. Keep integer tags as integers
-        // and let any other unsupported value use the same miss path.
-        let tag = if let Ok(tag) = tag.extract::<String>() {
-            crate::span::Val::Str(tag)
-        } else if tag.is_instance_of::<pyo3::types::PyInt>() {
-            tag.extract::<i64>().map_or(crate::span::Val::None, crate::span::Val::Int)
-        } else {
-            crate::span::Val::None
-        };
-        Ok(word_ref_entry_with_tag(&ctx, &tag, val))
-    }
-
-    #[pyfunction]
-    fn h_real_const(
-        rows: &Bound<PyAny>,
-        pos: i64,
-        regs: (i64, i64, i64),
-    ) -> PyResult<Option<(String, i64)>> {
-        let insns = insns_from_rows(rows)?;
-        crate::s1b::check_pos_lo(insns.len() as i64, pos)?;
-        Ok(real_const(&insns, pos, regs))
-    }
-
-    #[pyfunction]
-    fn h_real_reg_leaf(
-        rows: &Bound<PyAny>,
-        pos: i64,
-        regs: (i64, i64, i64),
-        ctx: &Bound<PyAny>,
-    ) -> PyResult<Option<(String, i64)>> {
-        let insns = insns_from_rows(rows)?;
-        crate::s1b::check_pos_lo(insns.len() as i64, pos)?;
-        let ctx = span_ctx_from_py(ctx)?;
-        Ok(real_reg_leaf(&ctx, &insns, pos, regs))
-    }
-
-    #[pyfunction]
-    fn h_record_field_at(
-        ctx: &Bound<PyAny>,
-        addr: i64,
-    ) -> PyResult<Option<(String, String, Option<i64>)>> {
-        let ctx = span_ctx_from_py(ctx)?;
-        Ok(record_field_at(&ctx, addr))
-    }
-
-    #[pyfunction]
-    fn h_frame_array_element(
-        ctx: &Bound<PyAny>,
-        folded: i64,
-        stride: i64,
-        counter: (String, i64),
-    ) -> PyResult<Option<String>> {
-        let ctx = span_ctx_from_py(ctx)?;
-        Ok(frame_array_element(
-            &ctx,
-            folded,
-            stride,
-            &counter.0,
-            counter.1,
-        ))
-    }
-
-    #[pyfunction]
-    fn h_call_args_text(
-        rows: &Bound<PyAny>,
-        declarable: Vec<(i64, i64, bool, String, Option<i64>, bool, bool)>,
-        raw_args: Vec<(String, i64, i64)>,
-        ctx: &Bound<PyAny>,
-        order: Vec<i64>,
-    ) -> PyResult<(Option<Vec<String>>, Vec<i64>, Vec<bool>)> {
-        let insns = insns_from_rows(rows)?;
-        let ctx = span_ctx_from_py(ctx)?;
-        let declarable: Vec<ParamSlotMirror> = declarable
-            .iter()
-            .map(|s| ParamSlotMirror {
-                offset: s.0,
-                size: s.1,
-                is_var: s.2,
-                typename: s.3.clone(),
-                capacity: s.4,
-                is_link: s.5,
-                is_result: s.6,
-            })
-            .collect();
-        let refs: Vec<(&str, i64, i64)> = raw_args
-            .iter()
-            .map(|(k, p, s)| (k.as_str(), *p, *s))
-            .collect();
-        let mut order = order;
-        let mut vrelax = Vec::new();
-        let texts = call_args_text(
-            &insns,
-            &declarable,
-            &refs,
-            &ctx.variables,
-            &ctx.record_text,
-            &ctx.prefix,
-            &mut order,
-            &ctx.frame_locals,
-            &ctx.slots,
-            &ctx.table_layouts,
-            &ctx.frame_caps,
-            &ctx.string_caps,
-            &mut vrelax,
-        );
-        Ok((texts, order, vrelax))
-    }
-
-    #[pyfunction]
-    fn h_record_field_ref(
-        ctx: &Bound<PyAny>,
-        counter: &str,
-        factor: i64,
-        field_addr: i64,
-        width: i64,
-    ) -> PyResult<Option<String>> {
-        let ctx = span_ctx_from_py(ctx)?;
-        Ok(record_field_ref(&ctx, counter, factor, field_addr, width))
-    }
-
-    /// Unpack a 6-tuple table part (tag ignored, the rest
-    /// typed), with unpack-arity parity.
-    fn table_part(
-        part: &Bound<PyAny>,
-    ) -> PyResult<(String, i64, i64, i64, i64)> {
-        let items: Vec<Bound<PyAny>> = part.extract()?;
-        crate::span::check_probe_arity(items.len(), 6)?;
-        Ok((
-            items[1].extract()?,
-            items[2].extract()?,
-            items[3].extract()?,
-            items[4].extract()?,
-            items[5].extract()?,
-        ))
-    }
-
-    #[pyfunction]
-    fn h_word_table_text(
-        ctx: &Bound<PyAny>,
-        part: &Bound<PyAny>,
-    ) -> PyResult<Option<(String, String)>> {
-        let ctx = span_ctx_from_py(ctx)?;
-        let (space, ident, adjust, factor, base) = table_part(part)?;
-        Ok(word_table_text(&ctx, &space, ident, adjust, factor, base))
-    }
-
-    #[pyfunction]
-    fn h_ptr_table_field(
-        ctx: &Bound<PyAny>,
-        part: &Bound<PyAny>,
-    ) -> PyResult<Option<(String, String, Option<i64>)>> {
-        let ctx = span_ctx_from_py(ctx)?;
-        let items: Vec<Bound<PyAny>> = part.extract()?;
-        if !has_pointer_table_field(items.len()) {
-            return Ok(None);
-        }
-        let space: String = items[1].extract()?;
-        let ident: i64 = items[2].extract()?;
-        let adjust: i64 = items[3].extract()?;
-        let factor: i64 = items[4].extract()?;
-        let base: i64 = items[5].extract()?;
-        let field: i64 = items[6].extract()?;
-        Ok(ptr_table_field(
-            &ctx, &space, ident, adjust, factor, base, field,
-        ))
-    }
-
-    #[pyfunction]
-    fn h_table_source_text(
-        ctx: &Bound<PyAny>,
-        part: &Bound<PyAny>,
-        capacity: Option<i64>,
-    ) -> PyResult<Option<String>> {
-        let ctx = span_ctx_from_py(ctx)?;
-        let (space, ident, adjust, factor, base) = table_part(part)?;
-        Ok(table_source_text(
-            &ctx, &space, ident, adjust, factor, base, capacity,
-        ))
-    }
-
-    #[pyfunction]
-    fn h_trunccall_at(
-        rows: &Bound<PyAny>,
-        pos: i64,
-        text: &str,
-        ctx: &Bound<PyAny>,
-    ) -> PyResult<Option<(String, i64, Option<String>)>> {
-        let insns = insns_from_rows(rows)?;
-        crate::s1b::check_pos_lo(insns.len() as i64, pos)?;
-        let mut ctx = span_ctx_from_py(ctx)?;
-        let span_set = ctx_span_set(&mut ctx);
-        let ret_of = ctx_ret_of(&mut ctx);
-        Ok(trunccall_at(&ctx, &insns, pos, text, &span_set, &ret_of))
-    }
-
-    /// Convert a live ctx's helpers to the name map the Real
-    /// twins consult (the engine caches this per span).
-    fn helper_names_of(ctx: &SpanCtx) -> HashMap<i64, String> {
-        let mut out = HashMap::with_capacity(ctx.helpers.len());
-        for (off, shape) in ctx.helpers.iter() {
-            out.insert(*off, shape.name.clone());
-        }
-        out
-    }
-
-    /// Parse a counter tuple (flat or nested ifield part).
-    fn counter_from_py(obj: &Bound<PyAny>) -> PyResult<IfieldCounter> {
-        let items: Vec<Bound<PyAny>> = obj.extract()?;
-        if items.is_empty() {
-            return Err(pyo3::exceptions::PyIndexError::new_err(
-                "empty counter",
-            ));
-        }
-        let tag: String = items[0].extract()?;
-        if tag == "ifield" {
-            return Ok(IfieldCounter::Nested(Box::new(part_from_py(obj)?)));
-        }
-        crate::span::check_probe_arity(items.len(), 4)?;
-        Ok(IfieldCounter::Flat(
-            tag,
-            items[1].extract()?,
-            items[2].extract()?,
-            items[3].extract()?,
-        ))
-    }
-
-    /// Parse an ("ifield", counter, factor, disp, width) part.
-    fn part_from_py(obj: &Bound<PyAny>) -> PyResult<IfieldPart> {
-        let items: Vec<Bound<PyAny>> = obj.extract()?;
-        crate::span::check_probe_arity(items.len(), 5)?;
-        Ok(IfieldPart {
-            counter: counter_from_py(&items[1])?,
-            factor: items[2].extract()?,
-            disp: items[3].extract()?,
-            width: items[4].extract()?,
-        })
-    }
-
-    #[pyfunction]
-    fn h_ifield_counter_text(
-        ctx: &Bound<PyAny>,
-        counter: &Bound<PyAny>,
-    ) -> PyResult<Option<String>> {
-        let ctx = span_ctx_from_py(ctx)?;
-        let counter = counter_from_py(counter)?;
-        Ok(ifield_counter_text(&ctx, &counter))
-    }
-
-    #[pyfunction]
-    fn h_indexed_field_text(
-        ctx: &Bound<PyAny>,
-        part: &Bound<PyAny>,
-    ) -> PyResult<Option<String>> {
-        let ctx = span_ctx_from_py(ctx)?;
-        let part = part_from_py(part)?;
-        Ok(indexed_field_text(&ctx, &part))
-    }
-
-    #[pyfunction]
-    fn h_real_second(
-        rows: &Bound<PyAny>,
-        pos: i64,
-        ctx: &Bound<PyAny>,
-    ) -> PyResult<Option<(String, i64)>> {
-        let insns = insns_from_rows(rows)?;
-        crate::s1b::check_pos_lo(insns.len() as i64, pos)?;
-        let ctx = span_ctx_from_py(ctx)?;
-        Ok(real_second(&ctx, &insns, pos))
-    }
-
-    #[pyfunction]
-    fn h_word_ref_text(
-        ctx: &Bound<PyAny>,
-        tag: &str,
-        val: i64,
-        kind: &str,
-    ) -> PyResult<Option<String>> {
-        let ctx = span_ctx_from_py(ctx)?;
-        Ok(word_ref_text(&ctx, tag, val, kind))
-    }
-
-    #[pyfunction]
-    fn h_ptr_table_text(
-        ctx: &Bound<PyAny>,
-        part: &Bound<PyAny>,
-        capacity: Option<i64>,
-    ) -> PyResult<Option<String>> {
-        let ctx = span_ctx_from_py(ctx)?;
-        let items: Vec<Bound<PyAny>> = part.extract()?;
-        if items.len() < 7 {
-            return Ok(None);
-        }
-        Ok(ptr_table_text(
-            &ctx,
-            items[1].extract()?,
-            items[2].extract()?,
-            items[3].extract()?,
-            items[4].extract()?,
-            items[5].extract()?,
-            items[6].extract()?,
-            capacity,
-        ))
-    }
-
-    #[pyfunction]
-    fn h_table_field_text(
-        ctx: &Bound<PyAny>,
-        group: &Bound<PyAny>,
-    ) -> PyResult<Option<String>> {
-        let ctx = span_ctx_from_py(ctx)?;
-        let items: Vec<Bound<PyAny>> = group.extract()?;
-        crate::span::check_probe_arity(items.len(), 9)?;
-        let addbase: Option<i64> = items[5].extract()?;
-        let explicit: bool = items[8].is_truthy()?;
-        Ok(table_field_text(
-            &ctx,
-            items[1].extract()?,
-            items[2].extract()?,
-            items[3].extract()?,
-            items[4].extract()?,
-            addbase,
-            items[6].extract()?,
-            items[7].extract()?,
-            explicit,
-        ))
-    }
-
-    #[pyfunction]
-    fn h_word_signed_text(
-        ctx: &Bound<PyAny>,
-        tag: &str,
-        val: i64,
-        kind: &str,
-    ) -> PyResult<Option<String>> {
-        let ctx = span_ctx_from_py(ctx)?;
-        Ok(word_signed_text(&ctx, tag, val, kind))
-    }
-
-    #[pyfunction]
-    fn h_call_fed_leaf(
-        rows: &Bound<PyAny>,
-        pos: i64,
-        ctx: &Bound<PyAny>,
-    ) -> PyResult<(Option<(String, String, i64)>, Vec<bool>)> {
-        let insns = insns_from_rows(rows)?;
-        crate::s1b::check_pos(insns.len() as i64, pos)?;
-        let mut ctx = span_ctx_from_py(ctx)?;
-        let got = call_fed_leaf(&mut ctx, &insns, pos);
-        Ok((got, ctx.vrelax.clone()))
-    }
-
-    #[pyfunction]
-    fn h_int_leaf_load(
-        rows: &Bound<PyAny>,
-        pos: i64,
-        ctx: &Bound<PyAny>,
-    ) -> PyResult<(Option<(String, String, i64)>, Vec<bool>)> {
-        let insns = insns_from_rows(rows)?;
-        crate::s1b::check_pos_lo(insns.len() as i64, pos)?;
-        let mut ctx = span_ctx_from_py(ctx)?;
-        let got = int_leaf_load(&mut ctx, &insns, pos);
-        Ok((got, ctx.vrelax.clone()))
-    }
-
-    #[pyfunction]
-    fn h_long_leaf(
-        rows: &Bound<PyAny>,
-        pos: i64,
-        ctx: &Bound<PyAny>,
-    ) -> PyResult<(Option<(String, String, i64)>, Vec<bool>)> {
-        let insns = insns_from_rows(rows)?;
-        crate::s1b::check_pos_lo(insns.len() as i64, pos)?;
-        let mut ctx = span_ctx_from_py(ctx)?;
-        let got = long_leaf(&mut ctx, &insns, pos);
-        Ok((got, ctx.vrelax.clone()))
-    }
-
-    #[pyfunction]
-    fn h_real_int_leaf(
-        rows: &Bound<PyAny>,
-        pos: i64,
-        ctx: &Bound<PyAny>,
-    ) -> PyResult<Option<(String, i64)>> {
-        let insns = insns_from_rows(rows)?;
-        crate::s1b::check_pos_lo(insns.len() as i64, pos)?;
-        let mut ctx = span_ctx_from_py(ctx)?;
-        Ok(real_int_leaf(&mut ctx, &insns, pos))
-    }
-
-    #[pyfunction]
-    fn h_real_parses(
-        rows: &Bound<PyAny>,
-        pos: i64,
-        ctx: &Bound<PyAny>,
-    ) -> PyResult<Vec<(String, i64, i64)>> {
-        let insns = insns_from_rows(rows)?;
-        crate::s1b::check_pos_lo(insns.len() as i64, pos)?;
-        let mut ctx = span_ctx_from_py(ctx)?;
-        let names = helper_names_of(&ctx);
-        Ok(real_parses(&mut ctx, &insns, pos, &names))
-    }
-
-    #[pyfunction]
-    fn h_real_cmp_at(
-        rows: &Bound<PyAny>,
-        pos: i64,
-        ctx: &Bound<PyAny>,
-    ) -> PyResult<Option<(String, String, String, i64, i64)>> {
-        let insns = insns_from_rows(rows)?;
-        crate::s1b::check_pos_lo(insns.len() as i64, pos)?;
-        let mut ctx = span_ctx_from_py(ctx)?;
-        let names = helper_names_of(&ctx);
-        Ok(real_cmp_at(&mut ctx, &insns, pos, &names))
-    }
-
-    #[pyfunction]
-    fn h_pool_statement_lines(
-        text: Vec<u8>,
-        string_var: Option<String>,
-    ) -> Option<Vec<String>> {
-        pool_statement_lines(&text, string_var.as_deref())
-    }
-
-    #[pyfunction]
-    fn h_run_pool_lines(ctx: &Bound<PyAny>) -> Option<Vec<String>> {
-        let ctx = span_ctx_from_py(ctx).ok()?;
-        run_pool_lines(&ctx)
-    }
-
-    #[pyfunction]
-    fn h_realtruncx_text(
-        rows: &Bound<PyAny>,
-        start: i64,
-        end: i64,
-        ctx: &Bound<PyAny>,
-    ) -> PyResult<Option<String>> {
-        let insns = insns_from_rows(rows)?;
-        let mut ctx = span_ctx_from_py(ctx)?;
-        let names = helper_names_of(&ctx);
-        Ok(realtruncx_text(&mut ctx, &insns, start, end, &names))
-    }
-
-    /// Parse one computed-group operand tuple.
-    fn operand_from_py(obj: &Bound<PyAny>) -> PyResult<ComputedOperand> {
-        let pair: (String, i64) = obj.extract()?;
-        if pair.0 == "imm" {
-            Ok(ComputedOperand::Imm(pair.1))
-        } else {
-            Ok(ComputedOperand::Var(pair.1))
-        }
-    }
-
-    /// Parse one computed-long group tuple.
-    fn computed_from_py(obj: &Bound<PyAny>) -> PyResult<ComputedGroup> {
-        let items: Vec<Bound<PyAny>> = obj.extract()?;
-        let kind: String = items[0].extract()?;
-        let width: i64 = items[items.len() - 1].extract()?;
-        let op = |i: usize| operand_from_py(&items[i]);
-        match kind.as_str() {
-            "shl" => Ok(ComputedGroup::Shl(items[1].extract()?, width)),
-            "shl4" => Ok(ComputedGroup::Shl4(items[1].extract()?, width)),
-            "inc2" => Ok(ComputedGroup::Inc2(items[1].extract()?, width)),
-            "sub" => Ok(ComputedGroup::Sub(op(1)?, op(2)?, width)),
-            "mul" => Ok(ComputedGroup::Mul(
-                op(1)?,
-                op(2)?,
-                items[3].extract()?,
-                width,
-            )),
-            "div" => Ok(ComputedGroup::Div(op(1)?, op(2)?, width)),
-            "div1" => Ok(ComputedGroup::Div1(op(1)?, op(2)?, width)),
-            "dxsub" => Ok(ComputedGroup::DxSub(op(1)?, op(2)?, op(3)?, width)),
-            "dxshl" => Ok(ComputedGroup::DxShl(op(1)?, op(2)?, op(3)?, width)),
-            "randsub" => Ok(ComputedGroup::RandSub(
-                items[1].extract()?,
-                items[2].extract()?,
-                width,
-            )),
-            "lmul" => Ok(ComputedGroup::LMul(
-                items[1].extract()?,
-                items[2].extract()?,
-                width,
-            )),
-            "add" => Ok(ComputedGroup::Add(op(1)?, op(2)?, width)),
-            "add4" => Ok(ComputedGroup::Add4(op(1)?, op(2)?, width)),
-            "incmulsub" => Ok(ComputedGroup::IncMulSub(
-                items[1].extract()?,
-                items[2].extract()?,
-                items[3].extract()?,
-                width,
-            )),
-            other => Err(pyo3::exceptions::PyValueError::new_err(
-                format!("bad computed kind {other}"),
-            )),
-        }
-    }
-
-    /// Parse one `_render_write` group tuple.
-    fn write_group_from_py(obj: &Bound<PyAny>) -> PyResult<WriteGroup> {
-        let items: Vec<Bound<PyAny>> = obj.extract()?;
-        if items.is_empty() {
-            return Err(pyo3::exceptions::PyIndexError::new_err(
-                "empty group",
-            ));
-        }
-        let kind: String = items[0].extract()?;
-        let need = |n: usize| {
-            if items.len() < n {
-                Err(pyo3::exceptions::PyIndexError::new_err(
-                    "short group",
-                ))
-            } else {
-                Ok(())
-            }
-        };
-        let opt_width = |i: usize| {
-            if items.len() > i {
-                items[i].extract::<i64>()
-            } else {
-                Ok(0)
-            }
-        };
-        match kind.as_str() {
-            "str" => {
-                need(3)?;
-                Ok(WriteGroup::Str(items[1].extract()?, items[2].extract()?))
-            }
-            "farstr" => {
-                need(8)?;
-                Ok(WriteGroup::FarStr {
-                    space: items[1].extract()?,
-                    ident: items[2].extract()?,
-                    adjust: items[3].extract()?,
-                    factor: items[4].extract()?,
-                    base: items[5].extract()?,
-                    field: items[6].extract()?,
-                    width: items[7].extract()?,
-                })
-            }
-            "long" => {
-                need(2)?;
-                Ok(WriteGroup::Long(items[1].extract()?, opt_width(2)?))
-            }
-            "realtrunc" => {
-                need(5)?;
-                let source: Vec<Bound<PyAny>> = items[1].extract()?;
-                Ok(WriteGroup::RealTrunc {
-                    source_tag: source[0].extract()?,
-                    source_val: source[1].extract()?,
-                    operator: items[2].extract()?,
-                    raw: items[3].extract::<Vec<u8>>()?,
-                    width: items[4].extract()?,
-                })
-            }
-            "realtruncx" => {
-                need(4)?;
-                Ok(WriteGroup::RealTruncX(
-                    items[1].extract()?,
-                    items[2].extract()?,
-                    items[3].extract()?,
-                ))
-            }
-            "wordlong" => {
-                need(2)?;
-                Ok(WriteGroup::WordLong(items[1].extract()?, opt_width(2)?))
-            }
-            "wordlocal" => {
-                need(2)?;
-                Ok(WriteGroup::WordLocal(items[1].extract()?, opt_width(2)?))
-            }
-            "bytelong" => {
-                need(3)?;
-                Ok(WriteGroup::ByteLong(
-                    items[1].extract()?,
-                    items[2].extract()?,
-                    opt_width(3)?,
-                ))
-            }
-            "cbw" => {
-                need(2)?;
-                Ok(WriteGroup::Cbw(items[1].extract()?, opt_width(2)?))
-            }
-            "llocal" => {
-                need(2)?;
-                let extra = items.len() > 2 && items[2].is_truthy()?;
-                Ok(WriteGroup::LLocal(items[1].extract()?, extra))
-            }
-            "sub" | "mul" | "shl" | "add" | "add4" | "shl4" | "inc2"
-            | "div" | "div1" | "lmul" | "dxsub" | "dxshl" | "randsub"
-            | "incmulsub" => Ok(WriteGroup::Computed(computed_from_py(obj)?)),
-            "wordcall" => {
-                need(4)?;
-                let raw: Vec<(String, i64, i64)> = items[2].extract()?;
-                Ok(WriteGroup::WordCall {
-                    target: items[1].extract()?,
-                    raw_args: raw,
-                    width: items[3].extract()?,
-                })
-            }
-            "table" => {
-                let (space, ident, adjust, factor, base) = table_part(obj)?;
-                Ok(WriteGroup::Table(space, ident, adjust, factor, base))
-            }
-            "farparam" => {
-                need(2)?;
-                Ok(WriteGroup::FarParam(items[1].extract()?))
-            }
-            "tablefield" => {
-                if items.len() != 9 {
-                    return Err(pyo3::exceptions::PyValueError::new_err(
-                        "bad tablefield group",
-                    ));
-                }
-                Ok(WriteGroup::TableField {
-                    space: items[1].extract()?,
-                    ident: items[2].extract()?,
-                    adjust: items[3].extract()?,
-                    factor: items[4].extract()?,
-                    addbase: items[5].extract()?,
-                    fd: items[6].extract()?,
-                    width: items[7].extract()?,
-                    explicit: items[8].is_truthy()?,
-                })
-            }
-            "recfield" => {
-                if items.len() != 5 {
-                    return Err(pyo3::exceptions::PyValueError::new_err(
-                        "bad recfield group",
-                    ));
-                }
-                Ok(WriteGroup::RecField {
-                    signed: items[1].is_truthy()?,
-                    part: part_from_py(&items[2])?,
-                    mult: items[3].extract()?,
-                    width: items[4].extract()?,
-                })
-            }
-            "char" => {
-                need(2)?;
-                let byte: i64 = items[1].extract()?;
-                if !(0..256).contains(&byte) {
-                    return Err(pyo3::exceptions::PyValueError::new_err(
-                        "bad char byte",
-                    ));
-                }
-                Ok(WriteGroup::Char(byte as u8))
-            }
-            "charat" => {
-                if items.len() != 4 {
-                    return Err(pyo3::exceptions::PyValueError::new_err(
-                        "bad charat group",
-                    ));
-                }
-                Ok(WriteGroup::CharAt(
-                    items[1].extract()?,
-                    items[2].extract()?,
-                    items[3].extract()?,
-                ))
-            }
-            _ => Ok(WriteGroup::Unknown),
-        }
-    }
-
-    #[pyfunction]
-    fn h_computed_text(
-        group: &Bound<PyAny>,
-        ctx: &Bound<PyAny>,
-    ) -> PyResult<Option<(String, Option<i64>)>> {
-        let ctx = span_ctx_from_py(ctx)?;
-        let group = computed_from_py(group)?;
-        let mut names = IndexMap::with_capacity(ctx.variables.len());
-        for (off, (name, kind)) in ctx.variables.iter() {
-            names.insert(
-                *off,
-                (format!("{}{}", ctx.prefix, name), kind.clone()),
-            );
-        }
-        Ok(computed_text(&group, &names))
-    }
-
-    #[pyfunction]
-    fn h_render_write(
-        ctx: &Bound<PyAny>,
-        file_off: i64,
-        groups: Vec<Bound<PyAny>>,
-        is_writeln: bool,
-        rows: &Bound<PyAny>,
-        order: Vec<i64>,
-    ) -> PyResult<(Option<Vec<String>>, Vec<i64>, Vec<bool>)> {
-        let py = ctx.py();
-        let insns = insns_from_rows(rows)?;
-        let mut ctx = span_ctx_from_py(ctx)?;
-        let names = helper_names_of(&ctx);
-        let parsed: Vec<WriteGroup> = groups
-            .iter()
-            .map(write_group_from_py)
-            .collect::<PyResult<_>>()?;
-        let standard = py
-            .import("tpdecomp.reconstruct")?
-            .getattr("STANDARD_FILES")?;
-        let standard_files: HashSet<i64> = standard
-            .try_iter()?
-            .map(|v| v?.extract::<i64>())
-            .collect::<PyResult<_>>()?;
-        let mut order = order;
-        let got = render_write(
-            &mut ctx,
-            file_off,
-            &parsed,
-            is_writeln,
-            &insns,
-            &mut order,
-            &standard_files,
-            &names,
-        );
-        Ok((got, order, ctx.vrelax.clone()))
-    }
-
-    #[pyfunction]
-    #[allow(clippy::too_many_arguments)]
-    fn h_param_arg_text(
-        rows: &Bound<PyAny>,
-        pos: i64,
-        slot: (i64, i64, bool, String, Option<i64>, bool, bool),
-        ctx: &Bound<PyAny>,
-        order: Vec<i64>,
-        maps_on: bool,
-        own_on: bool,
-        sink_on: bool,
-        vsink_on: bool,
-        temps_on: bool,
-    ) -> PyResult<(
-        Option<String>,
-        Vec<i64>,
-        Option<Vec<bool>>,
-        Option<Vec<(String, i64, String)>>,
-    )> {
-        let insns = insns_from_rows(rows)?;
-        let total = insns.len() as i64;
-        if pos < -total || pos >= total {
-            return Err(pyo3::exceptions::PyIndexError::new_err(
-                "position out of range",
-            ));
-        }
-        let ctx = span_ctx_from_py(ctx)?;
-        let slot = ParamSlotMirror {
-            offset: slot.0,
-            size: slot.1,
-            is_var: slot.2,
-            typename: slot.3,
-            capacity: slot.4,
-            is_link: slot.5,
-            is_result: slot.6,
-        };
-        let mut order = order;
-        let mut sink_vec = Vec::new();
-        let mut vsink_vec = Vec::new();
-        let text = param_arg_text(
-            &insns,
-            pos,
-            &slot,
-            &ctx.variables,
-            &ctx.record_text,
-            &ctx.prefix,
-            &mut order,
-            maps_on.then_some(&ctx.frame_locals),
-            if own_on { &ctx.slots } else { &[] },
-            maps_on.then_some(&ctx.table_layouts),
-            maps_on.then_some(&ctx.frame_caps),
-            maps_on.then_some(&ctx.string_caps),
-            sink_on.then_some(&mut sink_vec),
-            vsink_on.then_some(&mut vsink_vec),
-            temps_on.then_some(&ctx.param_temps),
-        );
-        let votes: Vec<(String, i64, String)> = vsink_vec
-            .iter()
-            .map(|vote| match vote {
-                crate::s1b::VsinkVote::Var(off, kind) => {
-                    ("var".to_string(), *off, kind.clone())
-                }
-                // Only _record_slot_vote casts slot votes;
-                // this twin purely appends var votes.
-                crate::s1b::VsinkVote::Slot(..) => {
-                    unreachable!("slot vote from param_arg_text")
-                }
-            })
-            .collect();
-        Ok((
-            text,
-            order,
-            sink_on.then_some(sink_vec),
-            vsink_on.then_some(votes),
-        ))
-    }
-
-    #[pyfunction]
-    fn h_char_src_text(
-        ctx: &Bound<PyAny>,
-        space: &str,
-        ident: i64,
-        adjust: i64,
-        index: Option<i64>,
-    ) -> PyResult<Option<String>> {
-        let ctx = span_ctx_from_py(ctx)?;
-        Ok(char_src_text(&ctx, space, ident, adjust, index))
-    }
-
-    pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-        m.add_function(wrap_pyfunction!(h_param_slot_name, m)?)?;
-        m.add_function(wrap_pyfunction!(h_far_param_name, m)?)?;
-        m.add_function(wrap_pyfunction!(h_var_text, m)?)?;
-        m.add_function(wrap_pyfunction!(h_value_param, m)?)?;
-        m.add_function(wrap_pyfunction!(h_ctx_ret_of, m)?)?;
-        m.add_function(wrap_pyfunction!(h_ctx_span_set, m)?)?;
-        m.add_function(wrap_pyfunction!(h_real_helper, m)?)?;
-        m.add_function(wrap_pyfunction!(h_fed_numer_text, m)?)?;
-        m.add_function(wrap_pyfunction!(h_record_name, m)?)?;
-        m.add_function(wrap_pyfunction!(h_text_file_name, m)?)?;
-        m.add_function(wrap_pyfunction!(h_untyped_file_name, m)?)?;
-        m.add_function(wrap_pyfunction!(h_far_string_param, m)?)?;
-        m.add_function(wrap_pyfunction!(h_counter_kind, m)?)?;
-        m.add_function(wrap_pyfunction!(h_move_buf_text, m)?)?;
-        m.add_function(wrap_pyfunction!(h_deep_scaled_index, m)?)?;
-        m.add_function(wrap_pyfunction!(h_real_literal, m)?)?;
-        m.add_function(wrap_pyfunction!(h_char_src_text, m)?)?;
-        m.add_function(wrap_pyfunction!(h_pas_string_literal, m)?)?;
-        m.add_function(wrap_pyfunction!(h_param_arg_text, m)?)?;
-        m.add_function(wrap_pyfunction!(h_array_element, m)?)?;
-        m.add_function(wrap_pyfunction!(h_own_name, m)?)?;
-        m.add_function(wrap_pyfunction!(h_byte_target, m)?)?;
-        m.add_function(wrap_pyfunction!(h_widen_name, m)?)?;
-        m.add_function(wrap_pyfunction!(h_ifield_kind, m)?)?;
-        m.add_function(wrap_pyfunction!(h_word_ref_entry, m)?)?;
-        m.add_function(wrap_pyfunction!(h_real_const, m)?)?;
-        m.add_function(wrap_pyfunction!(h_real_reg_leaf, m)?)?;
-        m.add_function(wrap_pyfunction!(h_record_field_at, m)?)?;
-        m.add_function(wrap_pyfunction!(h_frame_array_element, m)?)?;
-        m.add_function(wrap_pyfunction!(h_call_args_text, m)?)?;
-        m.add_function(wrap_pyfunction!(h_record_field_ref, m)?)?;
-        m.add_function(wrap_pyfunction!(h_word_table_text, m)?)?;
-        m.add_function(wrap_pyfunction!(h_ptr_table_field, m)?)?;
-        m.add_function(wrap_pyfunction!(h_table_source_text, m)?)?;
-        m.add_function(wrap_pyfunction!(h_trunccall_at, m)?)?;
-        m.add_function(wrap_pyfunction!(h_ifield_counter_text, m)?)?;
-        m.add_function(wrap_pyfunction!(h_indexed_field_text, m)?)?;
-        m.add_function(wrap_pyfunction!(h_real_second, m)?)?;
-        m.add_function(wrap_pyfunction!(h_word_ref_text, m)?)?;
-        m.add_function(wrap_pyfunction!(h_ptr_table_text, m)?)?;
-        m.add_function(wrap_pyfunction!(h_table_field_text, m)?)?;
-        m.add_function(wrap_pyfunction!(h_word_signed_text, m)?)?;
-        m.add_function(wrap_pyfunction!(h_call_fed_leaf, m)?)?;
-        m.add_function(wrap_pyfunction!(h_int_leaf_load, m)?)?;
-        m.add_function(wrap_pyfunction!(h_long_leaf, m)?)?;
-        m.add_function(wrap_pyfunction!(h_real_int_leaf, m)?)?;
-        m.add_function(wrap_pyfunction!(h_real_parses, m)?)?;
-        m.add_function(wrap_pyfunction!(h_real_cmp_at, m)?)?;
-        m.add_function(wrap_pyfunction!(h_pool_statement_lines, m)?)?;
-        m.add_function(wrap_pyfunction!(h_run_pool_lines, m)?)?;
-        m.add_function(wrap_pyfunction!(h_realtruncx_text, m)?)?;
-        m.add_function(wrap_pyfunction!(h_computed_text, m)?)?;
-        m.add_function(wrap_pyfunction!(h_render_write, m)?)?;
-        Ok(())
-    }
 }

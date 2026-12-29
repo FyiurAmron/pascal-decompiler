@@ -38,7 +38,7 @@ pub fn access_inventory(body: &[MInsn]) -> Accesses {
 
 pub type HelperNames = HashMap<i64, String>;
 
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 #[path = "../../tests/native_helpers/param_recovery_cases.rs"]
 mod native_parameters;
 
@@ -229,7 +229,7 @@ pub(crate) fn forwarded_string_output(
     }
 }
 
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 mod forwarded_output_tests {
     use super::*;
 
@@ -984,7 +984,7 @@ pub fn recover_parameters(
     Ok((slots, reasons.join("; ")))
 }
 
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 mod unused_byte_tests {
     use super::{slot, unused_bytes};
 

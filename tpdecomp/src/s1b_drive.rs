@@ -1,8 +1,7 @@
-//! Twin of the `_span_shapes` scan driver: the row table in
-//! scan order, the `_drive_scan` loop with the soft-abort and
-//! literal-rollback wrappers, and the post-scan tail (goto-loop
-//! rewrite, forward-goto fixup, pool gate, for-closure retry,
-//! landing gate).
+//! The row table in scan order, the scan loop with its soft-abort
+//! and literal-rollback wrappers, and the post-scan tail (goto-loop
+//! rewrite, forward-goto fixup, pool gate, for-closure retry, landing
+//! gate).
 
 use crate::s1a;
 use crate::s1b::{Engine, RowVerdict};
@@ -10,7 +9,7 @@ use crate::s1b_help;
 use crate::span::has_pfx;
 use crate::x86_ids::{X86_INS_JMP, X86_INS_MOV};
 
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 #[test]
 fn shared_goto_crosses_only_complete_alternatives() {
     // Model the post-scan rows. NOPs stand for a string disjunction,
@@ -31,7 +30,7 @@ fn shared_goto_crosses_only_complete_alternatives() {
     }
 }
 
-/// The row table in scan order (`unit_reconstruct._span_shapes`).
+/// The row table in scan order.
 pub const TABLE: [&str; 162] = [
     "for_local",
     "for_byte",
@@ -200,11 +199,9 @@ pub const TABLE: [&str; 162] = [
 #[path = "s1b_const_for.rs"]
 mod const_for;
 
-/// Twin of `_drive_scan` over the row table: position-major
-/// single pass. `soft` demotes row vetoes to fall-through
-/// (`_soften_abort`); every row runs under the literal
-/// rollback (`_rolled_back`). True on a clean pass, None on
-/// abort.
+/// Scan the row table in one position-major pass. `soft` demotes
+/// row vetoes to fall-through; every row runs under the literal
+/// rollback. True on a clean pass, None on abort.
 pub fn drive_scan(engine: &mut Engine, soft: bool) -> Option<bool> {
     let count = engine.insns.len() as i64;
     let main_compose = main_compose(engine);
@@ -415,7 +412,7 @@ fn soften_abort(soft: bool, attempt: impl FnOnce() -> RowVerdict) -> RowVerdict 
     }
 }
 
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 mod native_tests {
     use super::*;
 
@@ -491,12 +488,10 @@ fn fold_loop_reset(engine: &mut Engine, body: i64, latch: i64, exit: i64) -> Opt
     Some(())
 }
 
-/// Twin of the `_span_shapes` post-scan tail: goto-loop
-/// rewrite, forward-goto fixup, stray-literal and pool
-/// gates, for-closure retry, and the landing gate. Returns
-/// None when the span keeps the OMF path; `retry` reports
-/// whether the for-closure retry fired (the caller reruns
-/// the scan with a fresh found/consumed).
+/// Goto-loop rewrite, forward-goto fixup, stray-literal and pool gates,
+/// for-closure retry, and the landing gate. Returns None when the span
+/// keeps the OMF path; `retry` reports whether the for-closure retry fired
+/// (the caller reruns the scan with a fresh found/consumed).
 pub fn tail(engine: &mut Engine) -> Option<bool> {
     use std::collections::HashSet;
     let mut starts: HashSet<i64> = HashSet::new();
@@ -876,7 +871,7 @@ pub fn tail(engine: &mut Engine) -> Option<bool> {
     Some(false)
 }
 
-/// One full `_span_shapes` scan: drive, tail, and the
+/// One full span scan: drive, tail, and the
 /// for-closure retry (fresh found/consumed/parses over the
 /// accumulated ctx). Returns the converted shapes, or None
 /// when the span keeps the OMF path.
@@ -949,134 +944,4 @@ fn restart_linked(mut engine: Engine, allow_for: bool, replaced: bool, soft: boo
     let mut next = Engine::new(engine.insns, engine.ctx, soft);
     next.standard_files = engine.standard_files;
     next
-}
-
-/// The S1 subsystem bridge: one call per span.
-#[cfg(feature = "python")]
-pub mod bridge {
-    use super::*;
-    use crate::s1b::{found_to_py, span_ctx_from_py};
-    use crate::span::insns_from_list;
-    use pyo3::prelude::*;
-    use pyo3::types::{PyDict, PyList};
-
-    /// Write the span's ctx sinks back onto the live ctx.
-    /// `replaced` mirrors the `replace(ctx, helpers={})`
-    /// copy: only the copy-local attributes (helpers,
-    /// allow_for, memos) stay out of the write-back.
-    fn write_back(
-        py: Python<'_>,
-        ctx: &Bound<PyAny>,
-        engine: &Engine,
-        replaced: bool,
-    ) -> PyResult<()> {
-        let frame_ws = ctx.getattr("frame_ws")?.cast_into::<PyList>()?;
-        for (i, value) in engine.ctx.frame_ws.iter().enumerate() {
-            if i < frame_ws.len() {
-                frame_ws.set_item(i, value)?;
-            } else {
-                frame_ws.append(value)?;
-            }
-        }
-        let param_temps = ctx.getattr("param_temps")?.cast_into::<PyDict>()?;
-        for (depth, name) in engine.ctx.param_temps.iter() {
-            param_temps.set_item(depth, name)?;
-        }
-        let chain_temps =
-            ctx.getattr("chain_temps")?.cast_into::<PyList>()?;
-        let have_chain = chain_temps.len();
-        for (depth, level) in engine.ctx.chain_temps.iter().skip(have_chain) {
-            chain_temps.append((depth, level))?;
-        }
-        let vrelax = ctx.getattr("vrelax")?.cast_into::<PyList>()?;
-        let have_vrelax = vrelax.len();
-        for vote in engine.ctx.vrelax.iter().skip(have_vrelax) {
-            vrelax.append(vote.clone())?;
-        }
-        let vsink = ctx.getattr("vsink")?.cast_into::<PyList>()?;
-        let have_vsink = vsink.len();
-        for vote in engine.ctx.vsink.iter().skip(have_vsink) {
-            vsink.append(vote.to_py(py))?;
-        }
-        let i_minus = ctx.getattr("i_minus")?.cast_into::<PyList>()?;
-        let have_iminus = i_minus.len();
-        for flag in engine.ctx.i_minus.iter().skip(have_iminus) {
-            i_minus.append(flag)?;
-        }
-        if !replaced {
-            ctx.setattr("allow_for", engine.ctx.allow_for)?;
-            let span_set =
-                pyo3::types::PySet::new(py, engine.span_set.iter())?;
-            ctx.setattr("span_set_memo", span_set)?;
-            let ret_of = PyDict::new(py);
-            for (target, bytes) in engine.ret_of.iter() {
-                ret_of.set_item(target, bytes)?;
-            }
-            ctx.setattr("ret_of_memo", ret_of)?;
-        }
-        Ok(())
-    }
-
-    /// Twin of `unit_reconstruct._span_shapes`: convert one
-    /// span body, mutating the live ctx sinks in place.
-    /// Panics propagate like the original's exceptions.
-    #[pyfunction]
-    fn span_shapes(
-        py: Python<'_>,
-        insns: &Bound<PyAny>,
-        ctx: &Bound<PyAny>,
-        soft_abort: bool,
-    ) -> PyResult<Option<Py<PyAny>>> {
-        let insns = insns_from_list(insns)?;
-        let mut ctxm = span_ctx_from_py(ctx)?;
-        let replaced = !ctxm.rtl_safe && !ctxm.helpers.is_empty();
-        if replaced {
-            ctxm.helpers.clear();
-        }
-        let standard = py
-            .import("tpdecomp.reconstruct")?
-            .getattr("STANDARD_FILES")?;
-        let mut engine = Engine::new(insns, ctxm, soft_abort);
-        let mut standard_files = std::collections::HashSet::new();
-        for value in standard.try_iter()? {
-            standard_files.insert(value?.extract()?);
-        }
-        engine.standard_files = standard_files;
-        let ok = match std::panic::catch_unwind(
-            std::panic::AssertUnwindSafe(|| shapes(&mut engine, soft_abort)),
-        ) {
-            Ok(ok) => ok,
-            Err(payload) => {
-                std::panic::resume_unwind(payload);
-            }
-        };
-        write_back(py, ctx, &engine, replaced)?;
-        if !ok {
-            return Ok(None);
-        }
-        Ok(Some(found_to_py(py, &engine.found)?))
-    }
-
-    #[pyfunction]
-    fn linked_span_shapes(
-        py: Python<'_>, insns: &Bound<PyAny>, ctx: &Bound<PyAny>,
-    ) -> PyResult<Option<Py<PyAny>>> {
-        let insns = insns_from_list(insns)?;
-        let mirror = span_ctx_from_py(ctx)?;
-        let replaced = !mirror.rtl_safe && !mirror.helpers.is_empty();
-        let standard = py.import("tpdecomp.reconstruct")?.getattr("STANDARD_FILES")?.extract()?;
-        let (engine, ok) = linked_shapes(insns, mirror, standard);
-        write_back(py, ctx, &engine, replaced)?;
-        if replaced {
-            ctx.setattr("allow_for", engine.ctx.allow_for)?;
-        }
-        if ok { Ok(Some(found_to_py(py, &engine.found)?)) } else { Ok(None) }
-    }
-
-    /// Register the bridge function.
-    pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-        m.add_function(wrap_pyfunction!(span_shapes, m)?)?;
-        m.add_function(wrap_pyfunction!(linked_span_shapes, m)?)?;
-        Ok(())
-    }
 }

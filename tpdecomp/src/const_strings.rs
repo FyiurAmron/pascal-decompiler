@@ -53,7 +53,7 @@ pub fn retype(
         .collect();
     let context = crate::span::ProbeCtx {
         helper_names: HashMap::new(), span_starts: slots.keys().copied().collect(), ret_bytes,
-        cross_bytes: None, helpers_id: 0, starts_id: 0, ret_id: 0, cross_id: None,
+        cross_bytes: None,
     };
     // For each slot, whether all its call sites pass a literal.
     let mut literal: HashMap<(i64, usize), bool> = HashMap::new();
@@ -87,7 +87,7 @@ pub fn retype(
     }
 }
 
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 mod native_tests {
     use super::*;
 

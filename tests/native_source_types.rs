@@ -1,5 +1,3 @@
-#![cfg(not(feature = "python"))]
-
 //! Declarations that the finished sources prove more precisely.
 
 use indexmap::IndexMap;

@@ -1,5 +1,3 @@
-#![cfg(not(feature = "python"))]
-
 use tpdecomp_rs::s1b::Found;
 use tpdecomp_rs::s6::disassemble_rs;
 use tpdecomp_rs::span_text::{structure_span, SpanOp};

@@ -18,7 +18,7 @@ pub mod headers;
 mod whole;
 pub use whole::{linked_unit, program_data, LinkedUnit};
 
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 #[path = "../../tests/native_helpers/stock_catalog_cases.rs"]
 mod native_stock_catalog;
 

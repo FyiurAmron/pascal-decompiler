@@ -1,7 +1,7 @@
 # Implemented features
 
-Entries that name `tpdecomp/*.py` describe the legacy Python decompiler, where
-the feature first landed. The `probes/py/*` scripts are in the git history
+Entries that name `tpdecomp/*.py` or `tests/*.py` describe the former Python
+decompiler, where the feature first landed (see the tag `last-python`). The `probes/py/*` scripts are in the git history
 before `a81f41d00`. Files named under `build/tmp/` were temporary.
 
 ## EXE pre-entry data listing

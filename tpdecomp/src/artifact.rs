@@ -1,6 +1,5 @@
-//! Byte-level classification shared by Rust callers and the Python API.
+//! Byte-level classification shared.
 
-#[cfg_attr(feature = "python", pyo3::pyclass(module = "tpdecomp.tpdecomp_rs"))]
 #[derive(Debug, Clone)]
 pub struct Artifact {
     pub kind: String,
@@ -92,7 +91,7 @@ fn shift_helper_form(code: &[u8], start: i64) -> Option<&'static str> {
     if votes.len() == 1 { votes.into_iter().next() } else { None }
 }
 
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 mod native_build_detection {
     use super::*;
 
@@ -173,7 +172,7 @@ fn tp50_evidence(raw: &[u8]) -> Option<&'static str> {
     (word(start + 7)? == 0x30).then_some("PrefixSeg at DS:0030h")
 }
 
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 mod legacy_version_tests {
     use super::detect_default;
 

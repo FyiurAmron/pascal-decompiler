@@ -1,5 +1,3 @@
-#![cfg(not(feature = "python"))]
-
 use std::path::Path;
 use std::time::Duration;
 

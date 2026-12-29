@@ -1,5 +1,3 @@
-#![cfg(not(feature = "python"))]
-
 use std::collections::HashSet;
 
 use tpdecomp_rs::model::{HelperMirror, ParamSlotMirror};

@@ -1,5 +1,3 @@
-#![cfg(not(feature = "python"))]
-
 use tpdecomp_rs::ancestor_arrays::Evidence;
 use tpdecomp_rs::s6::disassemble_rs;
 

@@ -52,7 +52,7 @@ pub fn interface(unit: &str, name: &str) -> Option<&'static Interface> {
     INTERFACES.get(unit)?.get(name)
 }
 
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

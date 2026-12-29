@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
 use tpdecomp_rs::model::ParamSlotMirror;
-use tpdecomp_rs::s1a::{self, LongNode};
+use tpdecomp_rs::s1a::{self, ArithOp, LongNode};
 use tpdecomp_rs::s1b::{Engine, Found, RowVerdict};
 use tpdecomp_rs::s1b_drive;
 use tpdecomp_rs::s1b_nest::{StrOperand, TablePart};
@@ -95,6 +95,27 @@ fn long_node(value: Val) -> Option<LongNode> {
     })
 }
 
+fn arith_op(op: Val) -> Option<ArithOp> {
+    let op = fv::items(op);
+    let Val::Str(tag) = &op[0] else { panic!("operator tag: {op:?}") };
+    let int = |index: usize| match &op[index] {
+        Val::Int(value) => *value,
+        other => panic!("operand of {tag}: {other:?}"),
+    };
+    Some(match tag.as_str() {
+        "inc" => ArithOp::Inc,
+        "dec" => ArithOp::Dec,
+        "shl" => ArithOp::Shl,
+        "shr" => ArithOp::Shr,
+        "add" if op[1] == Val::None => ArithOp::AddMem(int(2)),
+        "sub" if op[1] == Val::None => ArithOp::SubMem(int(2)),
+        "add" => ArithOp::AddImm(int(1)),
+        "sub" => ArithOp::SubImm(int(1)),
+        "mul" => ArithOp::Mul(int(1)),
+        _ => return None,
+    })
+}
+
 fn run(engine: &mut Engine, method: &str, args: Val) -> String {
     macro_rules! simple {
         ($($name:ident($($arg:ident),+)),+ $(,)?) => {
@@ -125,10 +146,6 @@ fn run(engine: &mut Engine, method: &str, args: Val) -> String {
         "nest_random_self_acc" => {
             let (space, ident, kind): (String, _, String) = fv::from(args);
             encoded(&engine.random_self_acc(&space, ident, &kind))
-        }
-        "nest_str_dst_text" => {
-            let (kind, value, maxlen): (String, _, _) = fv::from(args);
-            encoded(&engine.str_dst_text(&kind, value, maxlen))
         }
         "nest_str_src_text" | "nest_str_side_text" => {
             let (kind, value): (String, Val) = fv::from(args);
@@ -167,15 +184,12 @@ fn run(engine: &mut Engine, method: &str, args: Val) -> String {
         }
         "nest_random_tail_text" => {
             let (ops, kind): (Vec<Val>, Option<String>) = fv::from(args);
-            let ops: Vec<_> = ops.into_iter().map(fv::items).collect();
-            probe_result(engine.random_tail_probe(&ops, kind.as_deref()))
+            let ops: Option<Vec<_>> = ops.into_iter().map(arith_op).collect();
+            encoded(&ops.and_then(|ops| engine.random_tail_text(&ops, kind.as_deref())))
         }
         "nest_random_sink_text" => {
             let (sink,): (Val,) = fv::from(args);
             let items = fv::items(sink);
-            if let Err(error) = tpdecomp_rs::span::check_probe_arity(items.len().min(3), 3) {
-                return probe_error(error);
-            }
             let (kind, value, width): (String, i64, i64) =
                 fv::from(Val::Tuple(items.into_iter().take(3).collect()));
             encoded(&engine.random_sink_text(&kind, value, width))
@@ -183,15 +197,12 @@ fn run(engine: &mut Engine, method: &str, args: Val) -> String {
         "nest_alloc_element" => {
             let (counter, factor, base, size): (Val, _, _, _) = fv::from(args);
             let items = fv::items(counter);
-            if let Err(error) = tpdecomp_rs::span::check_probe_arity(items.len(), 3) {
-                return probe_error(error);
-            }
             let (_, kind, value): (String, String, i64) = fv::from(Val::Tuple(items));
             encoded(&engine.alloc_element(&kind, value, factor, base, size))
         }
         "nest_loop_ok" => {
             let (top, test, stop) = fv::from(args);
-            probe_result(engine.checked_loop_ok(top, test, stop))
+            encoded(&engine.loop_ok(top, test, stop))
         }
         "nest_resolve_bool_call" => {
             let (pos,) = fv::from(args);
@@ -212,7 +223,7 @@ fn run(engine: &mut Engine, method: &str, args: Val) -> String {
             encoded(&s1a::longexpr_funccall(&engine.insns, pos, &engine.helper_names, &engine.fctx))
         }
         _ => simple!(
-            note_literal(offset), slot_of(param), want_depth(capacity), frame_string(depth),
+            note_literal(offset), slot_of(param), frame_string(depth),
             frame_disp(pos, opcode, reg), frame_file_arm(pos), temp_scratch_free(depth, stop),
             temp_slot_write(pos, depth), temp_dead_slot(depth, pos, stop), ifield_cmp_head(pos, width),
             alloc_shape(pos, dispose), param_cond_text(first, jump), real_store_at(pos),
@@ -220,25 +231,6 @@ fn run(engine: &mut Engine, method: &str, args: Val) -> String {
             calldef_chain(pos), far_then_body_ok(first, body, join),
         ),
     }
-}
-
-fn probe_result<T: SweepValue>(
-    result: Result<T, tpdecomp_rs::span::ProbeArgsError>,
-) -> String {
-    match result {
-        Ok(value) => encoded(&value),
-        Err(error) => probe_error(error),
-    }
-}
-
-fn probe_error(error: tpdecomp_rs::span::ProbeArgsError) -> String {
-    use tpdecomp_rs::span::ProbeArgsError;
-    let name = match error {
-        ProbeArgsError::Index => "IndexError",
-        ProbeArgsError::Value => "ValueError",
-        ProbeArgsError::Type => "TypeError",
-    };
-    encoded(&("raises", name))
 }
 
 fn row_verdict(verdict: RowVerdict) -> String {
@@ -311,23 +303,6 @@ fn result_state(engine: &Engine, result: impl SweepValue) -> String {
     encoded(&(result, &engine.found, consumed, sinks(&engine.ctx)))
 }
 
-#[test]
-#[ignore = "run externally with tests/live_s1b_parity.py"]
-fn live_nested_and_rows() {
-    let Some(path) = std::env::var_os("TPDECOMP_LIVE_S1B_CASES") else {
-        eprintln!("No live inputs; run tests/live_s1b_parity.py to exercise this check.");
-        return;
-    };
-    let text = std::fs::read_to_string(path).unwrap().leak();
-    let corpus = Corpus::load(text);
-    let mut tests: Vec<_> = corpus.tests.keys().copied().collect();
-    tests.sort_unstable();
-    assert!(!tests.is_empty());
-    for test in tests {
-        replay_in(&corpus, test, 0);
-    }
-}
-
 fn argument_corpus() -> &'static Corpus {
     static TEXT: OnceLock<String> = OnceLock::new();
     static CORPUS: OnceLock<Corpus> = OnceLock::new();
@@ -338,48 +313,26 @@ fn argument_corpus() -> &'static Corpus {
 
 #[test]
 fn nest_random_tail() {
-    use tpdecomp_rs::span::ProbeArgsError;
     replay_in(argument_corpus(), "nest_random_tail", 42);
-    let engine = Engine::new(Vec::new(), Default::default(), false);
-    assert_eq!(engine.random_tail_probe(&[vec![]], Some("word")), Err(ProbeArgsError::Index));
 }
 
 #[test]
 fn nest_random_sink() {
-    use tpdecomp_rs::span::{check_probe_arity, ProbeArgsError};
     replay_in(argument_corpus(), "nest_random_sink", 104);
-    assert_eq!(check_probe_arity(2, 3), Err(ProbeArgsError::Value));
 }
 
 #[test]
 fn nest_alloc_element() {
-    use tpdecomp_rs::span::{check_probe_arity, ProbeArgsError};
     replay_in(argument_corpus(), "nest_alloc_element", 36);
-    assert_eq!(check_probe_arity(2, 3), Err(ProbeArgsError::Value));
 }
 
 #[test]
 fn nest_loop_ok() {
-    use tpdecomp_rs::span::ProbeArgsError;
     replay_in(argument_corpus(), "nest_loop_ok", 8);
-    let engine = Engine::new(Vec::new(), Default::default(), false);
-    assert_eq!(engine.checked_loop_ok(0, 99, 5), Err(ProbeArgsError::Index));
 }
 
 fn unpack(value: &str) -> String {
     String::from_utf8(fv::from(fv::parse(value))).unwrap()
-}
-
-#[test]
-#[ignore = "standalone no-op: no context conversion boundary"]
-fn ctx_convert() {
-    // Native callers pass SpanCtx directly, without foreign object conversion.
-}
-
-#[test]
-#[ignore = "standalone no-op: no Found conversion boundary"]
-fn found_roundtrip() {
-    // Native callers consume Found directly, without a foreign round-trip.
 }
 
 #[test]
@@ -410,7 +363,7 @@ macro_rules! cases {
 cases!(
     nest_note_literal(0), nest_slot_want(0), nest_frame_string(0), nest_counter_text(0),
     nest_pointer_dest(0), nest_frame_disp(100), nest_real_parses(200), nest_random_self_acc(0),
-    nest_str_dst(0), nest_frame_file_arm(101), nest_temp_scratch(0), nest_str_src(0),
+    nest_frame_file_arm(101), nest_temp_scratch(0), nest_str_src(0),
     nest_str_side(0), nest_render_bool_call(0), nest_frame_upcase(0), nest_temp_slot_write(100),
     nest_temp_dead_slot(0), nest_pointer_cell(0), nest_commit_upcase(0), nest_ifield_cmp_head(4),
     nest_random_limit(0), nest_resolve_bool_call(101), nest_alloc_shape(0), nest_param_cond(0),

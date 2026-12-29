@@ -1,4 +1,4 @@
-// Synthetic matcher inputs and expectations from the Python shape tests.
+// Synthetic matcher inputs and expectations of the shape tests.
 
 #[test]
 fn les_ptr_load_shapes() {
@@ -2601,213 +2601,213 @@ fn bp_operands_edges() {
 }
 
 #[test]
-fn walk_stop_edges() {
-    check(0, s1a::walk_stop(&instructions(r#"
+fn adv_chain_edges() {
+    check(0, tpdecomp_rs::m1::adv_chain(&instructions(r#"
 0	90	mov		false	-	-	460
 0	9090	mov		false	-	-	460
 0	40	mov		false	-	-	460
 "#), -2, 0), "-2");
-    check(1, s1a::walk_stop(&instructions(r#"
+    check(1, tpdecomp_rs::m1::adv_chain(&instructions(r#"
 0	90	mov		false	-	-	460
 0	9090	mov		false	-	-	460
 0	40	mov		false	-	-	460
 "#), -2, 1), "null");
-    check(2, s1a::walk_stop(&instructions(r#"
+    check(2, tpdecomp_rs::m1::adv_chain(&instructions(r#"
 0	90	mov		false	-	-	460
 0	9090	mov		false	-	-	460
 0	40	mov		false	-	-	460
 "#), -2, 2), "-1");
-    check(3, s1a::walk_stop(&instructions(r#"
+    check(3, tpdecomp_rs::m1::adv_chain(&instructions(r#"
 0	90	mov		false	-	-	460
 0	9090	mov		false	-	-	460
 0	40	mov		false	-	-	460
 "#), -2, 3), "0");
-    check(4, s1a::walk_stop(&instructions(r#"
+    check(4, tpdecomp_rs::m1::adv_chain(&instructions(r#"
 0	90	mov		false	-	-	460
 0	9090	mov		false	-	-	460
 0	40	mov		false	-	-	460
 "#), -2, 4), "1");
-    check(5, s1a::walk_stop(&instructions(r#"
+    check(5, tpdecomp_rs::m1::adv_chain(&instructions(r#"
 0	90	mov		false	-	-	460
 0	9090	mov		false	-	-	460
 0	40	mov		false	-	-	460
 "#), -2, 5), "null");
-    check(6, s1a::walk_stop(&instructions(r#"
+    check(6, tpdecomp_rs::m1::adv_chain(&instructions(r#"
 0	90	mov		false	-	-	460
 0	9090	mov		false	-	-	460
 0	40	mov		false	-	-	460
 "#), -1, 0), "-1");
-    check(7, s1a::walk_stop(&instructions(r#"
+    check(7, tpdecomp_rs::m1::adv_chain(&instructions(r#"
 0	90	mov		false	-	-	460
 0	9090	mov		false	-	-	460
 0	40	mov		false	-	-	460
 "#), -1, 1), "0");
-    check(8, s1a::walk_stop(&instructions(r#"
+    check(8, tpdecomp_rs::m1::adv_chain(&instructions(r#"
 0	90	mov		false	-	-	460
 0	9090	mov		false	-	-	460
 0	40	mov		false	-	-	460
 "#), -1, 2), "1");
-    check(9, s1a::walk_stop(&instructions(r#"
+    check(9, tpdecomp_rs::m1::adv_chain(&instructions(r#"
 0	90	mov		false	-	-	460
 0	9090	mov		false	-	-	460
 0	40	mov		false	-	-	460
 "#), -1, 3), "null");
-    check(10, s1a::walk_stop(&instructions(r#"
+    check(10, tpdecomp_rs::m1::adv_chain(&instructions(r#"
 0	90	mov		false	-	-	460
 0	9090	mov		false	-	-	460
 0	40	mov		false	-	-	460
 "#), -1, 4), "2");
-    check(11, s1a::walk_stop(&instructions(r#"
+    check(11, tpdecomp_rs::m1::adv_chain(&instructions(r#"
 0	90	mov		false	-	-	460
 0	9090	mov		false	-	-	460
 0	40	mov		false	-	-	460
 "#), -1, 5), "3");
-    check(12, s1a::walk_stop(&instructions(r#"
+    check(12, tpdecomp_rs::m1::adv_chain(&instructions(r#"
 0	90	mov		false	-	-	460
 0	9090	mov		false	-	-	460
 0	40	mov		false	-	-	460
 "#), 0, 0), "0");
-    check(13, s1a::walk_stop(&instructions(r#"
+    check(13, tpdecomp_rs::m1::adv_chain(&instructions(r#"
 0	90	mov		false	-	-	460
 0	9090	mov		false	-	-	460
 0	40	mov		false	-	-	460
 "#), 0, 1), "1");
-    check(14, s1a::walk_stop(&instructions(r#"
+    check(14, tpdecomp_rs::m1::adv_chain(&instructions(r#"
 0	90	mov		false	-	-	460
 0	9090	mov		false	-	-	460
 0	40	mov		false	-	-	460
 "#), 0, 2), "null");
-    check(15, s1a::walk_stop(&instructions(r#"
+    check(15, tpdecomp_rs::m1::adv_chain(&instructions(r#"
 0	90	mov		false	-	-	460
 0	9090	mov		false	-	-	460
 0	40	mov		false	-	-	460
 "#), 0, 3), "2");
-    check(16, s1a::walk_stop(&instructions(r#"
+    check(16, tpdecomp_rs::m1::adv_chain(&instructions(r#"
 0	90	mov		false	-	-	460
 0	9090	mov		false	-	-	460
 0	40	mov		false	-	-	460
 "#), 0, 4), "3");
-    check(17, s1a::walk_stop(&instructions(r#"
+    check(17, tpdecomp_rs::m1::adv_chain(&instructions(r#"
 0	90	mov		false	-	-	460
 0	9090	mov		false	-	-	460
 0	40	mov		false	-	-	460
 "#), 0, 5), "null");
-    check(18, s1a::walk_stop(&instructions(r#"
+    check(18, tpdecomp_rs::m1::adv_chain(&instructions(r#"
 0	90	mov		false	-	-	460
 0	9090	mov		false	-	-	460
 0	40	mov		false	-	-	460
 "#), 1, 0), "1");
-    check(19, s1a::walk_stop(&instructions(r#"
+    check(19, tpdecomp_rs::m1::adv_chain(&instructions(r#"
 0	90	mov		false	-	-	460
 0	9090	mov		false	-	-	460
 0	40	mov		false	-	-	460
 "#), 1, 1), "null");
-    check(20, s1a::walk_stop(&instructions(r#"
+    check(20, tpdecomp_rs::m1::adv_chain(&instructions(r#"
 0	90	mov		false	-	-	460
 0	9090	mov		false	-	-	460
 0	40	mov		false	-	-	460
 "#), 1, 2), "2");
-    check(21, s1a::walk_stop(&instructions(r#"
+    check(21, tpdecomp_rs::m1::adv_chain(&instructions(r#"
 0	90	mov		false	-	-	460
 0	9090	mov		false	-	-	460
 0	40	mov		false	-	-	460
 "#), 1, 3), "3");
-    check(22, s1a::walk_stop(&instructions(r#"
+    check(22, tpdecomp_rs::m1::adv_chain(&instructions(r#"
 0	90	mov		false	-	-	460
 0	9090	mov		false	-	-	460
 0	40	mov		false	-	-	460
 "#), 1, 4), "null");
-    check(23, s1a::walk_stop(&instructions(r#"
+    check(23, tpdecomp_rs::m1::adv_chain(&instructions(r#"
 0	90	mov		false	-	-	460
 0	9090	mov		false	-	-	460
 0	40	mov		false	-	-	460
 "#), 1, 5), "null");
-    check(24, s1a::walk_stop(&instructions(r#"
+    check(24, tpdecomp_rs::m1::adv_chain(&instructions(r#"
 0	90	mov		false	-	-	460
 0	9090	mov		false	-	-	460
 0	40	mov		false	-	-	460
 "#), 2, 0), "2");
-    check(25, s1a::walk_stop(&instructions(r#"
+    check(25, tpdecomp_rs::m1::adv_chain(&instructions(r#"
 0	90	mov		false	-	-	460
 0	9090	mov		false	-	-	460
 0	40	mov		false	-	-	460
 "#), 2, 1), "3");
-    check(26, s1a::walk_stop(&instructions(r#"
+    check(26, tpdecomp_rs::m1::adv_chain(&instructions(r#"
 0	90	mov		false	-	-	460
 0	9090	mov		false	-	-	460
 0	40	mov		false	-	-	460
 "#), 2, 2), "null");
-    check(27, s1a::walk_stop(&instructions(r#"
+    check(27, tpdecomp_rs::m1::adv_chain(&instructions(r#"
 0	90	mov		false	-	-	460
 0	9090	mov		false	-	-	460
 0	40	mov		false	-	-	460
 "#), 2, 3), "null");
-    check(28, s1a::walk_stop(&instructions(r#"
+    check(28, tpdecomp_rs::m1::adv_chain(&instructions(r#"
 0	90	mov		false	-	-	460
 0	9090	mov		false	-	-	460
 0	40	mov		false	-	-	460
 "#), 2, 4), "null");
-    check(29, s1a::walk_stop(&instructions(r#"
+    check(29, tpdecomp_rs::m1::adv_chain(&instructions(r#"
 0	90	mov		false	-	-	460
 0	9090	mov		false	-	-	460
 0	40	mov		false	-	-	460
 "#), 2, 5), "null");
-    check(30, s1a::walk_stop(&instructions(r#"
+    check(30, tpdecomp_rs::m1::adv_chain(&instructions(r#"
 0	90	mov		false	-	-	460
 0	9090	mov		false	-	-	460
 0	40	mov		false	-	-	460
 "#), 3, 0), "3");
-    check(31, s1a::walk_stop(&instructions(r#"
+    check(31, tpdecomp_rs::m1::adv_chain(&instructions(r#"
 0	90	mov		false	-	-	460
 0	9090	mov		false	-	-	460
 0	40	mov		false	-	-	460
 "#), 3, 1), "null");
-    check(32, s1a::walk_stop(&instructions(r#"
+    check(32, tpdecomp_rs::m1::adv_chain(&instructions(r#"
 0	90	mov		false	-	-	460
 0	9090	mov		false	-	-	460
 0	40	mov		false	-	-	460
 "#), 3, 2), "null");
-    check(33, s1a::walk_stop(&instructions(r#"
+    check(33, tpdecomp_rs::m1::adv_chain(&instructions(r#"
 0	90	mov		false	-	-	460
 0	9090	mov		false	-	-	460
 0	40	mov		false	-	-	460
 "#), 3, 3), "null");
-    check(34, s1a::walk_stop(&instructions(r#"
+    check(34, tpdecomp_rs::m1::adv_chain(&instructions(r#"
 0	90	mov		false	-	-	460
 0	9090	mov		false	-	-	460
 0	40	mov		false	-	-	460
 "#), 3, 4), "null");
-    check(35, s1a::walk_stop(&instructions(r#"
+    check(35, tpdecomp_rs::m1::adv_chain(&instructions(r#"
 0	90	mov		false	-	-	460
 0	9090	mov		false	-	-	460
 0	40	mov		false	-	-	460
 "#), 3, 5), "null");
-    check(36, s1a::walk_stop(&instructions(r#"
+    check(36, tpdecomp_rs::m1::adv_chain(&instructions(r#"
 0	90	mov		false	-	-	460
 0	9090	mov		false	-	-	460
 0	40	mov		false	-	-	460
 "#), 4, 0), "4");
-    check(37, s1a::walk_stop(&instructions(r#"
+    check(37, tpdecomp_rs::m1::adv_chain(&instructions(r#"
 0	90	mov		false	-	-	460
 0	9090	mov		false	-	-	460
 0	40	mov		false	-	-	460
 "#), 4, 1), "null");
-    check(38, s1a::walk_stop(&instructions(r#"
+    check(38, tpdecomp_rs::m1::adv_chain(&instructions(r#"
 0	90	mov		false	-	-	460
 0	9090	mov		false	-	-	460
 0	40	mov		false	-	-	460
 "#), 4, 2), "null");
-    check(39, s1a::walk_stop(&instructions(r#"
+    check(39, tpdecomp_rs::m1::adv_chain(&instructions(r#"
 0	90	mov		false	-	-	460
 0	9090	mov		false	-	-	460
 0	40	mov		false	-	-	460
 "#), 4, 3), "null");
-    check(40, s1a::walk_stop(&instructions(r#"
+    check(40, tpdecomp_rs::m1::adv_chain(&instructions(r#"
 0	90	mov		false	-	-	460
 0	9090	mov		false	-	-	460
 0	40	mov		false	-	-	460
 "#), 4, 4), "null");
-    check(41, s1a::walk_stop(&instructions(r#"
+    check(41, tpdecomp_rs::m1::adv_chain(&instructions(r#"
 0	90	mov		false	-	-	460
 0	9090	mov		false	-	-	460
 0	40	mov		false	-	-	460

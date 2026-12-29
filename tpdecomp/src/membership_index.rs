@@ -295,7 +295,7 @@ impl Engine {
     }
 }
 
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 #[test]
 fn lookup_case_keeps_long_miss_and_defers_alias() {
     use crate::s1b::{RowVerdict, SpanCtx};

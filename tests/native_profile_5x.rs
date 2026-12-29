@@ -1,5 +1,3 @@
-#![cfg(not(feature = "python"))]
-
 //! TP 5.x executables through the pipeline that TPC 7.0 programs use.
 
 use std::path::Path;

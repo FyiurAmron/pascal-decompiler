@@ -9,7 +9,7 @@ use crate::exe::{BundleLayout, SegmentKind};
 use crate::mz::Mz;
 use crate::omf::make_binary_object;
 
-/// Python `str.splitlines` boundaries, including CRLF as one separator.
+/// Split at every line boundary (as Python `str.splitlines`), CRLF as one.
 pub(crate) fn splitlines(source: &str) -> Vec<&str> {
     let mut lines = Vec::new();
     let mut start = 0;
@@ -115,7 +115,7 @@ pub(crate) fn without_notes(source: &str) -> String {
     }).collect()
 }
 
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 mod audit_tests {
     use super::audit_comment;
 

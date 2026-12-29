@@ -30,7 +30,7 @@ if ! cargo --version >/dev/null 2>&1 || ! rustc --version >/dev/null 2>&1; then
     rustup toolchain install stable --profile minimal
 fi
 cargo fetch --locked
-cargo metadata --frozen --format-version 1 --no-default-features >/dev/null
+cargo metadata --frozen --format-version 1 >/dev/null
 
 if $verify; then
     mkdir -p build/tmp

@@ -145,7 +145,7 @@ pub fn pre_entry_asm_items(
     lines
 }
 
-/// `_qualify_chunk_write_stmts` has only global names, unlike a converted
+/// A chunk write has only global names, unlike a converted
 /// unit body which can also render frame locals, parameters and table fields.
 fn chunk_write_part(
     group: &crate::s1a::WriteGroup, variables: &IndexMap<i64, (String, String)>,
@@ -180,7 +180,7 @@ fn chunk_write_part(
 }
 
 /// Only records already hoisted by the main-side rows lack a leading note
-/// in `_splice_pre_entry_unit_spans`. A shell can pool many more records.
+/// when unit spans are spliced. A shell can pool many more records.
 pub(crate) fn chunk_hoisted_literals(layout: &PreEntryLayout, main: &crate::s1b::Engine) -> HashSet<i64> {
     use crate::s1a;
 
@@ -271,8 +271,8 @@ pub(crate) fn chunk_hoisted_literals(layout: &PreEntryLayout, main: &crate::s1b:
             }
         }
     }
-    // `_owned_chunk_literals` and `_owned_cond_literals` require every
-    // MOV DI / PUSH CS use to belong to the same qualified statement family.
+    // Every MOV DI / PUSH CS use must belong to the same qualified statement
+    // family.
     for (lit, uses) in namers {
         if [&assigns, &compares, &writes].iter().any(|ranges| {
             uses.iter().all(|addr| ranges.iter().any(|range| range.contains(addr)))
@@ -387,7 +387,7 @@ fn split_chunks(
     Ok(pieces)
 }
 
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 mod native_otchlan_piece_coverage {
     use super::*;
 
@@ -549,7 +549,7 @@ mod native_otchlan_piece_coverage {
     }
 }
 
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 mod native_chunk_grouping {
     use super::*;
 
@@ -646,7 +646,7 @@ fn raw_record_pool(
     pool_gap(data, low, high, references, relocations, None).map(|(_, pool)| pool)
 }
 
-/// `_pool_trailing_records` for a listing without variables. No live statement
+/// Pool the trailing records of a listing without variables. No live statement
 /// has claimed a literal, so the final data piece must cover the entire run.
 pub(crate) fn unbound_trailing_pool(
     data: &[u8], low: i64, piece: &[MirrorLine], relocations: &HashSet<i64>, comments: bool,
@@ -1430,7 +1430,7 @@ pub(crate) fn parameter_headers(
     headers
 }
 
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 mod raw_parameter_tests {
     use super::*;
 
@@ -1566,7 +1566,7 @@ pub(crate) fn bind_body_piece_calls(
 pub type ChunkNumericCondition = (String, i64, i64, bool, i64, String, i64, i64);
 pub type QualifiedChunkCondition = (String, Option<String>, i64, i64, i64);
 
-/// Port of `reconstruct._qualify_chunk_num_conds`.
+/// Qualify the numeric conditions of a chunk.
 ///
 /// Long conditions can form a goto twin only when the optional map names
 /// the transfer at the end of the compare shape.
@@ -1996,7 +1996,7 @@ fn splice_bare_call(lines: &mut Vec<MirrorLine>, at: usize, owner: usize) {
     }
 }
 
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 mod bare_piece_tests {
     use super::*;
 

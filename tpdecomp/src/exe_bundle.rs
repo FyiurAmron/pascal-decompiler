@@ -1600,7 +1600,7 @@ fn reconstruct_bundle_attempt(
         .filter(|(globals, slots)| !globals.is_empty() || !slots.is_empty());
     let mut files = BundleFiles {
         sources, binaries, span_counts, pre_entry_scan, main_group_metrics, low_prefix_trial: None, placed_prefix,
-        #[cfg(all(test, not(feature = "python")))]
+        #[cfg(test)]
         standard_files: main_symbols.globals.as_ref().map(|globals| globals.standard_files.clone()),
     };
     if let Some(provider) = prefix_system.filter(|_| !can_trial_low_prefix) {
@@ -1684,7 +1684,7 @@ fn low_prefix_clip(
     needs_low.then_some((cut, prefix))
 }
 
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 #[test]
 fn tpd_low_trial_moves_filler_but_never_a_named_cell() {
     use crate::bundle_data::{BundleVariables, VarPartition};
@@ -1714,7 +1714,7 @@ pub(crate) fn system_alias_evidence<'a>(
     stock_note.filter(|_| rejected_aliases.is_some_and(|names| !names.contains(unit)))
 }
 
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 mod otchlan_ownership {
     use super::*;
 
@@ -1857,7 +1857,7 @@ fn apply_file_overlays(
     kept
 }
 
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 #[test]
 fn file_overlay_retries_after_an_unusable_anchor() {
     let mut items = vec![
@@ -2006,7 +2006,7 @@ impl SplitStorage {
     }
 }
 
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 #[test]
 fn split_storage_prefers_the_linked_stock_block() {
     let items = [

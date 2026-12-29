@@ -9,27 +9,6 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use indexmap::IndexMap;
-#[cfg(feature = "python")]
-use pyo3::prelude::*;
-#[cfg(feature = "python")]
-use pyo3::types::PyList;
-
-#[cfg(feature = "python")]
-fn to_path<'a>(py: Python<'a>, s: &str) -> PyResult<Bound<'a, PyAny>> {
-    py.import("pathlib")?.getattr("Path")?.call1((s,))
-}
-
-#[cfg(feature = "python")]
-fn timeout_expired(py: Python<'_>, cmd: &[String], timeout: i64) -> PyErr {
-    let items: Vec<&str> = cmd.iter().map(|s| s.as_str()).collect();
-    let list = PyList::new(py, items).unwrap();
-    PyErr::from_value(
-        py.import("subprocess")
-            .and_then(|m| m.getattr("TimeoutExpired"))
-            .and_then(|e| e.call1((list, timeout)))
-            .unwrap(),
-    )
-}
 
 pub fn compiler_dir_at(root: &std::path::Path, version: &str) -> Option<PathBuf> {
     let (env_name, sub) = match version {
@@ -124,7 +103,7 @@ fn select_exe_compiler<T>(
         .find_map(|version| locate(version).map(|path| (version, path)))
 }
 
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 mod native_ledger_compiler_choice {
     // The CLI ledger cases in native_artifact_checks cover compiler staging
     // and version reporting with a recording backend.
@@ -172,28 +151,11 @@ mod native_ledger_compiler_choice {
     }
 }
 
-/// Installed compiler directory for a toolchain version, if present.
-#[cfg(feature = "python")]
-pub fn compiler_dir<'a>(py: Python<'a>, version: &str) -> PyResult<Option<Bound<'a, PyAny>>> {
-    compiler_dir_at(&crate::toolchain::repo_root(py)?, version)
-        .map(|path| to_path(py, &path.to_string_lossy())).transpose()
-}
-
 /// Installed unit TPUs beside the compiler, if the split units exist.
 pub fn compiler_units_at(compiler: &std::path::Path) -> Option<PathBuf> {
     let mut candidates = vec![compiler.join("units"), compiler.join("UNITS")];
     candidates.extend(compiler.parent().map(|parent| parent.join("UNITS")));
     candidates.into_iter().find(|path| path.is_dir())
-}
-
-#[cfg(feature = "python")]
-pub fn compiler_units_dir<'a>(
-    py: Python<'a>,
-    version: &str,
-) -> PyResult<Option<Bound<'a, PyAny>>> {
-    compiler_dir_at(&crate::toolchain::repo_root(py)?, version)
-        .and_then(|path| compiler_units_at(&path))
-        .map(|path| to_path(py, &path.to_string_lossy())).transpose()
 }
 
 #[cfg(unix)]
@@ -312,8 +274,6 @@ pub enum CompileError {
     Timestamp,
     HashMismatch(PathBuf),
     Timeout { command: Vec<String>, seconds: i64 },
-    #[cfg(feature = "python")]
-    Interrupted(PyErr),
 }
 
 impl std::fmt::Display for CompileError {
@@ -325,8 +285,6 @@ impl std::fmt::Display for CompileError {
             Self::Timestamp => f.write_str("timestamp out of range for platform time_t"),
             Self::HashMismatch(path) => write!(f, "toolchain file {} does not match its recorded SHA", path.display()),
             Self::Timeout { command, seconds } => write!(f, "{command:?} timed out after {seconds} seconds"),
-            #[cfg(feature = "python")]
-            Self::Interrupted(error) => error.fmt(f),
         }
     }
 }
@@ -339,35 +297,9 @@ impl From<std::io::Error> for CompileError {
     }
 }
 
-#[cfg(feature = "python")]
-impl From<CompileError> for PyErr {
-    fn from(error: CompileError) -> Self {
-        match error {
-            CompileError::Io(error) => crate::toolchain::io_error(error),
-            CompileError::Backend(name) => Python::attach(|py| {
-                let name = name.into_pyobject(py)?.repr()?.to_string();
-                Ok::<_, PyErr>(pyo3::exceptions::PyValueError::new_err(
-                    format!("TPDECOMP_EMU must be emu2, dosbox or dosemu, got {name}")
-                ))
-            }).unwrap_or_else(|error| error),
-            CompileError::Encoding { text, index } =>
-                pyo3::exceptions::PyUnicodeEncodeError::new_err((
-                    "latin-1", text, index, index + 1, "ordinal not in range(256)",
-                )),
-            CompileError::Timestamp =>
-                pyo3::exceptions::PyOverflowError::new_err(error.to_string()),
-            CompileError::HashMismatch(_) =>
-                pyo3::exceptions::PyValueError::new_err(error.to_string()),
-            CompileError::Timeout { command, seconds } =>
-                Python::attach(|py| timeout_expired(py, &command, seconds)),
-            CompileError::Interrupted(error) => error,
-        }
-    }
-}
-
 type CheckSignals = dyn FnMut() -> Result<(), CompileError>;
 
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 #[path = "../../tests/native_helpers/dos_runtime.rs"]
 mod native_dos_runtime;
 
@@ -697,8 +629,6 @@ fn stage_inputs(
         if let Some(ts) = mtimes.get(name) {
             let delta = std::time::Duration::try_from_secs_f64(ts.abs())
                 .map_err(|_| CompileError::Timestamp)?;
-            // Python also stamps atime; the work dir is deleted afterwards,
-            // so only mtime is observable.
             let mtime = if *ts >= 0.0 {
                 std::time::UNIX_EPOCH.checked_add(delta)
             } else {
@@ -784,7 +714,7 @@ fn compile_all_using(
     Ok(out)
 }
 
-#[cfg(all(unix, test, not(feature = "python")))]
+#[cfg(all(unix, test))]
 mod emu2_tests {
     use super::*;
 
@@ -828,8 +758,8 @@ mod emu2_tests {
     }
 }
 
-#[cfg(all(unix, test, not(feature = "python")))]
-mod native_emulator_parity {
+#[cfg(all(unix, test))]
+mod native_emulator {
     use super::*;
     use std::path::Path;
 
@@ -846,7 +776,7 @@ mod native_emulator_parity {
                 let directory = scratch.path.join(backend);
                 std::fs::create_dir(&directory).unwrap();
                 let status = std::process::Command::new(std::env::current_exe().unwrap())
-                    .args(["--ignored", "--exact", "emu::native_emulator_parity::emulators_match_dosbox"])
+                    .args(["--ignored", "--exact", "emu::native_emulator::emulators_match_dosbox"])
                     .env("TPDECOMP_EMU", backend)
                     .env("TPDECOMP_TEST_EMULATOR_OUTPUT", &directory)
                     .status().unwrap();
@@ -933,492 +863,4 @@ fn compile_make_checked(
         }
     }
     Ok(out)
-}
-
-#[cfg(feature = "python")]
-pub mod bridge {
-    use super::{CompilerBuild, CompileError};
-    use pyo3::prelude::*;
-    use std::path::Path;
-
-    fn check_signals() -> Result<(), CompileError> {
-        Python::attach(|py| py.check_signals()).map_err(CompileError::Interrupted)
-    }
-
-    #[pyfunction]
-    fn compile_all(
-        py: Python<'_>,
-        tp: &str,
-        units: Option<&str>,
-        sources: indexmap::IndexMap<String, String>,
-        timeout: Option<i64>,
-        objects: Option<indexmap::IndexMap<String, Vec<u8>>>,
-        mtimes: std::collections::HashMap<String, f64>,
-        extra_units: indexmap::IndexMap<String, Vec<u8>>,
-    ) -> PyResult<indexmap::IndexMap<String, Vec<u8>>> {
-        let work_root = std::env::temp_dir();
-        let build = CompilerBuild {
-            compiler: Path::new(tp), units: units.map(Path::new), work_root: &work_root,
-            sources: &sources, timeout, objects: objects.as_ref(), mtimes: &mtimes,
-        };
-        Ok(py.detach(|| super::compile_all_checked(&build, &extra_units, &mut check_signals))?)
-    }
-
-    #[pyfunction]
-    fn compile_make(
-        py: Python<'_>,
-        tp: &str,
-        units: Option<&str>,
-        sources: indexmap::IndexMap<String, String>,
-        main: &str,
-        timeout: Option<i64>,
-        objects: Option<indexmap::IndexMap<String, Vec<u8>>>,
-        mtimes: std::collections::HashMap<String, f64>,
-    ) -> PyResult<indexmap::IndexMap<String, Vec<u8>>> {
-        let work_root = std::env::temp_dir();
-        let build = CompilerBuild {
-            compiler: Path::new(tp), units: units.map(Path::new), work_root: &work_root,
-            sources: &sources, timeout, objects: objects.as_ref(), mtimes: &mtimes,
-        };
-        Ok(py.detach(|| super::compile_make_checked(&build, main, &mut check_signals))?)
-    }
-
-    #[pyfunction]
-    fn emu_compiler_dir<'a>(
-        py: Python<'a>,
-        version: &str,
-    ) -> PyResult<Option<Bound<'a, PyAny>>> {
-        super::compiler_dir(py, version)
-    }
-
-    #[pyfunction]
-    fn emu_compiler_units_dir<'a>(
-        py: Python<'a>,
-        version: &str,
-    ) -> PyResult<Option<Bound<'a, PyAny>>> {
-        super::compiler_units_dir(py, version)
-    }
-
-    #[pyfunction]
-    fn emu_dosbox_cmd() -> Option<Vec<String>> {
-        super::dosbox_cmd()
-    }
-
-    #[pyfunction]
-    fn emu_dosemu_cmd() -> Option<Vec<String>> {
-        super::dosemu_cmd()
-    }
-
-    /// `emu.dosbox_cmd` twin: DOSBox-X command, xvfb-wrapped headless.
-    #[pyfunction(name = "dosbox_cmd")]
-    fn dosbox_cmd_twin(py: Python<'_>) -> PyResult<Option<Vec<Py<PyAny>>>> {
-        let emu = py.import("tpdecomp.emu")?;
-        let shutil = emu.getattr("shutil")?;
-        let exe = shutil.call_method1("which", ("dosbox-x",))?;
-        if exe.is_none() {
-            return Ok(None);
-        }
-        let os = emu.getattr("os")?;
-        let display = os.getattr("environ")?.call_method1("get", ("DISPLAY",))?;
-        if !display.is_truthy()? {
-            let xvfb = shutil.call_method1("which", ("xvfb-run",))?;
-            if xvfb.is_truthy()? {
-                return Ok(Some(vec![
-                    "xvfb-run".into_pyobject(py)?.into_any().unbind(),
-                    "-a".into_pyobject(py)?.into_any().unbind(),
-                    exe.unbind(),
-                ]));
-            }
-        }
-        Ok(Some(vec![exe.unbind()]))
-    }
-
-    /// `emu.dosemu_cmd` twin: DOSEMU command or None.
-    #[pyfunction(name = "dosemu_cmd")]
-    fn dosemu_cmd_twin(py: Python<'_>) -> PyResult<Option<Vec<Py<PyAny>>>> {
-        let emu = py.import("tpdecomp.emu")?;
-        let exe = emu
-            .getattr("shutil")?
-            .call_method1("which", ("dosemu",))?;
-        if exe.is_truthy()? {
-            return Ok(Some(vec![exe.unbind()]));
-        }
-        Ok(None)
-    }
-
-    /// `emu._find` twin: case-insensitive product lookup in a dir.
-    #[pyfunction]
-    fn find(
-        py: Python<'_>,
-        work: &Bound<PyAny>,
-        name: &Bound<PyAny>,
-        ext: &Bound<PyAny>,
-    ) -> PyResult<Py<PyAny>> {
-        let builtins = py.import("builtins")?;
-        let want = builtins
-            .call_method1("format", (name, ""))?
-            .add(&builtins.call_method1("format", (ext, ""))?)?
-            .call_method0("upper")?;
-        for p in work.call_method0("iterdir")?.try_iter()? {
-            let p = p?;
-            if p.call_method0("is_file")?.is_truthy()?
-                && p
-                    .getattr("name")?
-                    .call_method0("upper")?
-                    .eq(&want)?
-            {
-                return Ok(p.unbind());
-            }
-        }
-        Ok(py.None())
-    }
-
-    /// `emu.compiler_dir` twin: installed compiler dir, if present.
-    #[pyfunction(name = "compiler_dir")]
-    fn compiler_dir_twin(
-        py: Python<'_>,
-        version: &Bound<PyAny>,
-    ) -> PyResult<Py<PyAny>> {
-        let emu = py.import("tpdecomp.emu")?;
-        let op = py.import("operator")?;
-        let os = emu.getattr("os")?;
-        let cand = if version.eq("7.0")? {
-            let env = os
-                .getattr("environ")?
-                .call_method1("get", ("TP70_DIR",))?;
-            if env.is_truthy()? {
-                emu.getattr("Path")?.call1((env,))?
-            } else {
-                let tools = op.call_method1(
-                    "truediv",
-                    (emu.getattr("ROOT")?, "tools"),
-                )?;
-                op.call_method1("truediv", (tools, "tp70"))?
-            }
-        } else if version.eq("7.01")? {
-            let env = os
-                .getattr("environ")?
-                .call_method1("get", ("TP701_DIR",))?;
-            if env.is_truthy()? {
-                emu.getattr("Path")?.call1((env,))?
-            } else {
-                let tools = op.call_method1(
-                    "truediv",
-                    (emu.getattr("ROOT")?, "tools"),
-                )?;
-                op.call_method1("truediv", (tools, "tp701"))?
-            }
-        } else if version.eq("5.5")? {
-            let env = os
-                .getattr("environ")?
-                .call_method1("get", ("TP55_DIR",))?;
-            if env.is_truthy()? {
-                emu.getattr("Path")?.call1((env,))?
-            } else {
-                let tools = op.call_method1(
-                    "truediv",
-                    (emu.getattr("ROOT")?, "tools"),
-                )?;
-                op.call_method1("truediv", (tools, "tp55"))?
-            }
-        } else {
-            return Ok(py.None());
-        };
-        let tpc = op.call_method1("truediv", (&cand, "TPC.EXE"))?;
-        if tpc.call_method0("exists")?.is_truthy()? {
-            return Ok(cand.unbind());
-        }
-        Ok(py.None())
-    }
-
-    pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-        m.add_function(wrap_pyfunction!(compile_all, m)?)?;
-        m.add_function(wrap_pyfunction!(compile_make, m)?)?;
-        m.add_function(wrap_pyfunction!(emu_compiler_dir, m)?)?;
-        m.add_function(wrap_pyfunction!(emu_compiler_units_dir, m)?)?;
-        m.add_function(wrap_pyfunction!(emu_dosbox_cmd, m)?)?;
-        m.add_function(wrap_pyfunction!(emu_dosemu_cmd, m)?)?;
-        m.add_function(wrap_pyfunction!(dosbox_cmd_twin, m)?)?;
-        m.add_function(wrap_pyfunction!(dosemu_cmd_twin, m)?)?;
-        m.add_function(wrap_pyfunction!(find, m)?)?;
-        m.add_function(wrap_pyfunction!(compiler_dir_twin, m)?)?;
-        m.add_function(wrap_pyfunction!(run_dosbox, m)?)?;
-        m.add_function(wrap_pyfunction!(emu_flavor, m)?)?;
-        m.add_function(wrap_pyfunction!(run_dosemu, m)?)?;
-        m.add_function(wrap_pyfunction!(run_session, m)?)?;
-        Ok(())
-    }
-
-    /// `emu._run_session` twin: drive one emulator batch.
-    #[pyfunction]
-    fn run_session(
-        py: Python<'_>,
-        work: &Bound<PyAny>,
-        lines: &Bound<PyAny>,
-        timeout: &Bound<PyAny>,
-    ) -> PyResult<()> {
-        let emu = py.import("tpdecomp.emu")?;
-        let flavor =
-            emu.getattr("_emu_flavor")?.call0()?;
-        if flavor.eq("emu2")? {
-            emu.getattr("_run_emu2")?.call1((work, lines, timeout))?;
-        } else if flavor.eq("dosemu")? {
-            if emu.getattr("dosemu_cmd")?.call0()?.is_none() {
-                if emu
-                    .getattr("os")?
-                    .getattr("environ")?
-                    .call_method1("get", ("TPDECOMP_EMU", ""))?
-                    .call_method0("strip")?
-                    .is_truthy()?
-                {
-                    return Err(
-                        pyo3::exceptions::PyFileNotFoundError::new_err(
-                            "dosemu backend selected but dosemu is not installed",
-                        ),
-                    );
-                }
-                return Err(
-                    pyo3::exceptions::PyFileNotFoundError::new_err(
-                        "no DOS emulator available (need emu2, dosbox-x or dosemu)",
-                    ),
-                );
-            }
-            emu.getattr("_run_dosemu")?.call1((work, lines, timeout))?;
-        } else {
-            if emu.getattr("dosbox_cmd")?.call0()?.is_none() {
-                return Err(
-                    pyo3::exceptions::PyFileNotFoundError::new_err(
-                        "dosbox backend selected but dosbox-x is not installed",
-                    ),
-                );
-            }
-            emu.getattr("_run_dosbox")?.call1((work, lines, timeout))?;
-        }
-        Ok(())
-    }
-
-    /// `emu._run_dosbox` twin: drive one DOSBox-X batch.
-    #[pyfunction]
-    fn run_dosbox(
-        py: Python<'_>,
-        work: &Bound<PyAny>,
-        lines: &Bound<PyAny>,
-        timeout: &Bound<PyAny>,
-    ) -> PyResult<()> {
-        let emu = py.import("tpdecomp.emu")?;
-        let builtins = py.import("builtins")?;
-        let op = py.import("operator")?;
-        let fw = builtins.call_method1("format", (work, ""))?;
-        let conf = "[sdl]\noutput=surface\n[cpu]\ncycles=max\n[autoexec]\n"
-            .into_pyobject(py)?
-            .into_any()
-            .add(
-                "mount c "
-                    .into_pyobject(py)?
-                    .into_any()
-                    .add(&fw)?
-                    .add("\nc:\n".into_pyobject(py)?.into_any())?,
-            )?
-            .add(
-                "\n".into_pyobject(py)?
-                    .call_method1("join", (lines,))?,
-            )?
-            .add("\nexit\n".into_pyobject(py)?.into_any())?;
-        op.call_method1("truediv", (work, "run.conf"))?
-            .call_method1("write_text", (conf,))?;
-        let kwargs = pyo3::types::PyDict::new(py);
-        kwargs.set_item("SDL_VIDEODRIVER", "dummy")?;
-        let env = builtins.call_method(
-            "dict",
-            (emu.getattr("os")?.getattr("environ")?,),
-            Some(&kwargs),
-        )?;
-        let cmd = emu.getattr("dosbox_cmd")?.call0()?;
-        if cmd.is_none() {
-            return Err(pyo3::exceptions::PyAssertionError::new_err(
-                (),
-            ));
-        }
-        let subprocess = emu.getattr("subprocess")?;
-        let argv = op.call_method1(
-            "add",
-            (
-                &cmd,
-                pyo3::types::PyList::new(
-                    py,
-                    [
-                        "-conf".into_pyobject(py)?.into_any(),
-                        builtins.call_method1(
-                            "str",
-                            (op.call_method1(
-                                "truediv",
-                                (work, "run.conf"),
-                            )?,),
-                        )?,
-                        "-nogui".into_pyobject(py)?.into_any(),
-                        "-silent".into_pyobject(py)?.into_any(),
-                        "-exit".into_pyobject(py)?.into_any(),
-                    ],
-                )?,
-            ),
-        )?;
-        let run_kw = pyo3::types::PyDict::new(py);
-        run_kw.set_item("env", &env)?;
-        run_kw.set_item("timeout", timeout)?;
-        run_kw.set_item(
-            "stdout",
-            subprocess.getattr("DEVNULL")?,
-        )?;
-        run_kw.set_item(
-            "stderr",
-            subprocess.getattr("DEVNULL")?,
-        )?;
-        subprocess.call_method("run", (argv,), Some(&run_kw))?;
-        Ok(())
-    }
-
-    /// `emu._emu_flavor` twin: dosbox-or-dosemu backend pick.
-    #[pyfunction]
-    fn emu_flavor(py: Python<'_>) -> PyResult<Py<PyAny>> {
-        let emu = py.import("tpdecomp.emu")?;
-        let op = py.import("operator")?;
-        let force = emu
-            .getattr("os")?
-            .getattr("environ")?
-            .call_method1("get", ("TPDECOMP_EMU", ""))?
-            .call_method0("strip")?
-            .call_method0("lower")?;
-        if force.eq("emu2")? || force.eq("dosemu")? || force.eq("dosbox")? {
-            return Ok(force.unbind());
-        }
-        if force.is_truthy()? {
-            let msg: String = op
-                .call_method1(
-                    "mod",
-                    (
-                        "TPDECOMP_EMU must be emu2, dosbox or dosemu, got %r",
-                        &force,
-                    ),
-                )?
-                .extract()?;
-            return Err(pyo3::exceptions::PyValueError::new_err(msg));
-        }
-        if !emu.getattr("emu2_cmd")?.call0()?.is_none() {
-            return Ok("emu2".into_pyobject(py)?.into_any().unbind());
-        }
-        if !emu.getattr("dosbox_cmd")?.call0()?.is_none() {
-            return Ok("dosbox".into_pyobject(py)?.into_any().unbind());
-        }
-        Ok("dosemu".into_pyobject(py)?.into_any().unbind())
-    }
-
-    /// `emu._run_dosemu` twin: drive one DOSEMU2 batch.
-    #[pyfunction]
-    fn run_dosemu(
-        py: Python<'_>,
-        work: &Bound<PyAny>,
-        lines: &Bound<PyAny>,
-        timeout: &Bound<PyAny>,
-    ) -> PyResult<()> {
-        let emu = py.import("tpdecomp.emu")?;
-        let builtins = py.import("builtins")?;
-        let op = py.import("operator")?;
-        let mkdir_kw = pyo3::types::PyDict::new(py);
-        mkdir_kw.set_item("exist_ok", true)?;
-        op.call_method1("truediv", (work, "local"))?.call_method(
-            "mkdir",
-            (),
-            Some(&mkdir_kw),
-        )?;
-        let body = "\r\n"
-            .into_pyobject(py)?
-            .call_method1(
-                "join",
-                (op.call_method1(
-                    "add",
-                    (
-                        lines,
-                        pyo3::types::PyList::new(
-                            py,
-                            ["exitemu".into_pyobject(py)?],
-                        )?,
-                    ),
-                )?,),
-            )?
-            .add("\r\n".into_pyobject(py)?.into_any())?
-            .call_method1("encode", ("latin1",))?;
-        op.call_method1("truediv", (work, "BUILD.BAT"))?
-            .call_method1("write_bytes", (body,))?;
-        let env_kw = pyo3::types::PyDict::new(py);
-        env_kw.set_item("TERM", "dumb")?;
-        let env = builtins.call_method(
-            "dict",
-            (emu.getattr("os")?.getattr("environ")?,),
-            Some(&env_kw),
-        )?;
-        let cmd = emu.getattr("dosemu_cmd")?.call0()?;
-        if cmd.is_none() {
-            return Err(
-                pyo3::exceptions::PyFileNotFoundError::new_err(
-                    "dosemu backend selected but dosemu is not installed",
-                ),
-            );
-        }
-        let subprocess = emu.getattr("subprocess")?;
-        let argv = op.call_method1(
-            "add",
-            (
-                &cmd,
-                pyo3::types::PyList::new(
-                    py,
-                    [
-                        "-o".into_pyobject(py)?.into_any(),
-                        builtins.call_method1(
-                            "str",
-                            (op.call_method1(
-                                "truediv",
-                                (work, "dosemu.log"),
-                            )?,),
-                        )?,
-                        "--Flocal_dir"
-                            .into_pyobject(py)?
-                            .into_any(),
-                        builtins.call_method1(
-                            "str",
-                            (op.call_method1(
-                                "truediv",
-                                (work, "local"),
-                            )?,),
-                        )?,
-                        "-t".into_pyobject(py)?.into_any(),
-                        "-K".into_pyobject(py)?.into_any(),
-                        builtins.call_method1("str", (work,))?,
-                        "-E".into_pyobject(py)?.into_any(),
-                        "BUILD.BAT".into_pyobject(py)?.into_any(),
-                        "-I".into_pyobject(py)?.into_any(),
-                        "$_cpu_vm=\"jit\""
-                            .into_pyobject(py)?
-                            .into_any(),
-                    ],
-                )?,
-            ),
-        )?;
-        let run_kw = pyo3::types::PyDict::new(py);
-        run_kw.set_item("env", &env)?;
-        run_kw.set_item("timeout", timeout)?;
-        run_kw.set_item(
-            "stdin",
-            subprocess.getattr("DEVNULL")?,
-        )?;
-        run_kw.set_item(
-            "stdout",
-            subprocess.getattr("DEVNULL")?,
-        )?;
-        run_kw.set_item(
-            "stderr",
-            subprocess.getattr("DEVNULL")?,
-        )?;
-        subprocess.call_method("run", (argv,), Some(&run_kw))?;
-        Ok(())
-    }
 }

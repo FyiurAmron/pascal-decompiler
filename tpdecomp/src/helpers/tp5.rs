@@ -207,7 +207,7 @@ pub(super) fn runtime_shapes(system: &[u8]) -> Vec<(i64, HelperShape)> {
     if tp5_build(system).is_some() { shapes(system) } else { Vec::new() }
 }
 
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

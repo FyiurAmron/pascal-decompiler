@@ -94,7 +94,6 @@ pub struct TpuLayout {
     pub reloc_start: i64,
 }
 
-#[cfg_attr(feature = "python", pyo3::pyclass(module = "tpdecomp.tpdecomp_rs", get_all))]
 #[derive(Debug, Clone, PartialEq)]
 pub struct Reloc {
     pub unit_num: i64,
@@ -104,7 +103,6 @@ pub struct Reloc {
     pub offset: i64,
 }
 
-#[cfg_attr(feature = "python", pyo3::pyclass(module = "tpdecomp.tpdecomp_rs", get_all))]
 #[derive(Debug, Clone, PartialEq)]
 pub struct Block {
     pub index: i64,
@@ -114,7 +112,6 @@ pub struct Block {
     pub owner: i64,
 }
 
-#[cfg_attr(feature = "python", pyo3::pyclass(module = "tpdecomp.tpdecomp_rs", get_all))]
 #[derive(Debug, Clone, PartialEq)]
 pub struct Entry {
     pub index: i64,
@@ -122,7 +119,6 @@ pub struct Entry {
     pub offset: i64,
 }
 
-#[cfg_attr(feature = "python", pyo3::pyclass(module = "tpdecomp.tpdecomp_rs", get_all))]
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProcParam {
     pub tag: i64,
@@ -130,7 +126,6 @@ pub struct ProcParam {
     pub passing: String,
 }
 
-#[cfg_attr(feature = "python", pyo3::pyclass(module = "tpdecomp.tpdecomp_rs", get_all))]
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProcSig {
     pub result_tag: i64,
@@ -293,7 +288,6 @@ pub struct DataBlockTables<'a> {
     pub variables: Vec<DataBlockRecord<'a>>,
 }
 
-#[cfg_attr(feature = "python", pyo3::pyclass(module = "tpdecomp.tpdecomp_rs", get_all, set_all))]
 #[derive(Debug, Clone, PartialEq)]
 pub struct DataBlock {
     pub name: String,
@@ -364,7 +358,6 @@ pub fn read_data_symbols(
     Ok(DataSymbols { const_blocks, var_blocks, variables, constants })
 }
 
-#[cfg_attr(feature = "python", pyo3::pyclass(module = "tpdecomp.tpdecomp_rs", get_all))]
 #[derive(Debug, Clone, PartialEq)]
 pub struct VarSym {
     pub name: String,
@@ -397,7 +390,6 @@ pub struct ProcedureRecord {
     pub arguments: i64,
 }
 
-#[cfg_attr(feature = "python", pyo3::pyclass(module = "tpdecomp.tpdecomp_rs", get_all))]
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProcSym {
     pub name: String,
@@ -409,7 +401,6 @@ pub struct ProcSym {
     pub rec_off: i64,
 }
 
-#[cfg_attr(feature = "python", pyo3::pyclass(module = "tpdecomp.tpdecomp_rs", get_all))]
 #[derive(Debug, Clone, PartialEq)]
 pub struct ConstSym {
     pub name: String,
@@ -418,7 +409,6 @@ pub struct ConstSym {
     pub rec_off: i64,
 }
 
-#[cfg_attr(feature = "python", pyo3::pyclass(module = "tpdecomp.tpdecomp_rs", get_all))]
 #[derive(Debug, Clone, PartialEq)]
 pub struct ConstVarSym {
     pub name: String,
@@ -680,7 +670,6 @@ pub fn read_integer_constant(
     Ok(bytes.try_into().ok().map(i32::from_le_bytes).map(i64::from))
 }
 
-#[cfg_attr(feature = "python", pyo3::pyclass(module = "tpdecomp.tpdecomp_rs", get_all))]
 #[derive(Debug, Clone, PartialEq)]
 pub struct FieldSym {
     pub name: String,
@@ -836,7 +825,6 @@ pub fn read_record_type(
     }))
 }
 
-#[cfg_attr(feature = "python", pyo3::pyclass(module = "tpdecomp.tpdecomp_rs", get_all))]
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TypeSym {
     pub name: String,

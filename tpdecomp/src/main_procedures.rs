@@ -16,7 +16,7 @@ use crate::pool_constants::{Pool, PoolConstant, PoolReferences};
 use crate::s1b::{SpanCtx, VsinkVote};
 use crate::s6::MInsn;
 
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 #[path = "../../tests/native_helpers/string_siblings.rs"]
 mod string_siblings;
 

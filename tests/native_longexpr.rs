@@ -1,5 +1,3 @@
-#![cfg(not(feature = "python"))]
-
 use std::collections::HashMap;
 
 use tpdecomp_rs::model::{HelperMirror, ParamSlotMirror};
@@ -8,16 +6,11 @@ use tpdecomp_rs::s1b::{Engine, SpanCtx};
 use tpdecomp_rs::s1b_drive::shapes;
 use tpdecomp_rs::s6::{disassemble_rs, MInsn};
 
-#[path = "support/instruction_rows.rs"]
-mod instruction_rows;
 #[path = "support/match_value.rs"]
 #[allow(dead_code)]
 mod match_value;
-#[path = "support/shape_oracle.rs"]
-mod shape_oracle;
 
-// The compiler windows and source spellings from tests/test_longexpr.py.
-// Keep each pytest vector independently selectable in Cargo.
+// Compiler windows and their source spellings, one test each.
 const L05: &str = "b80500509a8005080031d28bc88bdaa150009903c113d38bc88bdab8e80331d22bc11bd3a35000";
 const L10: &str = "b80a00509a8005070031d28bc88bdaa150009903c113d3a35000";
 const L18: &str = "a15600995250b80500509a8005090031d28bc88bdaa150009903c113d3595b2bc11bd35250b80700509a8005090031d28bc88bdaa154009903c113d3595b2bc11bd3a35000";
@@ -76,54 +69,6 @@ fn longexpr_funccall_edges() {
             "{result} at {end}",
         );
     }
-}
-
-#[test]
-fn live_shape_parity() {
-    use match_value::SweepValue;
-    use shape_oracle::arg;
-
-    let Some(mut cases) = shape_oracle::cases() else {
-        return;
-    };
-    let calls = cases.remove("longexpr_funccall_edges").expect("missing function-call edge case");
-    assert!(cases.is_empty());
-    assert_eq!(calls.len(), 16);
-    let mut panics = 0;
-    for (index, call) in calls.into_iter().enumerate() {
-        assert_eq!(call.probe, "longexpr_funccall");
-        let args = &call.args;
-        let rows: Vec<String> = arg(args, 0);
-        let view: Vec<_> = rows.iter().map(|row| instruction_rows::instruction(row)).collect();
-        let pos = arg(args, 1);
-        let helpers = arg(args, 2);
-        let empty_slots: HashMap<i64, [(); 0]> = arg(args, 5);
-        let ctx = FunccallCtx {
-            span_set: arg(args, 3),
-            ret_of: arg(args, 4),
-            params: empty_slots.into_keys().map(|target| (target, Vec::new())).collect(),
-            results: tpdecomp_rs::shared::Shared::new(arg(args, 6)),
-            entries: tpdecomp_rs::shared::Shared::new(arg(args, 7)),
-            paragraph: arg(args, 8),
-            body_start: arg(args, 9),
-            cross_bytes: arg(args, 10),
-        };
-        let run = || longexpr_funccall(&view, pos, &helpers, &ctx);
-        if let Some(expected) = call.panic {
-            assert!(call.expected.is_none());
-            assert_eq!(pos, view.len() as i64);
-            let Err(panic) = std::panic::catch_unwind(run) else {
-                panic!("function-call edge {index}: expected an out-of-bounds panic");
-            };
-            assert_eq!(panic.downcast_ref::<String>(), Some(&expected), "function-call edge {index}");
-            panics += 1;
-        } else {
-            let mut actual = String::new();
-            run().encode(&mut actual);
-            assert_eq!(Some(actual), call.expected, "function-call edge {index}");
-        }
-    }
-    assert_eq!(panics, 3);
 }
 
 fn instructions(base: i64, hex: &str) -> Vec<MInsn> {

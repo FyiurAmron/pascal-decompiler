@@ -1,5 +1,3 @@
-#![cfg(not(feature = "python"))]
-
 use tpdecomp_rs::bundle_render::BundleFiles;
 
 #[path = "native_helpers/gotos.rs"]

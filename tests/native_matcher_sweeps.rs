@@ -1,5 +1,3 @@
-#![cfg(not(feature = "python"))]
-
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
@@ -45,8 +43,6 @@ fn total(insns: &[MInsn]) -> Vec<(&'static str, i64)> {
 }
 
 sweeps!(10000, plain;
-    ptr_table_byte_store_sweep => |v, p, _| s1a::ptr_table_byte_store(v, p)
-        .map(|(part, field, value, len)| (m1::table_part_val("ptable", part), field, value, len)),
     ptr_table_empty_cmp_sweep => |v, p, _| s1a::ptr_table_empty_cmp(v, p)
         .map(|(part, field, target, len)| (m1::table_part_val("ptable", part), field, target, len)),
     and_chain_sweep => |v, p, _| s1a::and_chain(v, p)
@@ -90,7 +86,7 @@ sweeps!(50000, |_| vec![
     long_jcc_sweep => |v, p, wanted| s1a::long_jcc(&v[p as usize], *wanted as i64),
 );
 
-// Python counts each position once for this pair; the fixture has one run per matcher.
+// The fixture has one run per matcher.
 sweeps!(20000, |_| vec![
     ("push_acc", s1a::push_acc as fn(&[MInsn], i64) -> bool),
     ("pop_arg", s1a::pop_arg),
@@ -161,8 +157,6 @@ with_helpers!(
     str_pair_cmp_sweep ["str_eq"] => |v, p, h| s1a::str_pair_cmp(v, p, h)
         .map(|(left, right, target, len, op)| (operand_pair(left), operand_pair(right), target, len, op)),
     val_call_sweep ["str_of_char", "val_core"] => s1a::val_call,
-    write_mixed_call_sweep ["text_write_long", "text_write_str", "text_write_char", "text_write_close", "io_check"] =>
-        s1a::write_mixed_call,
     read_str_tablecell_call_sweep ["text_read_str", "text_readln", "text_write_close", "io_check"] =>
         |v, p, h| s1a::read_str_tablecell_call(v, p, h)
             .map(|(file, part, maxlen, readln, len)| (file, m1::table_part_val("table", part), maxlen, readln, len)),
@@ -195,9 +189,7 @@ with_helpers!(
     random_rev_sub_sweep ["random_limit"] => s1a::random_rev_sub,
     random_seed_store_sweep ["random_limit"] => s1a::random_seed_store,
     random_two_call_sweep ["random_limit"] => s1a::random_two_call,
-    long_random_assign_sweep ["random_limit"] => s1a::long_random_assign,
     long_sub_call_assign_sweep ["random_limit"] => s1a::long_sub_call_assign,
-    long_sub_random_assign_sweep ["random_limit"] => s1a::long_sub_random_assign,
     block_transfer_call_sweep ["file_block_read", "file_block_write"] => s1a::block_transfer_call,
     str_idx_char_cmp_sweep ["str_copy_fn", "str_copy"] => s1a::str_idx_char_cmp,
     random_pushed_trunc_long_sweep ["int_to_real", "real_mul", "real_trunc", "random_limit"] =>

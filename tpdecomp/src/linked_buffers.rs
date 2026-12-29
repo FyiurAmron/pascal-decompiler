@@ -288,7 +288,7 @@ mod buffer_argument_tests {
         assert_eq!(e.found.flats[&32].1, ["  P0000(Title, Buf[44], True);"]);
     }
 }
-#[cfg(all(test, not(feature = "python")))]
+#[cfg(test)]
 mod tests {
     use crate::model::ParamSlotMirror;
     use crate::s1b::{Engine, RowVerdict, SpanCtx};

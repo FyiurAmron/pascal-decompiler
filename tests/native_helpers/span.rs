@@ -73,7 +73,6 @@ fn reference(section: &str) -> std::str::Lines<'static> {
 
 #[test]
 fn ifield_kind() {
-    use tpdecomp_rs::span::{check_probe_arity, ProbeArgsError};
     let ctx = layout_ctx();
     for (factor, disp, width, expected) in [
         (8, 0x100, 2, Some("word")), (8, 0x100, 1, None),
@@ -85,13 +84,10 @@ fn ifield_kind() {
         assert_eq!(s1b_help::ifield_kind(&ctx, factor, disp, width).as_deref(), expected,
             "{factor}, {disp:#x}, {width}");
     }
-    // The bridge rejects the short part before the typed helper can run.
-    assert_eq!(check_probe_arity(4, 5), Err(ProbeArgsError::Value));
 }
 
 #[test]
 fn word_table_text() {
-    use tpdecomp_rs::span::{check_probe_arity, ProbeArgsError};
     let ctx = layout_ctx();
     let mut expected = reference("word_table_text");
     for space in ["local", "param", "global", "bogus"] {
@@ -108,8 +104,6 @@ fn word_table_text() {
     }
     assert!(expected.next().is_none());
     assert_eq!(s1b_help::word_table_text(&ctx, "local", 8, 0, 2, 0x300), Some(("GT[L]".into(), "word".into())));
-    // Native takes separate typed fields; tuple unpacking belongs to the bridge.
-    assert_eq!(check_probe_arity(5, 6), Err(ProbeArgsError::Value));
 }
 
 #[test]
@@ -131,15 +125,10 @@ fn ptr_table_field() {
     assert!(expected.next().is_none());
     assert_eq!(s1b_help::ptr_table_field(&ctx, "local", 8, 0, 4, 0x400, 0),
         Some(("GP[L]^".into(), "string".into(), None)));
-    // The bridge returns None for the short tuple before entering the helper.
-    assert!(!s1b_help::has_pointer_table_field(5));
-    assert!(!s1b_help::has_pointer_table_field(6));
-    assert!(s1b_help::has_pointer_table_field(7));
 }
 
 #[test]
 fn ifield_counter_text() {
-    use tpdecomp_rs::span::{check_probe_arity, ProbeArgsError};
     let mut ctx = layout_ctx();
     ctx.frame_locals.insert(20, ("K".into(), "integer".into()));
     ctx.slots = vec![slot(6, 2, false, "Word"), slot(10, 2, false, "Byte")];
@@ -166,15 +155,10 @@ fn ifield_counter_text() {
         let input = IfieldCounter::from_counter4("counter", space, ident, adjust);
         assert_eq!(s1b_help::ifield_counter_text(&ctx, &input).as_deref(), Some(text));
     }
-    // A malformed tuple cannot be expressed as a typed IfieldCounter; these
-    // are the native guards the bridge uses before constructing one.
-    assert_eq!(check_probe_arity(3, 4), Err(ProbeArgsError::Value));
-    assert_eq!(check_probe_arity(4, 5), Err(ProbeArgsError::Value));
 }
 
 #[test]
 fn table_field_text() {
-    use tpdecomp_rs::span::{check_probe_arity, ProbeArgsError};
     let ctx = layout_ctx();
     let mut expected = reference("table_field_text");
     for space in ["local", "global", "bogus"] {
@@ -195,8 +179,6 @@ fn table_field_text() {
         }
     }
     assert!(expected.next().is_none());
-    // The typed helper always receives an explicit flag.
-    assert_eq!(check_probe_arity(8, 9), Err(ProbeArgsError::Value));
 }
 
 fn check(expected: &mut std::str::Lines<'_>, got: impl SweepValue, input: impl std::fmt::Debug) {
@@ -263,7 +245,6 @@ fn word_ref_entry() {
     use tpdecomp_rs::span::Val;
 
     let ctx = layout_ctx();
-    // Python's _word_ref_entry on _layout_ctx(), in reference test order.
     let offsets = [0x500, 0x501, 0x999, 8, 12, 6, -8, -12, -99, 0];
     let missing = [None; 10];
     for (tag, expected) in [
