@@ -13600,6 +13600,10 @@ at (8, 0) and (25, 0) throughout and are omitted.
   P029 to P032, P101, P211, P221 and P303 have less assembly, no other
   source changes. DIGIWARR.EXE takes 14.6 s instead of 12.0 s, OTCHLAN.EXE
   4.2 s instead of 3.7 s.
+- 2026-12-29 Unused filler locals of 2 and 256 bytes are declared as a word and
+  a `string`: 36 of 93 in OTCHLAN, 7 more in DIGIWARR and BUBBLE. The size is
+  the only evidence, so the `Pad` names stay. All four games link exactly, also
+  with `word_type = word`.
 - 2026-12-29 OTCHLAN has no Word or Integer cast left in the default output,
   from 6, and DIGIWARR has 419 instead of 430. TPC 7.01 and 5.5 emit the same
   image with and without a cast around a whole value in an assignment, a value

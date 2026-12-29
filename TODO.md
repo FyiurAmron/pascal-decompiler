@@ -40,8 +40,7 @@ No explanations, finished items or narration shall be placed here.
   nested blocks (23 to one label in TPD13ED.PAS), backward jumps from inside
   a block, and jumps to a shared tail. Most of those checked so far read as
   gotos of the author (see the log of 2026-12-28).
-- Find owners for the 93 filler locals that are left. Removing any one of
-  them changes the EXE.
+- Find types for the 57 filler locals (`Pad`) that are not 2 or 256 bytes.
 
 ### 3. General
 

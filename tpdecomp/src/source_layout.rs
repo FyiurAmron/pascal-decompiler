@@ -12,6 +12,7 @@ use std::sync::LazyLock;
 use indexmap::IndexMap;
 use regex::Regex;
 
+use crate::ledger::tpu_symbols_source;
 pub use crate::source_types::WordRules;
 use crate::source_types::{apply, recovered, regex, Edit, Model, Scope, HEADER, LINE_CAP};
 
@@ -373,6 +374,28 @@ fn drop_local_padding(sources: &mut IndexMap<String, String>) {
     apply(sources, groups);
 }
 
+/// Declare unused fillers of the size of a word or a string as such. The
+/// author's type is unknown: only the size speaks for it, and the names stay.
+fn type_fillers(sources: &mut IndexMap<String, String>, word: &str) {
+    let model = Model::new(sources);
+    let mut groups = Vec::new();
+    for scope in &model.scopes {
+        // Such a unit follows the symbols of its TPU.
+        if tpu_symbols_source(model.texts[scope.file]).is_some() { continue }
+        for (line, size) in locals(&model, scope).into_iter().flat_map(|local| local.fillers) {
+            let kind = match size {
+                Some(2) => word,
+                Some(256) => "string",
+                _ => continue,
+            };
+            let text = &model.texts[scope.file][line.clone()];
+            let Some((name, _)) = text.split_once(": array[").filter(|_| text.ends_with("] of Byte;\n")) else { continue };
+            groups.push(vec![Edit::new(scope.file, line, format!("{name}: {kind};\n"))]);
+        }
+    }
+    apply(sources, groups);
+}
+
 fn unaligned(sources: &IndexMap<String, String>) -> bool {
     sources.values().any(|source| source.contains("{$A-") || source.contains(",A-"))
 }
@@ -524,13 +547,14 @@ pub fn refine(sources: &mut IndexMap<String, String>, rules: WordRules) {
     crate::source_conditions::join(sources, width);
     absorb_fillers(sources);
     drop_local_padding(sources);
+    type_fillers(sources, rules.preferred.unwrap_or("Integer"));
     crate::source_names::name_all_routines(sources);
     drop_qualifiers(sources);
     sources.values_mut().for_each(crate::source_names::name_labels);
     wrap_headers(sources);
     for source in sources.values_mut() {
         // Such a unit follows the line table of its TPU.
-        if crate::ledger::tpu_symbols_source(source).is_none() {
+        if tpu_symbols_source(source).is_none() {
             *source = crate::source_wrap::wrap(source, width);
         }
     }

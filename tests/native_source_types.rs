@@ -164,10 +164,20 @@ fn alignment_recreates_only_some_fillers() {
     assert_eq!(locals("  L1: Byte;\n  Pad1: Byte;\n  L4: Word;\n"), "L1: Byte; L4: Word;");
     assert_eq!(locals("  L1: Byte;\n  Pad1: Byte;\n  L3: Byte;\n"), "L1: Byte; Pad1: Byte; L3: Byte;");
     assert_eq!(locals("  L2: Word;\n  Pad1: array[0..1] of Byte;\n  L6: Word;\n"),
-        "L2: Word; Pad1: array[0..1] of Byte; L6: Word;");
+        "L2: Word; Pad1: Integer; L6: Word;");
     // The frame ends at an even offset.
     assert_eq!(locals("  L1: Byte;\n  Pad1: Byte;\n"), "L1: Byte;");
     assert_eq!(locals("  L2: Word;\n  Pad1: Byte;\n"), "L2: Word; Pad1: Byte;");
+}
+
+#[test]
+fn unused_fillers_take_the_type_of_their_size() {
+    let locals = |lines: &str, body: &str| refined_locals(lines, body);
+    let lines = "  L2: Word;\n  Pad1: array[0..255] of Byte;\n  L260: Word;\n  Pad2: array[0..3] of Byte;\n  L266: Word;\n  Pad3: array[0..1] of Byte;\n";
+    assert_eq!(locals(lines, "  Exit;\n"),
+        "L2: Word; Pad1: string; L260: Word; Pad2: array[0..3] of Byte; L266: Word; Pad3: Integer;");
+    // A filler that the code names keeps its bytes.
+    assert!(locals(lines, "  Pad3[0] := 1;\n").contains("Pad3: array[0..1] of Byte;"));
 }
 
 #[test]
