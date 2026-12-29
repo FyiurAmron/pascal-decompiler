@@ -187,7 +187,24 @@ fn unused_fillers_take_the_type_of_their_size() {
     let locals = |lines: &str, body: &str| refined_locals(lines, body);
     let lines = "  L2: Word;\n  Pad1: array[0..255] of Byte;\n  L260: Word;\n  Pad2: array[0..3] of Byte;\n  L266: Word;\n  Pad3: array[0..1] of Byte;\n";
     assert_eq!(locals(lines, "  Exit;\n"),
-        "L2: Word; Pad1: string; L260: Word; Pad2: array[0..3] of Byte; L266: Word; Pad3: Integer;");
+        "L2: Word; Pad1: string; L260: Word; Pad2: Integer; Pad3: Integer; L266: Word; Pad4: Integer;");
+    for (lines, expected) in [
+        // An odd size begins with the byte that aligns the string.
+        ("  L1: Byte;\n  Pad1: array[0..256] of Byte;\n", "L1: Byte; Pad1: string;"),
+        ("  L1: Byte;\n  Pad1: array[0..4608] of Byte;\n", "L1: Byte; Pad1: array[1..18] of string;"),
+        // Short strings like the one beside the filler, then words.
+        ("  L10: string[8];\n  Pad1: array[0..13] of Byte;\n  L26: Integer;\n",
+         "L10: string[8]; Pad1: string[8]; Pad2: Integer; Pad3: Integer; L26: Integer;"),
+        ("  Pad1: array[0..7] of Byte;\n  L14: string[4];\n", "Pad1: string[4]; Pad2: Integer; L14: string[4];"),
+        ("  L256: string;\n  Pad1: array[0..41] of Byte;\n", "L256: string; Pad1: string[41];"),
+        // Alignment gives the last byte before a word.
+        ("  L1: Byte;\n  Pad1: array[0..2] of Byte;\n  L6: Word;\n", "L1: Byte; Pad1: Integer; L6: Word;"),
+        ("  L2: Word;\n  Pad1: array[0..2] of Byte;\n  L6: Byte;\n", "L2: Word; Pad1: Integer; Pad2: Byte; L6: Byte;"),
+        // No strings and words explain this size.
+        ("  L2: Word;\n  Pad1: array[0..749] of Byte;\n", "L2: Word; Pad1: array[0..749] of Byte;"),
+    ] {
+        assert_eq!(locals(lines, "  Exit;\n"), expected);
+    }
     // A filler that the code names keeps its bytes.
     assert!(locals(lines, "  Pad3[0] := 1;\n").contains("Pad3: array[0..1] of Byte;"));
 }
@@ -197,7 +214,7 @@ fn a_cleared_byte_behind_a_filler_is_a_string() {
     let clear = |lines: &str| refined_locals(lines, "  L10 := 0;\n  L770 := 0;\n");
     // TPC 5.0, 5.5, 7.0 and 7.01 emit the same bytes for both spellings.
     assert_eq!(clear("  L2: Word;\n  Pad1: array[0..765] of Byte;\n  Pad2: Byte;\n  L770: Byte;\n"),
-        "L2: Word; Pad1: array[0..511] of Byte; L770: string; L770 := '';");
+        "L2: Word; Pad1: string; Pad2: string; L770: string; L770 := '';");
     // A string beside it gives the length.
     assert_eq!(clear("  L4: string[2];\n  Pad1: Byte;\n  Pad2: array[0..3] of Byte;\n  L10: Byte;\n  L16: string[4];\n"),
         "L4: string[2]; L10: string[4]; L16: string[4]; L10 := '';");
@@ -207,10 +224,10 @@ fn a_cleared_byte_behind_a_filler_is_a_string() {
     assert_eq!(clear("  L3: Byte;\n  Pad1: array[0..5] of Byte;\n  L10: Byte;\n  L16: string[4];\n"),
         "L3: Byte; Pad1: Byte; L10: string[4]; L16: string[4]; L10 := '';");
     // Any other use, or an odd offset, keeps the byte.
-    let kept = "L4: Word; Pad1: array[0..4] of Byte; L10: Byte;";
+    let kept = "L4: Word; Pad1: Integer; Pad2: Integer; Pad3: Byte; L10: Byte;";
     assert_eq!(refined_locals("  L4: Word;\n  Pad1: array[0..4] of Byte;\n  L10: Byte;\n", "  L10 := 0;\n  Inc(L10);\n"), kept);
     let odd = "  L4: Word;\n  Pad1: array[0..5] of Byte;\n  L11: Byte;\n";
-    assert_eq!(refined_locals(odd, "  L11 := 0;\n"), "L4: Word; Pad1: array[0..5] of Byte; L11: Byte;");
+    assert_eq!(refined_locals(odd, "  L11 := 0;\n"), "L4: Word; Pad1: Integer; Pad2: Integer; Pad3: Integer; L11: Byte;");
 }
 
 #[test]

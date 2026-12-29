@@ -13600,6 +13600,27 @@ at (8, 0) and (25, 0) throughout and are omitted.
   P029 to P032, P101, P211, P221 and P303 have less assembly, no other
   source changes. DIGIWARR.EXE takes 14.6 s instead of 12.0 s, OTCHLAN.EXE
   4.2 s instead of 3.7 s.
+- 2026-12-29 Every filler local of OTCHLAN.EXE has an ordinary type now: whole
+  strings, short strings like the one beside the filler, and words. The sizes
+  support it: the odd ones (257, 513, 4609 bytes) all begin with the byte that
+  aligns a string, 164 bytes twice hold two `string[80]` beside a
+  `string[80]`, and 14 bytes hold a `string[12]` beside a `string[12]`. The
+  split of a size into variables stays a guess, so the names stay `Pad`. In
+  DIGIWARR.EXE most sizes, such as 750 or 6751 bytes, fit no such split, and
+  those fillers stay byte arrays.
+- 2026-12-29 Global bytes that are only set to 0 or 1 and never read are
+  Boolean beside a Boolean, or in a run of such bytes that stores both values:
+  16 in OTCHLAN.EXE. All of its unread bytes link exactly either way, so the
+  EXE cannot decide. A single value is not enough: in DIGIWARR.EXE such bytes
+  repeat every 32 bytes like the fields of records, and B851E at the same
+  place holds other values.
+- 2026-12-29 OTCHLAN.EXE: `B1038` and the locals `L1` and `L2` of P4CBD are
+  signed. TPC 7.01 gives another EXE when any one is a Byte, or `B1038` and
+  `L1` together. P0468 clears `G3746[1]` to `[30]`, but the array starts at
+  10 behind other variables. This may be a bug of the game; the code stays.
+- 2026-12-29 The unit names before `TPDRxxxx` calls are dropped like those of
+  other unique names. The four games link exactly, also with each
+  `word_type`, and so do 444 of the 467 EXEs in `corpus/synthetic`.
 - 2026-12-29 OTCHLAN.EXE gotos: each of the 72 was replaced alone, and the
   project compiled with TPC 7.01, by `Break`, `Continue`, `Exit` or nothing,
   and where the nesting allows it by a negated `if`, an `else` around the

@@ -329,8 +329,11 @@ fn locals(model: &Model, scope: &Scope) -> Vec<Local> {
             continue;
         }
         let offset = crate::frame_layout::declared_depth(&name);
-        // Named locals and fillers tile the frame.
-        let tiled = || fillers.iter().try_fold(offset? - size?, |from, filler| Some(from - filler.1?));
+        // Named locals and fillers tile the frame, which starts at an even offset.
+        // The byte that aligns a short string is not part of a filler. A byte
+        // that is the result of a function takes the first place.
+        let tiled = || fillers.iter().try_fold(offset? - size?, |from, filler| Some(from - filler.1?))
+            .map(|from| if size.is_some_and(|size| size % 2 != 0) { from & !1 } else { from });
         let from = out.last().and_then(|before| before.offset).or_else(tiled);
         out.push(Local { name, kind, size, line: span, offset, from, fillers: std::mem::take(&mut fillers) });
         if last { break }
@@ -374,24 +377,97 @@ fn drop_local_padding(sources: &mut IndexMap<String, String>) {
     apply(sources, groups);
 }
 
-/// Declare unused fillers of the size of a word or a string as such. The
-/// author's type is unknown: only the size speaks for it, and the names stay.
+/// The types of unused variables that fill `size` bytes at an even offset.
+/// Whole strings come first, then short strings like those beside the filler,
+/// then up to four words. None if that does not explain the size.
+fn pieces(size: i64, beside: [&str; 2], word: &str) -> Option<Vec<String>> {
+    const WORDS: i64 = 8;
+    let slot = |kind: &str| element_size(kind).filter(|_| kind.starts_with("string")).map(|size| (size + 1) & !1);
+    let mut out = vec!["string".to_owned(); usize::try_from(size / 256).ok()?];
+    let mut rest = size % 256;
+    if let Some((kind, slot)) = beside.into_iter().filter_map(|kind| Some((kind, slot(kind)?)))
+        .find(|&(_, slot)| slot > 2 && slot <= rest && rest % slot <= WORDS) {
+        out.extend(std::iter::repeat_n(kind.to_owned(), (rest / slot) as usize));
+        rest %= slot;
+    } else if rest > WORDS && size < 256 && beside.contains(&"string") {
+        out.push(format!("string[{}]", rest - 1));
+        rest = 0;
+    }
+    if rest > WORDS { return None }
+    let words = std::iter::repeat_n(word.to_owned(), (rest / 2) as usize);
+    // Words stay together with the numbers beside the filler.
+    if beside[0].is_empty() || beside[0].starts_with("string") { out.extend(words) } else { out.splice(0..0, words); }
+    Some(out)
+}
+
+/// The types that take the place of the fillers before `local`.
+fn filled(local: &Local, beside: [&str; 2], word: &str, bound: bool) -> Option<Vec<String>> {
+    let from = local.from?;
+    let total = local.fillers.iter().map(|filler| filler.1).sum::<Option<i64>>()?;
+    let end = from + total;
+    // TPC aligns the first word or string itself.
+    let room = total - from % 2;
+    let mut choices = Vec::new();
+    if room >= 2 {
+        let kinds = pieces(room - room % 2, beside, word)?;
+        let mut longer = kinds.clone();
+        longer.push("Byte".into());
+        choices.extend([kinds, longer]);
+    }
+    if total <= 2 { choices.push(vec!["Byte".into(); total as usize]) }
+    choices.into_iter().find(|kinds| {
+        let Some(at) = kinds.iter().try_fold(from, |at, kind| Some(placed(at, local_size(kind)?))) else { return false };
+        match (local.offset, local.size) {
+            (Some(offset), Some(size)) => placed(at, size) == offset,
+            // Only the even end of the frame counts, unless a bound follows.
+            _ => local.name.is_empty() && (at == end || !bound && (at + 1) & !1 == (end + 1) & !1),
+        }
+    })
+}
+
+/// Declare unused fillers as the ordinary variables that their size suggests.
+/// The author's types are unknown, so the names stay `Pad`.
 fn type_fillers(sources: &mut IndexMap<String, String>, word: &str) {
+    let aligned = !unaligned(sources);
     let model = Model::new(sources);
     let mut groups = Vec::new();
     for scope in &model.scopes {
         // Such a unit follows the symbols of its TPU.
         if tpu_symbols_source(model.texts[scope.file]).is_some() { continue }
-        for (line, size) in locals(&model, scope).into_iter().flat_map(|local| local.fillers) {
-            let kind = match size {
-                Some(2) => word,
-                Some(256) => "string",
-                _ => continue,
-            };
-            let text = &model.texts[scope.file][line.clone()];
-            let Some((name, _)) = text.split_once(": array[").filter(|_| text.ends_with("] of Byte;\n")) else { continue };
-            groups.push(vec![Edit::new(scope.file, line, format!("{name}: {kind};\n"))]);
+        let rows = locals(&model, scope);
+        let bound = saves_byte_bound(&model.texts, scope.file, &scope.range);
+        let mut number = 0;
+        let mut edits = Vec::new();
+        for (index, local) in rows.iter().enumerate() {
+            let (Some(first), Some(last)) = (local.fillers.first(), local.fillers.last()) else { continue };
+            let before = index.checked_sub(1).map_or("", |index| &rows[index].kind);
+            let kinds = Some(()).filter(|()| aligned).and_then(|()| filled(local, [before, &local.kind], word, bound));
+            let kinds = kinds.unwrap_or_else(|| local.fillers.iter().map(|(line, size)| match size {
+                Some(2) => word.to_owned(),
+                Some(256) => "string".into(),
+                _ => {
+                    let text = model.texts[scope.file][line.clone()].trim_end();
+                    text.split_once(": ").map_or(text, |row| row.1).trim_end_matches(';').to_owned()
+                }
+            }).collect());
+            let mut lines = String::new();
+            for group in kinds.chunk_by(|a, b| a == b) {
+                // More of one kind read best as an array.
+                let (count, kind) = if group.len() > 4 {
+                    (1, format!("array[1..{}] of {}", group.len(), group[0]))
+                } else {
+                    (group.len(), group[0].clone())
+                };
+                for _ in 0..count {
+                    number += 1;
+                    while scope.names.get(&format!("Pad{number}")).is_some()
+                        && !model.uses(&format!("Pad{number}"), Some(scope)).is_empty() { number += 1 }
+                    lines.push_str(&format!("  Pad{number}: {kind};\n"));
+                }
+            }
+            edits.push(Edit::new(scope.file, first.0.start..last.0.end, lines));
         }
+        if !edits.is_empty() { groups.push(edits) }
     }
     apply(sources, groups);
 }

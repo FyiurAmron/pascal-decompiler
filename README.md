@@ -223,9 +223,10 @@ toolchains = 7.01, 7.0
   decides for its variable.
 - `drop_padding` omits alignment fillers that TPC can regenerate in
   fully Pascal source.
-  Unused locals of 2 or 256 bytes are declared as `Integer` (or the
-  `word_type`) and `string`. Only the size speaks for these types, so the
-  locals keep their `Pad` names.
+  Other unused locals are declared as whole strings, short strings like the
+  one beside them, and `Integer` (or the `word_type`), where these explain the
+  size. Only the size speaks for these types, so the locals keep their `Pad`
+  names.
 - `elide_begin_end` controls single-statement blocks: `none`, `next-line`
   or `same-line`. An `if` alone in an `else` joins it as `else if`,
   except with `none`.

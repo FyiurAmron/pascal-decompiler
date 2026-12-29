@@ -34,11 +34,7 @@ No explanations, finished items or narration shall be placed here.
   in P2760 independently of the surrounding register saves. Require
   compiler evidence for each remaining machine-code boundary.
 
-### 2. OTCHLAN source quality
-
-- Find types for the 57 filler locals (`Pad`) that are not 2 or 256 bytes.
-
-### 3. General
+### 2. General
 
 - Remove the 4,781 assembly instructions left in the probe programs.
 - Check `tools/tpc-aot` synthetic link bytes and compare whole-sweep times
