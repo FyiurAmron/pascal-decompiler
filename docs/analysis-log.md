@@ -13898,7 +13898,7 @@ at (8, 0) and (25, 0) throughout and are omitted.
   Graph.PutImage pointer arrays and Graph.OutTextXY arguments raised
   U0449 to 182 of 278 matched instructions. The standalone BOMBKI
   main smoke took 0.442 s wall.
-- 2026-12-27 BUBBLE.EXE: the TP 5.5 renderer at cf134586 matched
+- 2026-12-27 BUBBLE.EXE: the TP 5.5 renderer at ae6c5781 matched
   4,501 of 5,925 near body instructions. A separate Rust probe placed
   161 emitted inline blocks on instruction boundaries (1,413 raw
   instructions, 3,635 bytes); 11 result loads are implicit. The
@@ -13915,7 +13915,7 @@ at (8, 0) and (25, 0) throughout and are omitted.
   previous raw link. Graph table restoration and relocation normalization
   yielded an exact match to the original corpus EXE. The rest of the
   application in these comparisons came from the manual control.
-- 2026-12-27 BUBBLE.EXE: `tests/de.sh BUBBLE.EXE` at 34441ff6
+- 2026-12-27 BUBBLE.EXE: `tests/de.sh BUBBLE.EXE` at d5480a26
   reported 624 Pascal and 1,361 assembly lines (31.4% Pascal).
   `segments.txt` records 1,825 instructions matched by statement
   patterns out of 5,925 body instructions in 35 checked near routines.
