@@ -232,7 +232,7 @@ fn digiwarr_byte_copies_render() {
     }
     assert!(files["TPD0BB0.PAS"].contains("P044B(TP044BBytes(Pad1));"));
     assert!(files["TPD0176.PAS"].contains("P0464(TP0464Bytes(L904));"));
-    assert!(files["TPD0176.PAS"].contains("TPD0BB0.TPDR0BB0(TTPDR0BB0Bytes(L904), TTPDR0BB0Bytes(Pad1), True);"));
+    assert!(files["TPD0176.PAS"].contains("    TPDR0BB0(TTPDR0BB0Bytes(L904), TTPDR0BB0Bytes(Pad1), True);"));
     assert!(files["TPD0BB0.PAS"].contains("procedure TPDR0BB0(L768: TTPDR0BB0Bytes; L1536: TTPDR0BB0Bytes; A2: Boolean);"));
     assert!(files["TPD0C6B.PAS"].contains("P04E8(TP04E8Bytes(L1504), TP04E8Bytes(Pad4), False, False);"));
     assert!(files["TPD0C6B.PAS"].contains("P05AD(TP05ADBytes(Pad2), True);"));

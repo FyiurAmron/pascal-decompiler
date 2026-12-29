@@ -556,7 +556,7 @@ fn cleared_string(
 
 /// Drop the unit before a name that only one unit declares.
 fn drop_qualifiers(sources: &mut IndexMap<String, String>) {
-    static NAME: LazyLock<Regex> = LazyLock::new(|| regex(r"\b(TPD[0-9A-F]{4})\.([A-Z][0-9A-F]+)\b"));
+    static NAME: LazyLock<Regex> = LazyLock::new(|| regex(r"\b(TPD[0-9A-F]{4})\.([A-Z][0-9A-F]+|TPDR[0-9A-F]{4})\b"));
     let model = Model::new(sources);
     let mut groups = Vec::new();
     for (file, code) in model.blanks.iter().enumerate() {
