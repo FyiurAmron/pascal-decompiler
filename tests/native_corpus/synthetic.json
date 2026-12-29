@@ -18,6 +18,7 @@
  ],
  "large/7.01d/A5.EXE": [
   "A5.PAS: <head>: declaration P0050: Word -> None",
+  "A5.PAS: <head>: declaration G0058: Integer -> Word",
   "A5.PAS: <head>: declaration B005A: ShortInt -> Byte",
   "A5.PAS: <head>: declaration B005B: ShortInt -> Byte",
   "A5.PAS: <head>: declaration B005C: ShortInt -> Byte",
@@ -124,6 +125,7 @@
  ],
  "large/7.01g/A5.EXE": [
   "A5.PAS: <head>: declaration P0050: Word -> None",
+  "A5.PAS: <head>: declaration G0058: Integer -> Word",
   "A5.PAS: <head>: declaration B005A: ShortInt -> Byte",
   "A5.PAS: <head>: declaration B005B: ShortInt -> Byte",
   "A5.PAS: <head>: declaration B005C: ShortInt -> Byte",
@@ -327,6 +329,7 @@
  ],
  "large/7.01s/A5.EXE": [
   "A5.PAS: <head>: declaration P0050: Word -> None",
+  "A5.PAS: <head>: declaration G0058: Integer -> Word",
   "A5.PAS: <head>: declaration B005A: ShortInt -> Byte",
   "A5.PAS: <head>: declaration B005B: ShortInt -> Byte",
   "A5.PAS: <head>: declaration B005C: ShortInt -> Byte",
@@ -431,6 +434,7 @@
  ],
  "large/7.0d/A5.EXE": [
   "A5.PAS: <head>: declaration P0050: Word -> None",
+  "A5.PAS: <head>: declaration G0058: Integer -> Word",
   "A5.PAS: <head>: declaration B005A: ShortInt -> Byte",
   "A5.PAS: <head>: declaration B005B: ShortInt -> Byte",
   "A5.PAS: <head>: declaration B005C: ShortInt -> Byte",
@@ -537,6 +541,7 @@
  ],
  "large/7.0g/A5.EXE": [
   "A5.PAS: <head>: declaration P0050: Word -> None",
+  "A5.PAS: <head>: declaration G0058: Integer -> Word",
   "A5.PAS: <head>: declaration B005A: ShortInt -> Byte",
   "A5.PAS: <head>: declaration B005B: ShortInt -> Byte",
   "A5.PAS: <head>: declaration B005C: ShortInt -> Byte",
@@ -740,6 +745,7 @@
  ],
  "large/7.0s/A5.EXE": [
   "A5.PAS: <head>: declaration P0050: Word -> None",
+  "A5.PAS: <head>: declaration G0058: Integer -> Word",
   "A5.PAS: <head>: declaration B005A: ShortInt -> Byte",
   "A5.PAS: <head>: declaration B005B: ShortInt -> Byte",
   "A5.PAS: <head>: declaration B005C: ShortInt -> Byte",

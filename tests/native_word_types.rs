@@ -177,6 +177,38 @@ fn var_arguments_link_array_elements_and_fields() {
     assert_eq!(refined(&signed), signed);
 }
 
+/// Each cast, and whether TPC converts the value in its place anyway.
+const IMPLICIT: &[(&str, &str, bool)] = &[
+    ("G0050 := Integer(G0052 + G0054);", "G0050 := G0052 + G0054;", true),
+    ("B0056 := Word(G0054);", "B0056 := G0054;", true),
+    ("case Word(G0054) of\n    1: B0056 := 1;\n    700: B0056 := 2;\n  end;", "case G0054 of\n    1: B0056 := 1;\n    700: B0056 := 2;\n  end;", true),
+    ("case Word(G0054) of\n    1..5: B0056 := 1;\n    700: B0056 := 2;\n  end;", "case G0054 of\n    1..5: B0056 := 1;\n    700: B0056 := 2;\n  end;", false),
+    ("G0050 := Integer(G0054) + 1;", "G0050 := G0054 + 1;", false),
+    ("if Integer(G0054) = 5 then B0056 := 1;", "if G0054 = 5 then B0056 := 1;", false),
+];
+
+#[test]
+fn a_cast_that_the_place_implies_goes_away() {
+    for &(cast, plain, implied) in IMPLICIT {
+        let source = |statement: &str| program("Integer", &format!("  {statement}\n"));
+        assert_eq!(refined(&source(cast)), source(if implied { plain } else { cast }));
+    }
+    let call = |argument: &str| format!("program P;\nvar\n  G0050: LongInt;\n  G0054: Char;\nprocedure P0001(A0: Integer; var A1: LongInt);\nbegin\n  \
+        A1 := A0 div 3;\nend;\nbegin\n  P0001({argument}, G0050);\nend.\n");
+    assert_eq!(refined(&call("Word(G0050)")), call("G0050"));
+    // Only a cast makes a number of a Char.
+    assert_eq!(refined(&call("Word(G0054)")), call("Word(G0054)"));
+}
+
+#[test]
+fn a_cast_for_a_var_parameter_can_type_the_variable() {
+    let source = |kind: &str, argument: &str, more: &str| format!("program P;\nvar\n  G0050: {kind};\nprocedure P0001(var A0: Word);\nbegin\n  \
+        WriteLn(A0);\nend;\nbegin\n  P0001({argument});\n  G0050 := G0050 + 1;\n{more}end.\n");
+    assert_eq!(refined(&source("Integer", "Word(G0050)", "")), source("Word", "G0050", ""));
+    let signed = source("Integer", "Word(G0050)", "  WriteLn(G0050);\n");
+    assert_eq!(refined(&signed), signed);
+}
+
 /// The compiler evidence behind the rules above.
 #[test]
 #[ignore = "requires TPC 7.01 and 5.5"]
@@ -198,6 +230,9 @@ fn compilers_emit_the_code_that_the_rules_assume() {
         assert!(compile(indexed("Word", SUM)) == compile(indexed("Integer", SUM)), "{version}: {SUM}");
         for statement in SIGNED {
             assert!(compile(indexed("Word", statement)) != compile(indexed("Integer", statement)), "{version}: {statement}");
+        }
+        for &(cast, plain, implied) in IMPLICIT {
+            assert_eq!(image("Integer", cast) == image("Integer", plain), implied, "{version}: {cast}");
         }
         for item in ["G0050[B0062].F0000", "G0058[B0062]"] {
             let before = indexed("Word", &format!("Str(Integer({item}), S);"));

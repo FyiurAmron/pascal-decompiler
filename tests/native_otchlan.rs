@@ -1385,7 +1385,7 @@ fn one_sided_boolean_result_on_both_native_routes() {
 
     #[test]
     fn word_refinement_declares_shared() {
-        for declaration in ["  G31E4: Integer;", "  G586A: Integer;", "  G586C: Integer;"] {
+        for declaration in ["  G31E4: Integer;", "  G586A: Word;", "  G586C: Word;"] {
             assert!(host().contains(declaration), "{declaration}");
         }
     }

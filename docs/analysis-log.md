@@ -13600,6 +13600,13 @@ at (8, 0) and (25, 0) throughout and are omitted.
   P029 to P032, P101, P211, P221 and P303 have less assembly, no other
   source changes. DIGIWARR.EXE takes 14.6 s instead of 12.0 s, OTCHLAN.EXE
   4.2 s instead of 3.7 s.
+- 2026-12-29 OTCHLAN has no Word or Integer cast left in the default output,
+  from 6, and DIGIWARR has 419 instead of 430. TPC 7.01 and 5.5 emit the same
+  image with and without a cast around a whole value in an assignment, a value
+  argument, an index and a `case` without ranges, also for a LongInt; with a
+  range in the `case`, inside a sum and in a comparison they differ. A cast in
+  a `var` argument can also type its variable: G586A, G586C and G5870 are Word.
+  In A5.EXE of `corpus/synthetic/large` this finds the Word of the original.
 - 2026-12-29 DIGIWARR takes 7.4 s instead of 16.3 s and OTCHLAN 3.1 s instead
   of 4.8 s, the best of three runs each. The clones of a
   span context share their maps until one changes them (`shared.rs`), the maps

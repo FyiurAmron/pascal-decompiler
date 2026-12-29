@@ -169,6 +169,26 @@ fn small(text: &str) -> Option<bool> {
 }
 
 impl<'m, 'a> Nodes<'m, 'a> {
+    fn new(
+        model: &'m Model<'a>, rules: WordRules, kind: &'static str, other: &'static str,
+        rows: &'m [(Declared, Vec<(usize, Range<usize>)>)],
+    ) -> Self {
+        static ASM: LazyLock<Regex> = LazyLock::new(|| regex(r"(?m)^( *)(?:.* )?asm\n(?:.*\n)*? *end;?$|^ *asm .* end;?$"));
+        static RESULT: LazyLock<Regex> = LazyLock::new(|| regex(r"(?m)^function (\w+)(?:\([^()]*\))?: (\w+);"));
+        Self {
+            model, rules, kind, other,
+            places: rows.iter().filter(|(declared, _)| declared.kind == other).enumerate()
+                .map(|(node, (declared, _))| ((declared.file, declared.span.start), node)).collect(),
+            selectors: rows.iter().flat_map(|(declared, uses)| {
+                uses.iter().filter(|(file, span)| model.blanks[*file][span.clone()].contains(['[', '.']))
+                    .map(move |place| (place.clone(), declared))
+            }).collect(),
+            results: model.blanks.iter().flat_map(|code| RESULT.captures_iter(code))
+                .map(|found| (found[1].to_owned(), found[2].to_owned())).collect(),
+            assembly: model.blanks.iter().map(|code| ASM.find_iter(code).map(|found| found.range()).collect()).collect(),
+        }
+    }
+
     fn code(&self, file: usize) -> &'m str {
         &self.model.blanks[file]
     }
@@ -426,6 +446,57 @@ impl<'m, 'a> Nodes<'m, 'a> {
         matches!(&self.code(*of)[span], "Word" | "Integer" | "Byte" | "ShortInt").then_some(())
     }
 
+    /// Whether an expression of integer types has a variable, or None if it
+    /// has something else.
+    fn integral(&self, file: usize, span: Range<usize>) -> Option<bool> {
+        let code = self.code(file);
+        let mut at = span.start;
+        let mut found = false;
+        while let Some(next) = token(code, at).filter(|next| next.end <= span.end) {
+            let text = &code[next.clone()];
+            at = next.end;
+            if matches!(text, "+" | "-" | "*" | "div" | "mod" | "shl" | "shr" | "and" | "or" | "xor" | "not" | "(" | ")") || small(text).is_some() {
+                continue;
+            }
+            if !is_word(text.as_bytes()[0]) { return None }
+            while let Some(&letter) = code.as_bytes().get(at) {
+                match letter {
+                    b'.' => at = token(code, at + 1)?.end,
+                    b'[' => at = bracket_end(code, at)?,
+                    b'(' | b'^' => return None,
+                    _ => break,
+                }
+            }
+            let kind = self.kind_of(file, next.start, &code[next.start..at])?;
+            if !matches!(kind.as_str(), "Byte" | "ShortInt" | "Integer" | "Word" | "LongInt") { return None }
+            found = true;
+        }
+        Some(found)
+    }
+
+    /// Whether the place of a whole value converts it like a cast to a word.
+    fn converts(&self, file: usize, span: Range<usize>) -> Option<()> {
+        let code = self.code(file);
+        let (whole, left, right) = expression(code, &span)?;
+        if whole != span { return None }
+        match (left.0, right.0) {
+            (Edge::Assign, Edge::End) => self.stored(file, left.1.start),
+            (Edge::Assign, Edge::Word) if matches!(&code[right.1.clone()], "else" | "end" | "until") => self.stored(file, left.1.start),
+            (Edge::Word, Edge::Word) if &code[left.1.clone()] == "case" => self.labels(file, left.1.start).then_some(()),
+            (Edge::Index, Edge::Index) => Some(()),
+            (Edge::Open | Edge::Comma, Edge::Open | Edge::Comma) => {
+                let (open, index) = enclosing(code, span.start)?;
+                if &code[open..open + 1] != "(" { return None }
+                let name = &code[token_before(code, open)?];
+                let routine = self.model.routines.iter().find(|routine| routine.name == name)?;
+                let (of, list) = routine.headers.first()?;
+                let (_, kind, reference) = parameters(self.code(*of), list)?.into_iter().nth(index)?;
+                (!reference && matches!(&self.code(*of)[kind], "Word" | "Integer" | "Byte" | "ShortInt")).then_some(())
+            }
+            _ => None,
+        }
+    }
+
     fn slot(&self, routine: &str, parameter: &str) -> Option<&Declared> {
         self.model.scopes.iter().filter_map(|scope| scope.names.get(parameter)).find(|declared| {
             declared.slot.as_ref().is_some_and(|slot| self.model.routines[slot.routine].name == routine)
@@ -466,23 +537,22 @@ fn declarations(model: &Model, other: &str) -> Vec<(Declared, Vec<(usize, Range<
 
 /// Whether the variables of a program change to the preferred type.
 pub(super) fn prefer(model: &Model, rules: WordRules) -> Vec<Vec<Edit>> {
-    static ASM: LazyLock<Regex> = LazyLock::new(|| regex(r"(?m)^( *)(?:.* )?asm\n(?:.*\n)*? *end;?$|^ *asm .* end;?$"));
-    static RESULT: LazyLock<Regex> = LazyLock::new(|| regex(r"(?m)^function (\w+)(?:\([^()]*\))?: (\w+);"));
+    choose(model, rules, false)
+}
+
+/// Variables that take the other type because a cast says so. A `var`
+/// argument has to be of the type of its parameter, which can show a sign.
+pub(super) fn follow_casts(model: &Model, rules: WordRules) -> Vec<Vec<Edit>> {
+    let other = rules.preferred.map(|kind| if kind == "Integer" { "Word" } else { "Integer" });
+    choose(model, WordRules { preferred: other, ..rules }, true)
+}
+
+fn choose(model: &Model, rules: WordRules, by_casts: bool) -> Vec<Vec<Edit>> {
     let Some(kind) = rules.preferred else { return Vec::new() };
     let other = if kind == "Integer" { "Word" } else { "Integer" };
     let rows = declarations(model, other);
+    let nodes = Nodes::new(model, rules, kind, other, &rows);
     let candidates: Vec<_> = rows.iter().filter(|(declared, _)| declared.kind == other).collect();
-    let nodes = Nodes {
-        model, rules, kind, other,
-        places: candidates.iter().enumerate().map(|(node, (declared, _))| ((declared.file, declared.span.start), node)).collect(),
-        selectors: rows.iter().flat_map(|(declared, uses)| {
-            uses.iter().filter(|(file, span)| model.blanks[*file][span.clone()].contains(['[', '.']))
-                .map(move |place| (place.clone(), declared))
-        }).collect(),
-        results: model.blanks.iter().flat_map(|code| RESULT.captures_iter(code))
-            .map(|found| (found[1].to_owned(), found[2].to_owned())).collect(),
-        assembly: model.blanks.iter().map(|code| ASM.find_iter(code).map(|found| found.range()).collect()).collect(),
-    };
     let mut parents: Vec<_> = (0..candidates.len()).collect();
     let mut groups = Vec::new();
     for (node, (declared, uses)) in candidates.into_iter().enumerate() {
@@ -518,6 +588,7 @@ pub(super) fn prefer(model: &Model, rules: WordRules) -> Vec<Vec<Edit>> {
                     }
                 }
             }
+            if by_casts && edits.iter().any(|edit| !edit.text.is_empty()) { return None }
             edits.extend(model.retype(declared, kind, false)?);
             Some(edits)
         })();
@@ -527,20 +598,52 @@ pub(super) fn prefer(model: &Model, rules: WordRules) -> Vec<Vec<Edit>> {
         }
         groups.push(edits);
     }
-    let mut joined: IndexMap<usize, Option<Vec<Edit>>> = IndexMap::new();
+    let mut joined: IndexMap<usize, Option<(usize, Vec<Edit>)>> = IndexMap::new();
     for (node, edits) in groups.into_iter().enumerate() {
-        let group = joined.entry(root(&mut parents, node)).or_insert_with(|| Some(Vec::new()));
+        let group = joined.entry(root(&mut parents, node)).or_insert_with(|| Some(Default::default()));
         match (group.as_mut(), edits) {
-            (Some(group), Some(edits)) => group.extend(edits),
+            (Some((size, group)), Some(edits)) => {
+                *size += 1;
+                group.extend(edits);
+            }
             _ => *group = None,
         }
     }
-    joined.into_values().flatten().map(|mut group| {
+    let idle = if by_casts { Vec::new() } else { idle_expressions(&nodes) };
+    joined.into_values().flatten().map(|(size, mut group)| {
         // Every variable of an expression asks for the same changes.
         group.sort_by_key(|edit| (edit.file, edit.span.start));
         group.dedup_by_key(|edit| (edit.file, edit.span.clone()));
-        group
-    }).chain(idle_expressions(&nodes)).collect()
+        (size, group)
+    }).filter(|(size, group)| {
+        // A cast is two edits: its head and its parenthesis.
+        !by_casts || group.iter().filter(|edit| edit.text.is_empty()).count() >= 2 * size
+    }).map(|(_, group)| group).chain(idle).collect()
+}
+
+/// Casts around a whole value that TPC converts to a word or byte anyway.
+///
+/// It takes the low word of a LongInt in an assignment, a value argument, an
+/// index and the selector of a `case`. The casts are evidence for the other
+/// passes, so this comes last.
+pub(super) fn implicit_casts(model: &Model) -> Vec<Vec<Edit>> {
+    static CAST: LazyLock<Regex> = LazyLock::new(|| regex(r"\b(?:Integer|Word)\("));
+    let rows = declarations(model, "Word");
+    let nodes = Nodes::new(model, WordRules::default(), "Integer", "Word", &rows);
+    let mut out = Vec::new();
+    for (file, code) in model.blanks.iter().enumerate() {
+        for found in CAST.find_iter(code) {
+            let (at, open) = (found.start(), found.end() - 1);
+            if nodes.assembly[file].iter().any(|range| range.contains(&at)) { continue }
+            let Some(close) = nodes.close(file, open) else { continue };
+            let inner = open + 1..close - 1;
+            if nodes.integral(file, inner.clone()) != Some(true) || nodes.converts(file, at..close).is_none() { continue }
+            let mut needs = Needs::default();
+            needs.uncast(file, at, inner);
+            out.push(needs.edits);
+        }
+    }
+    out
 }
 
 /// Casts of an expression to the type that it has anyway.

@@ -852,6 +852,12 @@ pub(crate) fn refine_types(sources: &mut IndexMap<String, String>, rules: WordRu
         changed |= apply(sources, groups);
         if !changed { break }
     }
+    let last: [fn(&Model, WordRules) -> Vec<Vec<Edit>>; 2] = [words::follow_casts, |model, _| words::implicit_casts(model)];
+    for pass in last {
+        let mut groups = pass(&Model::new(sources), rules);
+        groups.sort_by_key(|group| group.iter().map(|edit| (edit.file, edit.span.start)).min());
+        apply(sources, groups);
+    }
 }
 
 #[cfg(all(test, not(feature = "python")))]
