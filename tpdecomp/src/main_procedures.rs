@@ -136,7 +136,7 @@ pub(crate) fn recover(
     let mut plan = LinkedUnitPlan {
         code: LinkedCode { size, spans, chunks: Vec::new() },
         init: None, startup: None, starts: starts.clone(), entries: names.clone(), records, constants, run_ranges,
-        system, helpers, relocations, bare, profile: exe.profile,
+        system, helpers, relocations, bare, profile: exe.profile, coprocessor: exe.coprocessor(),
     };
     // `$G` is global. A frame that differs from the main one, or that TPC
     // does not write, is part of an assembler procedure.
@@ -165,10 +165,13 @@ pub(crate) fn recover(
         bodies
     });
     let paragraphs: Vec<_> = context.code_units.keys().copied().collect();
-    let pops = crate::s3::PopsMaps {
+    let returns = crate::exe::pre_entry_return_map(segment);
+    let mut pops = crate::s3::PopsMaps {
         paragraph: exe.cs, system_seg: system,
-        unit_rets: crate::exe::unit_return_map(exe, &paragraphs).into_iter().collect(),
-        pre_rets: crate::exe::pre_entry_return_map(segment).into_iter().collect(),
+        // Procedures call each other near.
+        unit_rets: crate::exe::unit_return_map(exe, &paragraphs).into_iter()
+            .chain(returns.iter().map(|(&start, &bytes)| ((exe.cs, start), bytes))).collect(),
+        pre_rets: returns.into_iter().collect(),
         helper_pops: plan.helpers.iter().map(|(&offset, shape)| (offset, shape.pops)).collect(),
     };
     let streams = [("main".to_owned(), body.to_vec())];
@@ -252,7 +255,8 @@ pub(crate) fn recover(
         let own: Vec<_> = bodies.procedures.iter().map(|body| (body.start, body.instructions.as_slice())).collect();
         let callers: Vec<_> = std::iter::once(body).chain(own.iter().map(|&(_, code)| code)).collect();
         crate::const_strings::retype(&own, &callers, &mut slots);
-        crate::param_recovery::unused_bytes(&own, &callers, &mut slots);
+        let callers: Vec<_> = callers.into_iter().map(|code| (exe.cs, "main", code)).collect();
+        crate::param_recovery::unused_bytes(exe.cs, &own, &callers, &mut pops, &mut slots);
         records.clear();
         constructors = bodies.procedures.iter().filter(|body| crate::value_records::is_constructor(&body.instructions, system))
             .map(|body| body.start).collect();

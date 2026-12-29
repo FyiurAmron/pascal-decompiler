@@ -198,12 +198,42 @@ fn detail_branch(raw: &[u8], addr: u64) -> (Option<i64>, Option<(i64, i64)>) {
     })
 }
 
+/// Decode an emulator interrupt with its operand as one x87 instruction.
+fn emulated_x87(cs: &Capstone, code: &[u8], addr: i64, relocs: &HashSet<i64>) -> Option<MInsn> {
+    let (bytes, skip) = crate::coprocessor::emulated(code)?;
+    let mut iter = cs.disasm_iter(&bytes, addr as u64).ok()?;
+    let insn = iter.next().filter(|insn| insn.id().0 != 0)?;
+    // A prefix and the escape byte have no counterpart in the image.
+    let operand = insn.len() - if bytes[0] == 0x9B { 1 } else { bytes.len() - code[skip..].len().min(3) };
+    let raw = code.get(..skip + operand)?.to_vec();
+    if (addr..addr + raw.len() as i64).any(|at| relocs.contains(&at)) {
+        return None;
+    }
+    let mnemonic = insn.mnemonic().unwrap_or("");
+    let mnemonic = if mnemonic == "wait" { "fwait" } else { mnemonic };
+    Some(MInsn {
+        addr, raw, mnemonic: mnemonic.to_owned(),
+        op_str: insn.op_str().unwrap_or("").replace("xword ptr", "tbyte ptr"),
+        reloc: false, branch_target: None, far_call: None, id: insn.id().0 as i64, original: None,
+    })
+}
+
 /// Twin of `disasm._disassemble_py`: decode one buffer.
 pub fn disassemble_rs(
     code: &[u8],
     base: i64,
     relocs: &HashSet<i64>,
 ) -> Vec<MInsn> {
+    sweep(code, base, relocs, false)
+}
+
+/// `disassemble_rs` for a program with coprocessor code, which TPC writes as
+/// emulator interrupts.
+pub fn disassemble_x87(code: &[u8], base: i64, relocs: &HashSet<i64>) -> Vec<MInsn> {
+    sweep(code, base, relocs, true)
+}
+
+fn sweep(code: &[u8], base: i64, relocs: &HashSet<i64>, x87: bool) -> Vec<MInsn> {
     NORM.with(|cell| {
         let cs = cell.borrow();
         let mut iter = cs
@@ -213,6 +243,13 @@ pub fn disassemble_rs(
         while let Some(insn) = iter.next() {
             let addr = insn.address() as i64;
             let id = insn.id().0 as i64;
+            let here = (addr - base) as usize;
+            if let Some(emulated) = x87.then(|| emulated_x87(&cs, &code[here..], addr, relocs)).flatten() {
+                let next = here + emulated.raw.len();
+                out.push(emulated);
+                iter = cs.disasm_iter(&code[next..], base as u64 + next as u64).expect("capstone iter");
+                continue;
+            }
             if id == 0 {
                 for k in 0..insn.len() {
                     let byte = code[(addr - base) as usize + k];

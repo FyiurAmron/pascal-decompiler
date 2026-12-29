@@ -267,7 +267,9 @@ pub fn anchor_data_blocks(sources: &mut IndexMap<String, String>) {
     let mut used = HashSet::new();
     for source in sources.values() {
         for line in source.lines().filter(|line| !field.is_match(line) && !line.starts_with("  if False then ")) {
-            used.extend(name.find_iter(line).map(|found| found.as_str().to_owned()));
+            // `seg X` only relocates the data segment.
+            used.extend(name.find_iter(line).filter(|found| !line[..found.start()].ends_with(" seg "))
+                .map(|found| found.as_str().to_owned()));
         }
     }
     for (_, source) in sources.iter_mut().filter(|(file, _)| !file.starts_with('_')) {
@@ -304,7 +306,7 @@ pub fn anchor_data_blocks(sources: &mut IndexMap<String, String>) {
                 break;
             }
         }
-        if fields.iter().all(|(_, name, _)| source.matches(name.as_str()).count() < 2) {
+        if fields.iter().all(|(_, name, _)| source.matches(name.as_str()).count() - source.matches(&format!(" seg {name}")).count() < 2) {
             let cells: Vec<_> = fields.iter().map(|(offset, name, _)| (*offset, name.as_str())).collect();
             for line in &mut lines {
                 if let Some(text) = indexed_operand(line, &cells) {
@@ -314,6 +316,76 @@ pub fn anchor_data_blocks(sources: &mut IndexMap<String, String>) {
             *source = lines.join("\n");
         }
     }
+}
+
+/// Give the variables of the program to a unit if no source names them.
+///
+/// TPC leaves out a `var` block without a symbolic reference. The block then
+/// belongs to the unit whose variables follow it, or, if no unit declares
+/// variables, to the unit that indexes from it.
+pub(crate) fn move_unnamed_block(sources: &mut IndexMap<String, String>, main_file: &str) -> Option<()> {
+    static FIELD: OnceLock<Regex> = OnceLock::new();
+    let field = FIELD.get_or_init(|| Regex::new(r"^  ([BFGP])([0-9A-F]{4}): ([^;]+);").expect("re"));
+    let fields = |lines: &[&str]| -> Vec<(i64, String, String)> {
+        lines.iter().filter_map(|line| {
+            let found = field.captures(line)?;
+            Some((i64::from_str_radix(&found[2], 16).ok()?, format!("{}{}", &found[1], &found[2]), found[3].to_owned()))
+        }).collect()
+    };
+    let main = sources.get(main_file)?;
+    let lines: Vec<_> = main.split('\n').collect();
+    let first = lines.iter().position(|line| *line == "var")?;
+    let last = first + 1 + lines[first + 1..].iter().position(|line| !line.starts_with(' '))?;
+    let own = fields(&lines[first..last]);
+    let (at, _, kind) = own.last()?;
+    if *at < 0x52 {
+        // Only the word that TPC reserves without file variables.
+        return None;
+    }
+    let end = at + crate::source_layout::local_size(kind).or_else(|| (kind == "string").then_some(256))?;
+    if sources.values().any(|text| own.iter().any(|(_, name, _)| {
+        text.match_indices(name.as_str()).count() > usize::from(text == main)
+    })) {
+        return None;
+    }
+    let units: Vec<_> = sources.iter().filter(|(file, _)| {
+        file.as_str() != main_file && !file.starts_with('_') && file.ends_with(".PAS")
+    }).map(|(file, text)| (file.clone(), text.split('\n').collect::<Vec<_>>())).collect();
+    let starts: Vec<_> = units.iter().filter_map(|(file, lines)| {
+        let head = lines.iter().position(|line| *line == "implementation")?;
+        Some((fields(&lines[..head]).first()?.0, file))
+    }).collect();
+    let cells: Vec<_> = own.iter().filter(|(_, name, _)| !name.starts_with('P'))
+        .map(|(offset, name, _)| (*offset, name.as_str())).collect();
+    let indexes = |line: &str| operand_address(line).is_some_and(|address| (0..end).contains(&address));
+    let (file, text) = if let Some((_, file)) = starts.iter().find(|(start, _)| *start == end) {
+        let mut lines = units.iter().find(|(name, _)| name == *file)?.1.clone();
+        let at = lines.iter().position(|line| field.is_match(line))?;
+        let moved = main.split('\n').skip(first).take(last - first).filter(|line| field.is_match(line));
+        lines.splice(at..at, moved);
+        ((*file).clone(), lines.join("\n"))
+    } else {
+        let users: Vec<_> = units.iter().filter(|(_, lines)| lines.iter().any(|line| indexes(line))).collect();
+        let [(file, unit)] = users.as_slice() else { return None };
+        if !starts.is_empty() || cells.is_empty() || lines.iter().any(|line| indexes(line)) {
+            return None;
+        }
+        let mut unit: Vec<_> = unit.iter().map(|line| {
+            Some(*line).filter(|line| indexes(line)).and_then(|line| indexed_operand(line, &cells)).unwrap_or_else(|| (*line).to_owned())
+        }).collect();
+        let head = unit.iter().position(|line| line == "interface")? + 1;
+        let at = if unit.get(head)?.starts_with("uses ") {
+            head + unit[head..].iter().position(|line| line.ends_with(';'))? + 1
+        } else {
+            head
+        };
+        unit.splice(at..at, lines[first..last].iter().map(|line| (*line).to_owned()));
+        (file.clone(), unit.join("\n"))
+    };
+    let rest = [&lines[..first], &lines[last..]].concat().join("\n");
+    sources.insert(main_file.to_owned(), rest);
+    sources.insert(file, text);
+    Some(())
 }
 
 /// Declare the initialized bytes at `start` as a typed constant of the
@@ -449,6 +521,27 @@ fn indexed_operand(line: &str, cells: &[(i64, &str)]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_block_that_nothing_names_moves_to_a_unit() {
+        let main = "program T;\nuses U;\nvar\n  F0052: Real;\nbegin\n  P;\nend.\n";
+        let unit = |head: &str, body: &str| format!("unit U;\ninterface\n{head}procedure P;\nimplementation\n{body}end.\n");
+        let run = |text: String| {
+            let mut sources = IndexMap::from([("T.PAS".to_owned(), main.to_owned()), ("U.PAS".to_owned(), text)]);
+            move_unnamed_block(&mut sources, "T.PAS").map(|()| sources)
+        };
+        let moved = run(unit("var\n  G0058: Word;\n", "")).unwrap();
+        assert_eq!(moved["T.PAS"], "program T;\nuses U;\nbegin\n  P;\nend.\n");
+        assert_eq!(moved["U.PAS"], unit("var\n  F0052: Real;\n  G0058: Word;\n", ""));
+        assert!(run(unit("var\n  G005A: Word;\n", "")).is_none(), "the data do not follow");
+        assert!(run(unit("", "")).is_none(), "nothing uses the block");
+        let pad = "program T;\nuses U;\nvar\n  F0050: Integer;\nbegin\n  P;\nend.\n".to_owned();
+        let mut sources = IndexMap::from([("T.PAS".to_owned(), pad), ("U.PAS".to_owned(), unit("var\n  G0052: Word;\n", ""))]);
+        assert!(move_unnamed_block(&mut sources, "T.PAS").is_none(), "TPC leaves out the pad");
+        let code = "    db $8B, $85, $50, $00 { mov ax, word ptr [di + 0x50] -- displacement TPC would shorten, emitted as data }\n";
+        let moved = run(unit("", code)).unwrap();
+        assert_eq!(moved["U.PAS"], unit("var\n  F0052: Real;\n", "    mov ax, word ptr F0052[di - 2]\n"));
+    }
 
     #[test]
     fn places_the_system_files_at_the_end() {

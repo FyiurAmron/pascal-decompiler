@@ -16026,6 +16026,13 @@ impl Engine {
         let Some((name, args, byte_length)) = hit else {
             return RowVerdict::Next;
         };
+        // Pascal calls a routine of the same unit with `push cs`.
+        if self.insns[pos as usize..].iter().find_map(|insn| insn.far_call)
+            .is_some_and(|(segment, _)| segment == self.ctx.paragraph && Some(segment) != self.ctx.system_seg)
+            && !self.ctx.main_body
+        {
+            return RowVerdict::Next;
+        }
         let words: i64 = args.iter().map(|(kind, _)| if kind == "longvar" { 2 } else { 1 }).sum();
         if let (false, Some(arity)) = (self.ctx.main_body, &self.ctx.far_arity) {
             let Some((seg, off)) = self.insns[pos as usize..].iter().find_map(|ins| ins.far_call) else {

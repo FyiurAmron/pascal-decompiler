@@ -281,13 +281,13 @@ fn linked_data_image(main: &[u8], unit: &[u8], init: Option<u16>) -> Vec<u8> {
 }
 
 #[test]
-fn uncarved_main_globals_follow_the_first_decoded_host() {
+fn globals_that_no_unit_uses_stay_in_the_program() {
     let main = b"\xb8\x01\0\x50\x9a\0\0\x06\0\xa3\xa0\x02";
     let load = b"\x55\x89\xe5\x8b\x46\x06\x5d\xca\x02\0";
     let files = linked_data_files(main, load, None);
-    let host = &files.sources["TPD0006.PAS"];
-    assert!(host.contains("P0050: Word;") && host.contains("G02A0: Integer;"), "{host}");
-    assert!(!files.sources["CELLS.PAS"].contains("G02A0:"));
+    let program = &files.sources["CELLS.PAS"];
+    assert!(program.contains("P0050: Word;") && program.contains("G02A0: Integer;"), "{program}");
+    assert!(!files.sources["TPD0006.PAS"].contains("G02A0"));
 
     let partial = [load.as_slice(), b"\x55\x89\xe5\x90\x89\xec\x5d\xcb"].concat();
     let files = linked_data_files(main, &partial, None);
@@ -334,10 +334,10 @@ fn uncarved_unit_needs_a_record_at_or_above_0052() {
 
     let later = b"\xb8\x01\0\x50\x9a\0\0\x06\0\xa1\x54\0";
     let files = linked_data_files(later, load, None);
-    let host = &files.sources["TPD0006.PAS"];
-    assert!(host.contains("F0052: Integer;") && host.contains("G0054: Integer;"), "{host}");
-    assert!(!host.contains("F0050:") && !host.contains("P0050:"));
-    assert!(files.sources["CELLS.PAS"].contains("mov ax, word ptr [54h]"));
+    let program = &files.sources["CELLS.PAS"];
+    assert!(program.contains("F0050: LongInt;") && program.contains("G0054: Integer;"), "{program}");
+    assert!(program.contains("mov ax, word ptr [G0054]"), "{program}");
+    assert!(!files.sources["TPD0006.PAS"].contains("\nvar\n"));
 
     // In this System the store from the unit also changes Input.
     let store = b"\x55\x89\xe5\x8b\x46\x06\xa3\x50\0\x5d\xca\x02\0";
@@ -779,11 +779,10 @@ fn pointer_table_uses_the_same_pointee_as_its_field_accesses() {
             b"\x8b\x3e\x64\0\xd1\xe7\xd1\xe7\xc4\xbd\x54\0\x83\x3e\x64\0\x01\x75\xed",
         ].concat();
         let files = linked_data_files(&main, b"\x55\x89\xe5\x8b\x46\x06\x5d\xca\x02\0", None);
-        let unit = &files.sources["TPD0006.PAS"];
-        assert!(unit.contains("T0054 = record") && unit.contains("F0009: Byte;"), "{unit}");
-        assert!(unit.contains("P0050: Word;") && unit.contains("G0052: Integer;"), "{unit}");
-        assert!(unit.contains("G0054: array[0..1] of ^T0054;"), "{unit}");
         let program = &files.sources["CELLS.PAS"];
+        assert!(program.contains("T0054 = record") && program.contains("F0009: Byte;"), "{program}");
+        assert!(program.contains("F0050: Integer;") && program.contains("G0052: Integer;"), "{program}");
+        assert!(program.contains("G0054: array[0..1] of ^T0054;"), "{program}");
         assert!(program.contains("G0054[0]^.F0009 := 0;"), "{program}");
         assert_eq!(program.contains("G0054[1]^.F0009 := 0;"), field == 9, "{program}");
         assert_eq!(program.contains("mov byte ptr es:[di + 0Bh], 0"), field == 11, "{program}");

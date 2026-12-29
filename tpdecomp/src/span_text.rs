@@ -376,6 +376,8 @@ fn convert_span_once(
     {
         // Static-link recovery checked the caller's use of AL.
         Some("Byte")
+    } else if origin == SpanOrigin::LinkedUnit {
+        crate::exe::unit_result_type(&insns, &slots)
     } else {
         crate::exe::result_type(&insns, &slots)
     };
@@ -409,7 +411,7 @@ fn convert_span_once(
     if context.compose && crate::config::active().layout_flags().runtime_evidence {
         evidence.chars.extend(stock_char_results(&insns, &context));
     }
-    // The copies of record parameters follow the result and the strings.
+    // Records and strings are copied in declaration order.
     let (copied, fields) = if context.compose && !context.value_records.is_empty() {
         crate::value_records::frame(&insns, &slots, &context.value_records, frame.temps).ok_or("records")?
     } else {
@@ -544,7 +546,11 @@ fn convert_span_once(
     // Without a project there is no unit to name. The calls that stay in
     // assembly are data then.
     let unnamed = ctx.compose && ctx.code_units.is_empty();
-    if let Some(reason) = crate::exe::span_relocation_gate(&engine.insns, &segments, ctx.paragraph).filter(|_| !unnamed) {
+    // A far call to a named routine of the same unit keeps its segment.
+    let own_calls = engine.insns.iter().filter_map(|insn| insn.far_call).filter(|call| call.0 == ctx.paragraph)
+        .all(|(_, offset)| ctx.own_entries.get(&ctx.paragraph).is_some_and(|names| names.contains_key(&offset)));
+    let own = if own_calls && origin == SpanOrigin::LinkedUnit { -1 } else { ctx.paragraph };
+    if let Some(reason) = crate::exe::span_relocation_gate(&engine.insns, &segments, own).filter(|_| !unnamed) {
         return Err(reason);
     }
     // Additional label lines change a forged TPU's recorded line budget.
@@ -993,6 +999,13 @@ pub(crate) fn assembler_items(
         let unbound_far = insn.far_call.is_some_and(|(target, _)| {
             !context.code_units.contains_key(&target)
         });
+        if let Some(text) = segment_load(insn, &context) {
+            lines.push(AssemblyLine {
+                text, bytes: insn.raw.len(), instruction: Some(index),
+                span: Some((insn.addr, insn.end())), ..asm_text("")
+            });
+            continue;
+        }
         if unbound_far || !unshortenable && insn.far_call.is_none() {
             if let Some(note) = crate::s1a::db_note(insn, &rendered, context.system, context.far_names) {
                 lines.push(raw_assembler(insn, context.comments.then_some(note.as_str()), program_listing));
@@ -1019,6 +1032,15 @@ pub(crate) fn assembler_items(
         lines.push(AssemblyLine { definition: Some(end), ..asm_text(format!("    {label}:")) });
     }
     lines
+}
+
+/// Load the segment of a unit through one of its routines. Data bytes would
+/// lose the relocation.
+fn segment_load(insn: &MInsn, context: &AssemblyContext<'_>) -> Option<String> {
+    let (&[0xB8..=0xBF, low, high], true) = (insn.raw.as_slice(), insn.reloc) else { return None };
+    let segment = i64::from(u16::from_le_bytes([low, high]));
+    let (_, name) = context.entries.get(&segment)?.iter().filter(|(_, name)| !name.is_empty()).min()?;
+    Some(format!("    mov {}, seg {name}", insn.op_str.split_once(',')?.0))
 }
 
 /// Build the pre-split tape, before adding delimiters around assembler runs.

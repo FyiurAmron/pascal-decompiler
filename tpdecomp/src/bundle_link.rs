@@ -284,8 +284,25 @@ pub fn verify_reconstruction(
     mut reconstruct: impl FnMut(&BTreeSet<i64>, &BTreeSet<String>, bool) -> Result<BundleFiles, String>,
 ) -> Result<VerifiedReconstruction, String> {
     verify_rounds(main_file, max_rounds, &mut reconstruct,
-        |files| verify_prepared_bundle(original, files, toolchain),
+        |files| verify_with_constants(original, files, main_file, toolchain),
         |files, alias| verify_recovered_system(original, files, main_file, alias, toolchain))
+}
+
+/// Link the bundle. If the result differs and System is implicit, try again
+/// with the initialized data of the program declared.
+fn verify_with_constants(
+    original: &[u8], files: &BundleFiles, main_file: &str, toolchain: &BundleToolchain<'_>,
+) -> Result<VerifiedBundleLink, String> {
+    let link = verify_prepared_bundle(original, files, toolchain)?;
+    if link.verification.byte_exact || !kept_aliases(files).is_empty() {
+        return Ok(link);
+    }
+    let candidates = std::fs::read(toolchain.compiler.join("TURBO.TPL")).ok()
+        .zip(crate::mz::parse_mz_bytes(original).ok())
+        .map(|(library, image)| crate::initialized_data::candidates(&image, files, main_file, &library));
+    Ok(candidates.into_iter().flatten().find_map(|files| {
+        verify_prepared_bundle(original, &files, toolchain).ok().filter(|link| link.verification.byte_exact)
+    }).unwrap_or(link))
 }
 
 fn verify_rounds(

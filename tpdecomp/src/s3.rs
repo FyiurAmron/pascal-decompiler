@@ -89,6 +89,13 @@ pub fn call_push_total(before: &[MInsn], far: bool) -> i64 {
     2 * (pushes - i64::from(synthetic_cs))
 }
 
+/// The last instruction that can push an argument of the call. `push cs`
+/// before a near call is the return segment.
+fn arguments_end(code: &[MInsn], call: i64) -> i64 {
+    let far = code[call as usize].raw.first() == Some(&0xE8) && call > 0 && code[call as usize - 1].raw == [0x0E];
+    call - 1 - i64::from(far)
+}
+
 /// Twin of `reconstruct._skip_pushed_args`.
 pub fn skip_pushed_args(
     code: &[MInsn],
@@ -113,7 +120,7 @@ pub fn skip_pushed_args(
             j -= 1;
         } else if (ins.id == X86_INS_CALL && !has_pfx(&ins.raw, &[0xF2])) || ins.id == X86_INS_LCALL {
             let sub = pops_resolve(kind, ins, maps)?;
-            let inner = skip_pushed_args(code, j - 1, sub, kind, maps, budget)?;
+            let inner = skip_pushed_args(code, arguments_end(code, j), sub, kind, maps, budget)?;
             j = inner;
         } else if is_flow_op(ins.id, &ins.raw) {
             return None;
@@ -125,6 +132,26 @@ pub fn skip_pushed_args(
         Some(j)
     } else {
         None
+    }
+}
+
+/// The push of the argument that has `bytes` of later arguments, for the
+/// call at `call`. Nested calls take their own arguments.
+pub(crate) fn argument_push(code: &[MInsn], call: usize, bytes: i64, kind: &str, maps: &PopsMaps) -> Option<usize> {
+    let mut budget = 400;
+    let mut at = skip_pushed_args(code, arguments_end(code, call as i64), bytes, kind, maps, &mut budget)?;
+    loop {
+        let insn = code.get(usize::try_from(at).ok()?)?;
+        if insn.id == X86_INS_PUSH {
+            return Some(at as usize);
+        }
+        at = if insn.id == X86_INS_CALL || insn.id == X86_INS_LCALL {
+            skip_pushed_args(code, arguments_end(code, at), pops_resolve(kind, insn, maps)?, kind, maps, &mut budget)?
+        } else if is_flow_op(insn.id, &insn.raw) {
+            return None;
+        } else {
+            at - 1
+        };
     }
 }
 
@@ -157,7 +184,7 @@ pub fn chain_push_total(
                 break;
             };
             let Some(nxt) =
-                skip_pushed_args(code, k - 1, sub, resolver, maps, &mut budget)
+                skip_pushed_args(code, arguments_end(code, k), sub, resolver, maps, &mut budget)
             else {
                 break;
             };

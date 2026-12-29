@@ -362,7 +362,7 @@ mod tests {
             helpers: [(0x20, crate::helpers::HelperShape {
                 name: "str_insert".into(), pops: 10, framed: false, note: String::new(),
             })].into(),
-            relocations: Default::default(), bare: Default::default(), profile: Default::default(),
+            relocations: Default::default(), bare: Default::default(), profile: Default::default(), coprocessor: false,
         };
         let body = |start, instructions| LinkedProcedureBody {
             start, end: start + 64, body_start: start + 4, body_end: start + 60,

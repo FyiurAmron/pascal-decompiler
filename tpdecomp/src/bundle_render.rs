@@ -157,6 +157,21 @@ pub(crate) fn prepare_unit_candidates(
         })();
         prepared.insert(paragraph, result);
     }
+    if crate::config::active().layout_flags().runtime_evidence {
+        let bodies: IndexMap<i64, Vec<_>> = prepared.iter().filter_map(|(&paragraph, unit)| {
+            let unit = unit.as_ref().ok()?;
+            Some((paragraph, unit.bodies.procedures.iter().map(|body| (body.start, body.instructions.clone())).collect()))
+        }).collect();
+        let callers: Vec<_> = std::iter::once((image.cs, "main", streams[0].1.as_slice()))
+            .chain(bodies.iter().flat_map(|(&paragraph, bodies)| {
+                bodies.iter().map(move |(_, code)| (paragraph, "unit", code.as_slice()))
+            })).collect();
+        for (&paragraph, own) in &bodies {
+            let Some(Ok(unit)) = prepared.get_mut(&paragraph) else { continue };
+            let own: Vec<_> = own.iter().map(|(start, code)| (*start, code.as_slice())).collect();
+            crate::param_recovery::unused_bytes(paragraph, &own, &callers, &mut pops, &mut unit.slots);
+        }
+    }
     // A forwarded address has no local dereference to tell far_slot its type.
     // Use the recovered callee contract before publishing caller interfaces.
     let mut string_outputs = std::collections::HashSet::new();

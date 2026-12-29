@@ -213,7 +213,13 @@ pub(crate) fn render_linked_procedures_with_relay(
     context.params = options.slots.clone();
     let compose = context.compose;
     let result_type = |body: &[crate::s6::MInsn], slots: &[crate::model::ParamSlotMirror]| {
-        if compose { crate::exe::word_result_type(body, slots) } else { crate::exe::result_type(body, slots) }
+        if compose {
+            crate::exe::word_result_type(body, slots)
+        } else if origin == SpanOrigin::LinkedUnit {
+            crate::exe::unit_result_type(body, slots)
+        } else {
+            crate::exe::result_type(body, slots)
+        }
     };
     // The procedures of a program may already know that a word is signed.
     let signed = std::mem::take(&mut context.results);

@@ -336,7 +336,7 @@ pub(crate) fn unit_span_bodies(image: &Mz, paragraph: i64, head: i64, tail: i64)
             continue;
         }
         let bytes = image.image.get((base + body_start) as usize..(base + body_end) as usize)?;
-        let body = image.profile.decode(bytes, body_start, &relocations);
+        let body = image.decode(bytes, body_start, &relocations);
         if body.first()?.addr != body_start
             || body.last()?.end() != body_end
             || body.windows(2).any(|pair| pair[0].end() != pair[1].addr)
@@ -865,13 +865,36 @@ impl BundleVariables {
             None
         };
         for &(low, high, owner) in &partition.segments {
-            let block = render_global_record(slice(low, high)?, low, unit_skip, layouts, comments)?;
+            let block = render_unit_record(slice(low, high)?, low, unit_skip, layouts, comments)?;
             if block.size != high - low || units.insert(owner, block).is_some() {
                 return None;
             }
         }
         Some(BundleDeclarations { main, units })
     }
+}
+
+/// Declare the variables of one unit. TPC starts them at an even address, so
+/// an odd gap byte before them is alignment. A declaration would move them.
+fn render_unit_record(
+    items: &[DataItem], low: i64, skip: &HashSet<i64>, layouts: GlobalLayouts<'_>, comments: bool,
+) -> Option<GlobalRecord> {
+    let mut items = items.to_vec();
+    let mut start = low;
+    if low % 2 != 0 && items.len() > usize::from(items.first().is_some_and(|(_, _, size)| *size == 1)) {
+        if let Some((_, offset, size)) = items.first_mut()
+            .filter(|(kind, offset, _)| kind == "filler" && *offset == low && !layouts.overlays.contains(offset))
+        {
+            start = low + 1;
+            (*offset, *size) = (start, *size - 1);
+            if *size == 0 {
+                items.remove(0);
+            }
+        }
+    }
+    let mut block = render_global_record(&items, start, skip, layouts, comments)?;
+    block.size += start - low;
+    Some(block)
 }
 
 /// The variables of the program and of its units, where both are known to be

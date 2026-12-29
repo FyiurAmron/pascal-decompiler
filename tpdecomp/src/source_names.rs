@@ -16,6 +16,17 @@ pub(crate) fn planned_routine(start: i64) -> String {
     format!("{ROUTINE}{start:04X}")
 }
 
+/// A link retry can see the declaration before or after final naming.
+pub(crate) fn declared_routine(source: &str, start: i64) -> Option<String> {
+    let name = format!("P{start:04X}");
+    [planned_routine(start), format!("{name}_Main"), name].into_iter().find(|candidate| {
+        source.lines().any(|line| {
+            line.strip_prefix("procedure ").or_else(|| line.strip_prefix("function "))
+                .is_some_and(|head| head.split([';', '(', ':']).next() == Some(candidate.as_str()))
+        })
+    })
+}
+
 /// Name the program's routines by their code offset, like those of a unit.
 /// A name that the program already uses for something else gets a suffix.
 fn name_routines(source: &mut String) {
@@ -81,7 +92,11 @@ mod tests {
     fn a_routine_is_named_by_its_offset() {
         let mut source = "program P0010;\nprocedure TPD_CODE_PREFIX_0010;\nbegin\nend;\nprocedure TPD_CODE_PREFIX_0020;\n\
             begin\n  WriteLn('P0020');\n  TPD0001.P0020;\n  TPD_CODE_PREFIX_0010;\nend;\nbegin\n  TPD_CODE_PREFIX_0020;\nend.\n".to_owned();
+        assert_eq!(declared_routine(&source, 0x10), Some(planned_routine(0x10)));
         name_routines(&mut source);
+        assert_eq!(declared_routine(&source, 0x10).as_deref(), Some("P0010_Main"));
+        assert_eq!(declared_routine(&source, 0x20).as_deref(), Some("P0020"));
+        assert_eq!(declared_routine(&source, 1), None);
         assert_eq!(source, "program P0010;\nprocedure P0010_Main;\nbegin\nend;\nprocedure P0020;\n\
             begin\n  WriteLn('P0020');\n  TPD0001.P0020;\n  P0010_Main;\nend;\nbegin\n  P0020;\nend.\n");
     }

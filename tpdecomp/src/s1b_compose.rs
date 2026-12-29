@@ -290,6 +290,20 @@ fn top_level_sum(text: &str) -> bool {
     })
 }
 
+/// Whether `text` joins strings outside literals and parentheses.
+fn top_level_join(text: &str) -> bool {
+    let (mut depth, mut quoted) = (0, false);
+    text.bytes().any(|byte| {
+        match byte {
+            b'\'' => quoted = !quoted,
+            b'(' if !quoted => depth += 1,
+            b')' if !quoted => depth -= 1,
+            _ => {}
+        }
+        byte == b'+' && !quoted && depth == 0
+    })
+}
+
 /// Multiply the word in `ax`. Without `{$Q+}` TPC multiplies Word and
 /// Integer alike with `mul`, and by 2 with `shl ax, 1` (probes W1 and W2).
 fn compose_product(m: &mut Machine, factor: Scalar) -> Option<()> {
@@ -1356,7 +1370,11 @@ impl Engine {
             }
             "str_append" => {
                 let source = address(m.stack.pop())?;
-                let tail = self.compose_text(&source)?;
+                let mut tail = self.compose_text(&source)?;
+                // A sum of its own was built before this call.
+                if matches!(source, Address::Text(_)) && top_level_join(&tail) {
+                    tail = format!("({tail})");
+                }
                 let Some(Slot::Address(Address::Text(head))) = m.stack.last_mut() else { return None };
                 *head = format!("{head} + {tail}");
             }

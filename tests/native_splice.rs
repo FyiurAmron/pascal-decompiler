@@ -74,6 +74,16 @@ mod main_prefix {
         for (at, value) in [(2, size % 512), (4, size.div_ceil(512)), (14, mz.ss as usize + shift), (20, prefix.len())] {
             raw[at..at + 2].copy_from_slice(&(value as u16).to_le_bytes());
         }
+        // TPC 7.0 with eight global Words moves Input, Output, the saved
+        // vectors and the end of data by 16 bytes relative to EMPTY.
+        let system = (raw.len() - image.len()) + (shift + 2) * 16;
+        for offset in [0x4A, 0x89, 0x9D, 0x18C, 0x195, 0x19E, 0x586] {
+            raw[system + offset] += 16;
+        }
+        for at in [10, 12, 14] {
+            let word = u16::from_le_bytes([raw[at], raw[at + 1]]);
+            raw[at..at + 2].copy_from_slice(&(word + 1).to_le_bytes());
+        }
         raw
     }
 
@@ -373,7 +383,11 @@ mod main_prefix {
         assert!(main.contains("{$L TPDPFX.OBJ}"), "{main}");
         assert_eq!(main.matches("\nprocedure ").count(), 1, "{main}");
         assert!(!main.contains("Write('abc')"));
-        assert!(files.binaries["TPDPFX.OBJ"].windows(prefix.len()).any(|window| window == prefix.as_slice()));
+        // The object names the variable F0050 and adds 6 to reach 0056h.
+        assert!(main.contains("  F0050: array[0..15] of Byte;"), "{main}");
+        let mut linked = prefix;
+        linked[5] = 6;
+        assert!(files.binaries["TPDPFX.OBJ"].windows(linked.len()).any(|window| window == linked.as_slice()));
     }
 
     #[test]

@@ -52,10 +52,7 @@ No explanations, finished items or narration shall be placed here.
 - Merge the word scan and the rows into one matcher per statement: collect
   the candidates of both at a position and prefer the one that covers more
   code, then the plainer text (see the log of 2026-12-29).
-- Make the 36 inexact programs of `corpus/synthetic/probes` link exactly
-  (`"exact": false` in `tests/native_corpus/synthetic_link.json`). Resolve
-  the two missing builds first (P043, P094).
-- Remove the 5,604 assembly instructions left in the probe programs.
+- Remove the 4,781 assembly instructions left in the probe programs.
 - Check `tools/tpc-aot` synthetic link bytes and compare whole-sweep times
   for `tools/tpc-static`, `tools/tpc-aot` and stock emu2.
 - Probe checked file opens after a genuinely incomplete unit decode.

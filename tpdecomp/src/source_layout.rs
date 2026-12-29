@@ -278,6 +278,19 @@ pub(crate) fn local_size(kind: &str) -> Option<i64> {
     }
 }
 
+/// Whether a `for` over a one-byte variable saves its bound in the frame.
+/// TPC places that byte right behind the last local.
+fn saves_byte_bound(texts: &[&str], file: usize, scope: &std::ops::Range<usize>) -> bool {
+    static LOOP: LazyLock<Regex> = LazyLock::new(|| regex(r"\bfor (\w+) := .*? (?:down)?to (.+?) do\b"));
+    static CONSTANT: LazyLock<Regex> = LazyLock::new(|| regex(r"^(?:-?\d+|'.'|#\d+|True|False)$"));
+    let own = &texts[file][scope.clone()];
+    LOOP.captures_iter(own).filter(|row| !CONSTANT.is_match(&row[2])).any(|row| {
+        let declared = regex(&format!(r"(?m)^\s*{}: (\w+);", &row[1]));
+        std::iter::once(own).chain(texts.iter().copied()).find_map(|text| declared.captures(text))
+            .is_some_and(|kind| local_size(&kind[1]) == Some(1))
+    })
+}
+
 /// A named local, which its name places in the frame, and the unused fillers
 /// before it. The last one of a routine has no name and holds the final fillers.
 struct Local {
@@ -340,7 +353,9 @@ fn drop_local_padding(sources: &mut IndexMap<String, String>) {
             let fillers = &local.fillers;
             if local.name.is_empty() {
                 // The frame itself ends at an even offset.
-                if matches!(fillers[..], [(_, Some(1))]) && local.from.is_some_and(|from| from % 2 != 0) {
+                if matches!(fillers[..], [(_, Some(1))]) && local.from.is_some_and(|from| from % 2 != 0)
+                    && !saves_byte_bound(&model.texts, scope.file, &scope.range)
+                {
                     groups.extend(remove_fillers(&model, scope, fillers));
                 }
                 continue;

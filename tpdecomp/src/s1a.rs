@@ -8489,6 +8489,9 @@ pub fn form_db_reason(ins: &MInsn) -> Option<String> {
     if raw.is_empty() {
         return None;
     }
+    if crate::coprocessor::is_emulated(ins) {
+        return (!crate::coprocessor::assembles(ins)).then(|| "emulated x87 form, emitted as data".to_string());
+    }
     let mut op_idx = 0;
     while op_idx + 1 < raw.len()
         && matches!(raw[op_idx], 0x26 | 0x2e | 0x36 | 0x3e)

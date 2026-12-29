@@ -31,7 +31,7 @@ fn programs() -> Vec<PathBuf> {
 }
 
 /// Known gaps of `corpus/synthetic/probes`. Remove a name once it passes.
-const OPEN_PROJECTS: [&str; 4] = ["P064", "P094", "P220", "P225"];
+const OPEN_PROJECTS: [&str; 3] = ["P064", "P220", "P225"];
 
 fn check(open: &[&str], reconstruct: impl Fn(&[u8], &Path) -> Result<(), String>) {
     let failures: Vec<_> = programs().iter().filter_map(|path| {
@@ -588,4 +588,144 @@ fn dead_statements_keep_the_frame_and_constants_of_assembly() {
     assert!(lines.contains(&"if False then G00F2 := 'b';"), "{main}");
     assert!(lines.contains(&"if False then Write(string(Ptr(0, 0)^) + (string(Ptr(0, 0)^)));"), "{main}");
     assert!(main.contains("lea di, [bp - 100h]") && !main.contains("sub sp"), "{main}");
+}
+
+fn probe(name: &str) -> tpdecomp_rs::bundle_render::BundleFiles {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let path = root.join("corpus/synthetic/probes").join(name).with_extension("EXE");
+    let symbols = tpdecomp_rs::toolchain::system_symbols_at(root);
+    reconstruct_exe_bundle_without_ledger(&fs::read(&path).unwrap(), &path, root, symbols.as_ref()).unwrap()
+}
+
+#[test]
+fn unit_variables_start_after_the_alignment_byte() {
+    // The program ends its variables at ds:0052h. TPC starts those of the
+    // unit at an even address, so a declared gap at ds:0053h moves them.
+    let bundle = probe("7.01/P244");
+    let unit = &bundle.sources["TPD0003.PAS"];
+    assert!(!unit.contains("F0053") && unit.contains("  G0054: "), "{unit}");
+}
+
+#[test]
+fn variables_that_no_unit_addresses_stay_in_the_program() {
+    // Only the program addresses `V0: Byte; V1: Word`. A block without a
+    // symbolic reference is not linked.
+    let bundle = probe("7.0/P168");
+    let main = &bundle.sources["P168.PAS"];
+    assert!(main.contains("  F0050: ") && main.contains("  P0000(V0050_Byte, Word(F0052));\n"), "{main}");
+    assert!(!bundle.sources["TPD0003.PAS"].contains("\nvar\n"));
+}
+
+#[test]
+fn a_program_without_variables_leaves_system_files_at_the_base() {
+    // System's Input starts at the first variable address, so the operand
+    // 100h lies inside it. A declared variable would move the file.
+    let bundle = probe("7.0/P166");
+    let main = &bundle.sources["P166.PAS"];
+    assert!(!main.contains("\nvar\n") && main.contains("    mov ax, word ptr [100h]\n"), "{main}");
+}
+
+#[test]
+fn a_segment_load_names_a_routine_of_its_unit() {
+    // Data bytes in place of `mov dx, seg P0021` lose the relocation.
+    let bundle = probe("7.01/P106");
+    let main = &bundle.sources["P106.PAS"];
+    assert_eq!(main.matches("    mov dx, seg P0021\n").count(), 2, "{main}");
+}
+
+#[test]
+fn unit_functions_with_a_string_copy_return_longint() {
+    // The copy of the value parameter lies below the four result bytes.
+    let bundle = probe("7.01/P087");
+    let unit = &bundle.sources["TPD000A.PAS"];
+    assert!(unit.contains("function P007E(A0: string): LongInt;"), "{unit}");
+}
+
+#[test]
+fn a_far_call_in_its_own_unit_stays_in_assembly() {
+    // TPC writes the Pascal call `P0000;` as `push cs` and a near call.
+    let bundle = probe("7.01/P267");
+    let unit = &bundle.sources["TPD0003.PAS"];
+    assert!(unit.contains("    call P0000\n") && !unit.contains("  P0000;\n"), "{unit}");
+}
+
+#[test]
+fn emulator_interrupts_become_coprocessor_instructions() {
+    let bundle = probe("7.0/P165");
+    let main = &bundle.sources["P165.PAS"];
+    assert!(main.contains("program P165;\n{$N+}\n") && main.contains("    fadd qword ptr [bx + si]\n"), "{main}");
+}
+
+#[test]
+fn variables_of_linked_objects_stay_declared() {
+    // Only the object addresses the variables of these programs. A fixup
+    // that names one keeps TPC from leaving out the block.
+    for (name, file, object) in [("7.01/P225", "P225.PAS", "TPDPFX.OBJ"), ("7.01/P268", "TPD0003.PAS", "TPD0003.OBJ")] {
+        let bundle = probe(name);
+        let source = &bundle.sources[file];
+        let field = source.lines().skip_while(|line| *line != "var").find_map(|line| {
+            line.strip_prefix("  ")?.split_once(": ").map(|(name, _)| name).filter(|name| name.len() == 5)
+        }).unwrap_or_else(|| panic!("{source}"));
+        let object = &bundle.binaries[object];
+        assert!(object.windows(5).any(|bytes| bytes == field.as_bytes()), "{name}: {field}");
+    }
+}
+
+#[test]
+fn a_string_result_can_be_the_argument_of_the_next_call() {
+    // The pointer to the result stays on the stack for the outer call.
+    let bundle = probe("7.0/P043");
+    let main = &bundle.sources["P043.PAS"];
+    assert!(main.contains("  L2 := P0023(P0002(1));\n"), "{main}");
+}
+
+#[test]
+fn a_short_unit_with_padding_is_not_a_filler() {
+    // The second unit has 17 bytes of code in two paragraphs.
+    let bundle = probe("7.01/P094");
+    let main = &bundle.sources["P094.PAS"];
+    assert!(main.contains("uses TPD0006, TPD0004, TPD0003;\n"), "{main}");
+}
+
+#[test]
+fn unread_bytes_are_typed_by_their_callers() {
+    // Every caller loads AL alone, also with calls in the later arguments.
+    let bundle = probe("7.01/P042");
+    assert!(bundle.sources["P042.PAS"].contains("(A0: Byte; A1: string; A2: string); far;"));
+    let bundle = probe("7.01/P235");
+    assert!(bundle.sources["TPD000E.PAS"].contains("procedure P0000(A0: Byte; "));
+}
+
+#[test]
+fn a_concatenated_operand_keeps_its_parentheses() {
+    let bundle = probe("7.0/P243");
+    let main = &bundle.sources["P243.PAS"];
+    assert!(main.contains("  G0050 := G0050 + (P0002(1) + ';');\n"), "{main}");
+}
+
+#[test]
+fn a_byte_loop_bound_follows_an_unused_local() {
+    // The bound is at [bp-203h], two bytes below the counter.
+    let bundle = probe("7.01/P132");
+    let main = &bundle.sources["P132.PAS"];
+    assert!(main.contains("  L513: Byte;\n  Pad1: Byte;\nbegin\n"), "{main}");
+}
+
+#[test]
+fn records_and_strings_are_copied_in_declaration_order() {
+    let bundle = probe("7.0/P205");
+    let main = &bundle.sources["P205.PAS"];
+    assert!(main.contains("(A0: TREC11; A1: string);") && main.contains("  WriteLn(A0.F0000, A1);\n"), "{main}");
+}
+
+#[test]
+fn a_unit_owns_the_variables_that_the_program_does_not_name() {
+    // The Text before the two Integers is declared but never used.
+    let bundle = probe("7.01/P077");
+    assert!(!bundle.sources["P077.PAS"].contains("\nvar\n"));
+    assert!(bundle.sources["TPD0003.PAS"].contains("  F0052: array[0..255] of Byte;"));
+    // The array starts at 1, two bytes above the address in the code.
+    let bundle = probe("7.01/P002");
+    let unit = &bundle.sources["TPD0003.PAS"];
+    assert!(unit.contains("    mov ax, word ptr F0052[di - 2]\n"), "{unit}");
 }

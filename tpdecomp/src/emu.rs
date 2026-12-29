@@ -103,7 +103,9 @@ pub fn verified_exe_compiler_at(
             crate::system_recovery::recover_system(&image, system, &library).map(|_| (version, path))
         })
     };
-    let detected = toolchains == &crate::config::DEFAULT_TOOLCHAINS && crate::artifact::detect_exe_build(data).is_some();
+    // The build "7.0/7.01" names no single library either.
+    let detected = toolchains == &crate::config::DEFAULT_TOOLCHAINS
+        && crate::artifact::detect_exe_build(data).is_some_and(|build| toolchains.contains(&build));
     (if detected { None } else { matching() })
         .or_else(|| select_exe_compiler(data, toolchains, locate))
         .map(|(version, _)| verified_compiler_at(root, version).map(|path| (version, path)))

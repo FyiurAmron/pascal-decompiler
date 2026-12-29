@@ -427,7 +427,7 @@ pub(crate) fn trim_data_block(source: &str, base: i64) -> Option<String> {
 
 /// Declare initialized data with far pointers, such as the method tables
 /// of objects, as one typed constant.
-fn restore_pointer_prefix(
+pub(crate) fn restore_pointer_prefix(
     image: &Mz, sources: &mut IndexMap<String, String>, main_file: &str, system: &RecoveredSystem<'_>, base: i64,
 ) -> Option<()> {
     static MOV_IMMEDIATE: LazyLock<Regex> = LazyLock::new(|| Regex::new(
@@ -475,7 +475,7 @@ fn restore_pointer_prefix(
     for &(at, paragraph, offset) in &system.pointers {
         let target = if paragraph == image.cs {
             own.iter().find(|span| span.0 == offset)?;
-            crate::source_names::planned_routine(offset)
+            crate::source_names::declared_routine(&sources[main_file], offset)?
         } else {
             let unit = format!("TPD{paragraph:04X}");
             let name = format!("P{offset:04X}");
@@ -499,7 +499,9 @@ fn restore_pointer_prefix(
     }
     bytes(cursor, system.data_prefix.len(), &mut fields, &mut values);
     let text = sources.get_mut(main_file)?;
-    *text = trim_data_block(text, base + system.data_prefix.len() as i64 - 2)?;
+    if text.contains("\nvar\n") {
+        *text = trim_data_block(text, base + system.data_prefix.len() as i64 - 2)?;
+    }
     let begin = text.rfind("\nbegin\n")? + 1;
     let at = text[..begin].rfind("\nlabel ").map(|label| label + 1)
         .filter(|&label| !text[label..begin].contains("\nend;")).unwrap_or(begin);
@@ -793,7 +795,12 @@ pub fn recovered_bundle(
         // program's own typed constants already retain the prefix.
         restore_stack(main, system.stack);
     } else {
-        restore_data_prefix(&mut result.sources, main_file, system.data_prefix, system.stack, None)?;
+        let planned = result.sources.clone();
+        if restore_data_prefix(&mut result.sources, main_file, system.data_prefix, system.stack, None).is_none() {
+            result.sources = planned;
+            crate::initialized_data::declare(&mut result.sources, main_file, system.data_prefix, 0x52)?;
+            restore_stack(result.sources.get_mut(main_file)?, system.stack);
+        }
     }
     let stem = "SYSLINK";
     if result.sources.keys().chain(result.binaries.keys()).any(|filename| {

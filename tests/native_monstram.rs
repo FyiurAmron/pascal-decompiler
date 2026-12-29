@@ -244,10 +244,9 @@ fn monstram_monstra_lifts_to_pure_pascal() {
 }
 
 #[test]
-fn declined_owner_returns_the_full_record_to_main() {
+fn declined_owner_keeps_the_record_that_only_its_object_uses() {
     use tpdecomp_rs::exe_bundle::reconstruct_exe_bundle_without_ledger;
 
-    let per_owner = std::env::var_os("TPDECOMP_PER_OWNER_LINK").as_deref() == Some("1".as_ref());
     // Break the padding after WSTEP, or add a second, incompatible frame.
     // Replacing LEAVE with POP BP is the successful two-procedure control.
     for (tail, hits, total) in [(&b"\x90"[..], 0, 1), (b"\x55\x89\xe5\xc9\xc3", 1, 2),
@@ -266,18 +265,18 @@ fn declined_owner_returns_the_full_record_to_main() {
         if hits == 1 {
             assert!(audit.contains("1/2 spans convert (first gate: g-mixed)"));
             assert!(audit.contains("G0052: Integer;"));
-            assert!(!unit.contains("P0050: Word;"));
-            assert_eq!(unit.contains("Synthetic globals reproduce"), per_owner);
         }
         if hits < total {
             assert!(unit.contains("implementation\nuses Crt, TPD00B0;"), "{unit}");
         }
-        let main_owns = hits == 0 || !per_owner && hits == 1;
-        assert_eq!(unit.contains("G0052: Integer;"), !main_owns);
-        assert_eq!(main.contains("F0050: Integer;"), !main_owns);
-        for field in ["P0050: Word;", "G0052: Integer;", "F0054: array[0..15] of Byte;"] {
-            assert_eq!(main.contains(field), main_owns, "{field}\n{main}");
+        // Only the object uses the record. TPC would leave it out of main,
+        // so the unit declares it and the object names it.
+        assert_eq!(main.contains("  F0050: Integer;"), hits == total, "{main}");
+        assert!(!main.contains("G0052: Integer;"), "{main}");
+        for field in ["G0052: Integer;", "F0054: array[0..15] of Byte;"] {
+            assert!(unit.contains(field), "{field}\n{unit}");
         }
+        assert_eq!(unit.contains("P0050: Word;"), hits < total, "{unit}");
         // Crt and System own the cells from 0064h.
         assert!(!main.contains("F0064:") && !main.contains("G0178:"), "{main}");
     }

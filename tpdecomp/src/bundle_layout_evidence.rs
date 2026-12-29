@@ -30,7 +30,7 @@ impl<'a> LayoutEvidence<'a> {
         }).flatten().collect();
         let pre_entry = if include_pre_entry {
             crate::exe::procedure_spans(&main.pre_entry, 0x10000).into_iter().map(|(start, end)| {
-                image.profile.decode(&main.pre_entry[start as usize..end as usize], start, &main.pre_entry_relocs)
+                image.decode(&main.pre_entry[start as usize..end as usize], start, &main.pre_entry_relocs)
             }).collect()
         } else {
             Vec::new()

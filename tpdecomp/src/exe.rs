@@ -202,6 +202,28 @@ pub fn real_result(insns: &[MInsn]) -> bool {
         && insns[..split].windows(3).any(|three| triple(three, &REAL_RESULT_STORE))
 }
 
+/// Whether a body that ends by loading dx:ax from the result slot also
+/// stores both words. None without that load.
+fn long_reload(insns: &[MInsn]) -> Option<bool> {
+    let is_mov = |insn: &MInsn| !insn.reloc && insn.id == X86Insn::X86_INS_MOV as i64;
+    let [body @ .., low, high] = insns else { return None };
+    if !is_mov(low) || !is_mov(high) || low.raw != [0x8B, 0x46, 0xFC] || high.raw != [0x8B, 0x56, 0xFE] {
+        return None;
+    }
+    let stored = |displacement: u8| body.iter().filter(|insn| is_mov(insn)).any(|insn| {
+        matches!(insn.raw.as_slice(), [0x89, 0x46 | 0x56, at] | [0xC7, 0x46, at, _, _] if *at == displacement)
+    });
+    Some(stored(0xFC) && stored(0xFE))
+}
+
+/// `result_type` for the routines of a linked unit. A copied string
+/// parameter lies below the result, so a LongInt result moves the copy.
+pub fn unit_result_type(insns: &[MInsn], slots: &[crate::model::ParamSlotMirror]) -> Option<&'static str> {
+    result_type(insns, slots).or_else(|| {
+        (slots.iter().all(|slot| !slot.is_result) && long_reload(insns) == Some(true)).then_some("LongInt")
+    })
+}
+
 /// `result_type` for the procedures of a program. A byte result that is
 /// stored once, or with a value other than 0 and 1, is a Byte; its callers
 /// decide how it is used. A LongInt result reloads both words into dx:ax.
@@ -216,13 +238,8 @@ pub fn program_result_type(insns: &[MInsn], slots: &[crate::model::ParamSlotMirr
         return None;
     }
     let is_mov = |insn: &MInsn| !insn.reloc && insn.id == X86Insn::X86_INS_MOV as i64;
-    if let [body @ .., low, high] = insns {
-        if is_mov(low) && is_mov(high) && low.raw == [0x8B, 0x46, 0xFC] && high.raw == [0x8B, 0x56, 0xFE] {
-            let stored = |displacement: u8| body.iter().filter(|insn| is_mov(insn)).any(|insn| {
-                matches!(insn.raw.as_slice(), [0x89, 0x46 | 0x56, at] | [0xC7, 0x46, at, _, _] if *at == displacement)
-            });
-            return (stored(0xFC) && stored(0xFE)).then_some("LongInt");
-        }
+    if let Some(stored) = long_reload(insns) {
+        return stored.then_some("LongInt");
     }
     let (load, body) = insns.split_last()?;
     if !is_mov(load) || load.raw != [0x8A, 0x46, 0xFF] {
@@ -1131,6 +1148,7 @@ pub struct LinkedUnitPlan {
     /// Assembler procedures without any shell but the return.
     pub bare: HashSet<i64>,
     pub profile: CompilerProfile,
+    pub coprocessor: bool,
 }
 
 #[derive(Clone)]
@@ -1282,7 +1300,7 @@ pub(crate) fn plan_unit_spans(
     let mut decoded = Vec::with_capacity(plan.code.spans.len());
     for &(start, end) in &plan.code.spans {
         let bytes = segment.get(start as usize..end as usize).ok_or((start, "shell"))?;
-        let insns = plan.profile.decode(bytes, start, &plan.relocations);
+        let insns = plan.profile.decode_span(bytes, start, &plan.relocations, plan.coprocessor);
         let gplus = span_uses_gplus(&insns);
         let shell = if plan.bare.contains(&start) {
             UnitBodyShell::Special("assembler", 0..insns.len() - 1)
@@ -1406,7 +1424,7 @@ pub(crate) fn plan_linked_candidate(
     let startup = init;
     let init = init.filter(|_| !referenced_init);
     Ok((LinkedUnitPlan { code, init, startup, starts, entries, records, constants, run_ranges, system, helpers, relocations,
-        bare: HashSet::new(), profile: exe.profile },
+        bare: HashSet::new(), profile: exe.profile, coprocessor: exe.coprocessor() },
         referenced_init))
 }
 
@@ -1760,6 +1778,12 @@ pub fn qualify_segments(
 ) -> Vec<Segment> {
     let relocs = exe.reloc_linear();
     let no_relocs = HashSet::new();
+    // Padding can be half of a short unit. A far call into it shows code.
+    // An empty System range stays filler, which joins the object before it.
+    let called: HashSet<i64> = relocs.iter().filter_map(|&at| {
+        let word = exe.image.get(usize::try_from(at).ok()?..)?.get(..2)?;
+        (exe.image[usize::try_from(at - 3).ok()?] == 0x9A).then(|| i64::from(u16::from_le_bytes([word[0], word[1]])))
+    }).collect();
     exe.relocation_segment_ranges().into_iter().map(|(start, end)| {
         let base = start * 16;
         let size = (end - start) * 16;
@@ -1772,7 +1796,7 @@ pub fn qualify_segments(
         let mut tpl_hit = None;
         let kind = if start == exe.cs {
             SegmentKind::Main
-        } else if !relocs.iter().any(|&offset| (base..base + size).contains(&offset))
+        } else if (system_segment == Some(start) || !called.contains(&start)) && !relocs.iter().any(|&offset| (base..base + size).contains(&offset))
             && code.iter().filter(|&&byte| byte == 0).count() * 2 >= code.len()
         {
             SegmentKind::Filler
@@ -1823,7 +1847,7 @@ pub fn decode_main(exe: &Mz) -> MainCode {
     let reloc_end = relocs.iter().max().map_or(0, |&offset| offset as usize + 2);
     let entry = (exe.ip as usize).min(segment.len());
     let used = nonzero_end.max(reloc_end).min(segment.len()).max(entry);
-    let instructions = exe.profile.decode(&segment[entry..used], exe.ip, &relocs);
+    let instructions = exe.decode(&segment[entry..used], exe.ip, &relocs);
     let system_segment = instructions.first().and_then(|insn| insn.far_call)
         .map(|(segment, _)| segment);
     MainCode {
@@ -1838,6 +1862,12 @@ pub struct MainSplit {
     pub body: Range<usize>,
     pub stack_check: bool,
     pub g_plus: bool,
+}
+
+/// The instructions of a routine up to its first return.
+pub(crate) fn routine_from(insns: &[MInsn]) -> &[MInsn] {
+    let end = insns.iter().position(|insn| matches!(insn.raw.first(), Some(0xC2 | 0xC3 | 0xCA | 0xCB)));
+    end.map_or(&[], |end| &insns[..=end])
 }
 
 fn far_reloc_call(insn: &MInsn) -> bool {

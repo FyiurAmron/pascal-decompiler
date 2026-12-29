@@ -673,7 +673,7 @@ fn exe_project_preserves_unicode_provenance_without_a_backend() {
 }
 
 #[test]
-fn unlinked_wrappers_keep_leading_filler_and_merged_system_publics() {
+fn unlinked_wrappers_keep_a_short_unit_and_merged_system_publics() {
     use tpdecomp_rs::exe_bundle::reconstruct_exe_bundle_without_ledger;
 
     // Main calls System, then the unit in paragraph 2. Removing the
@@ -693,7 +693,9 @@ fn unlinked_wrappers_keep_leading_filler_and_merged_system_publics() {
         reconstruct_exe_bundle_without_ledger(data, Path::new("Small.EXE"), root(), None).unwrap()
     };
     let leading = bundle(&raw);
-    assert!(leading.binaries.contains_key("TPD0002.OBJ"));
+    // Main calls the short unit, so its padding does not make it filler.
+    assert!(leading.sources["TPD0002.PAS"].ends_with("implementation\n{$S-}\nbegin\nend.\n"));
+    assert!(!leading.binaries.contains_key("TPD0002.OBJ"));
     assert!(leading.sources["SMALL.PAS"].contains("uses TPD0004, TPD0002;"));
     raw[6] = 3;
     raw[83..112].fill(0x90);

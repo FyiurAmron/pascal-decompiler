@@ -13600,6 +13600,19 @@ at (8, 0) and (25, 0) throughout and are omitted.
   P029 to P032, P101, P211, P221 and P303 have less assembly, no other
   source changes. DIGIWARR.EXE takes 14.6 s instead of 12.0 s, OTCHLAN.EXE
   4.2 s instead of 3.7 s.
+- 2026-12-29 All 295 probes of 7.0 and 7.01 link exactly, 36 more than
+  before. Compiler facts behind the changes, checked with TPC 7.0 or 7.01:
+  TPC keeps a `var` block only if a symbolic reference or an object fixup
+  names it; the variables of a unit start at an even address; typed constants
+  of the program and its units lie before those of System; a `for` over a
+  one-byte variable saves a variable bound right behind the last local;
+  `a + (b + c)` builds the inner string in a temporary of its own; value
+  records and strings are copied in declaration order. `{$N+}` alone does not
+  add the coprocessor startup call, an x87 instruction does, also in dead
+  code; the emulator writes it as `int 34h..3Dh`, and `int 3Ch` keeps the
+  segment override in the top two bits of the next byte. A unit whose segment
+  is half padding can still hold a called routine. In P149.EXE an object
+  became 37 lines of assembly.
 - 2026-12-29 Finished sources have final names and line breaks. A routine of
   the program is named by its code offset (`P30E2`, with `_Main` where a unit
   routine that it uses has the same name) and a label is `Lbl290B`. Lines

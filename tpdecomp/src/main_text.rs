@@ -863,7 +863,7 @@ fn reconstruct_main_70_once(
         if recovery.decodes_procedures() {
             for &(start, end) in &own_spans {
                 let bytes = &main.pre_entry[start as usize..end as usize];
-                verified_prefix.extend(exe.profile.decode(bytes, start, &main.pre_entry_relocs));
+                verified_prefix.extend(exe.decode(bytes, start, &main.pre_entry_relocs));
             }
         } else {
             verified_prefix.extend(pre_layout.verified_instructions().cloned());
@@ -886,10 +886,19 @@ fn reconstruct_main_70_once(
             }
             Some(items)
         };
-        crate::runtime_operands::program_data_size(data_size, files).filter(|_| flags.runtime_evidence)
-            .and_then(scan).filter(|items| !items.is_empty())
-            .or_else(|| scan(data_size))
-            .unwrap_or_default()
+        let size = crate::runtime_operands::program_data_size(data_size, files).filter(|_| flags.runtime_evidence);
+        if size.is_some() && size == measured {
+            // System's files start at the base: the program has no variables.
+            let mut items = Vec::new();
+            if let Some(files) = files.filter(|_| scan(data_size).is_some_and(|items| !items.is_empty())) {
+                crate::runtime_operands::place_system_files(&mut items, files);
+            }
+            items
+        } else {
+            size.and_then(scan).filter(|items| !items.is_empty())
+                .or_else(|| scan(data_size))
+                .unwrap_or_default()
+        }
     } else {
         Vec::new()
     };

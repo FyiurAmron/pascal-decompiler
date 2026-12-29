@@ -498,23 +498,18 @@ pub fn long_value_idiom(body: &[MInsn], offset: i64) -> bool {
     })
 }
 
+/// Code that can call a routine: its segment, whether it belongs to the
+/// program (`main`) or to a unit, and the instructions.
+pub(crate) type Caller<'a> = (i64, &'static str, &'a [MInsn]);
+
 /// A word parameter that the routine never reads is a Byte if every caller
 /// loads only AL with a constant for it.
 pub(crate) fn unused_bytes(
-    own: &[(i64, &[MInsn])], callers: &[&[MInsn]], slots: &mut indexmap::IndexMap<i64, Vec<ParamSlotMirror>>,
+    paragraph: i64, own: &[(i64, &[MInsn])], callers: &[Caller<'_>], maps: &mut crate::s3::PopsMaps,
+    slots: &mut indexmap::IndexMap<i64, Vec<ParamSlotMirror>>,
 ) {
     for &(start, body) in own {
         let Some(found) = slots.get_mut(&start) else { continue };
-        let after = |index: usize, found: &[ParamSlotMirror]| -> Option<usize> {
-            // Pushes that follow the parameter: one for a word, a segment
-            // and an offset for an address.
-            found[index + 1..].iter().filter(|slot| !slot.is_result).map(|slot| match (slot.size, slot.typename.as_str()) {
-                (2, _) => Some(1),
-                (4, "string") => Some(2),
-                (4, _) if slot.is_var => Some(2),
-                _ => None,
-            }).sum()
-        };
         for index in 0..found.len() {
             let slot = &found[index];
             if slot.size != 2 || slot.is_var || slot.is_link || slot.is_result || slot.typename != "Word"
@@ -524,25 +519,21 @@ pub(crate) fn unused_bytes(
             {
                 continue;
             }
-            let Some(after) = after(index, found) else { continue };
-            let mut sites = callers.iter().flat_map(|code| {
+            let after = found[index + 1..].iter().filter(|slot| !slot.is_result).map(|slot| slot.size).sum();
+            let mut called = false;
+            let byte = callers.iter().all(|&(segment, kind, code)| {
+                maps.paragraph = segment;
                 code.iter().enumerate().filter(|(_, insn)| {
-                    insn.raw.first() == Some(&0xe8) && insn.branch_target == Some(start)
-                }).map(move |(at, _)| &code[..at])
-            }).peekable();
-            let byte = sites.peek().is_some() && sites.all(|before| {
-                let mut left = after;
-                for (at, insn) in before.iter().enumerate().rev() {
-                    if insn.far_call.is_some() || insn.branch_target.is_some() { return false }
-                    if insn.id != X86_INS_PUSH { continue }
-                    if left == 0 {
-                        return insn.raw == [0x50] && at > 0 && matches!(before[at - 1].raw.as_slice(), [0xb0, _]);
-                    }
-                    left -= 1;
-                }
-                false
+                    insn.far_call == Some((paragraph, start))
+                        || segment == paragraph && insn.raw.first() == Some(&0xe8) && insn.branch_target == Some(start)
+                }).all(|(call, _)| {
+                    called = true;
+                    crate::s3::argument_push(code, call, after, kind, maps).is_some_and(|push| {
+                        code[push].raw == [0x50] && push > 0 && matches!(code[push - 1].raw.as_slice(), [0xb0, _])
+                    })
+                })
             });
-            if byte { found[index].typename = "Byte".into(); }
+            if called && byte { found[index].typename = "Byte".into(); }
         }
     }
 }
@@ -1005,7 +996,11 @@ mod unused_byte_tests {
         let caller = crate::s6::disassemble_rs(&code, 0x100, &Default::default());
         let body = crate::s6::disassemble_rs(&[0xc4, 0x7e, 4], 0, &Default::default());
         let mut slots = [(0, vec![slot(8, 2, false, "Word", None), slot(4, 4, true, "string", None)])].into();
-        unused_bytes(&[(0, &body)], &[&caller], &mut slots);
+        let mut maps = crate::s3::PopsMaps {
+            paragraph: 0, system_seg: 8, unit_rets: Default::default(), pre_rets: Default::default(),
+            helper_pops: Default::default(),
+        };
+        unused_bytes(0, &[(0, &body)], &[(0, "main", &caller)], &mut maps, &mut slots);
         slots[&0][0].typename.clone()
     }
 

@@ -112,7 +112,14 @@ impl CompilerProfile {
 
     /// Decode code of the program for the matchers.
     pub fn decode(&self, code: &[u8], base: i64, relocations: &std::collections::HashSet<i64>) -> Vec<MInsn> {
-        let mut insns = crate::s6::disassemble_rs(code, base, relocations);
+        self.decode_span(code, base, relocations, false)
+    }
+
+    pub(crate) fn decode_span(
+        &self, code: &[u8], base: i64, relocations: &std::collections::HashSet<i64>, coprocessor: bool,
+    ) -> Vec<MInsn> {
+        let decode = if coprocessor { crate::s6::disassemble_x87 } else { crate::s6::disassemble_rs };
+        let mut insns = decode(code, base, relocations);
         self.normalize(&mut insns);
         insns
     }

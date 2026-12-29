@@ -44,25 +44,39 @@ fn displacement(raw: &[u8]) -> Option<i64> {
     }
 }
 
+/// A copy of a value string: the parameter offset, the frame depth and the
+/// declared capacity, or None for `string`.
+type StringCopy = (i64, i64, Option<i64>);
+
 /// The record copies at the start of a body, and the number of
 /// instructions they take. Every copy must be a record copy.
 pub fn prologue(body: &[MInsn]) -> Option<(Vec<RecordCopy>, usize)> {
+    mixed_prologue(body).filter(|(_, strings, _)| strings.is_empty()).map(|(copies, _, used)| (copies, used))
+}
+
+/// `prologue`, with value strings between the records.
+fn mixed_prologue(body: &[MInsn]) -> Option<(Vec<RecordCopy>, Vec<StringCopy>, usize)> {
     const HEAD: [&[u8]; 4] = [&[0x8c, 0xd3], &[0x8e, 0xc3], &[0x8c, 0xdb], &[0xfc]];
     if body.len() < 9 || body.iter().take(4).zip(HEAD).any(|(insn, raw)| insn.reloc || insn.raw != raw) {
         return None;
     }
-    let mut copies = Vec::new();
+    let (mut copies, mut strings) = (Vec::new(), Vec::new());
     let mut at = 4;
     loop {
-        let [lea, lds, count, movs, ..] = body.get(at..)? else { return None };
-        if [lea, lds, count, movs].iter().any(|insn| insn.reloc) {
-            return None;
+        if let Some((param, depth, _, count, capacity)) = crate::s1a::param_copy_sequence(body, at as i64) {
+            strings.push((param, depth, capacity));
+            at += count as usize;
+            continue;
         }
+        let Some([lea, lds, count, movs]) = body.get(at..at + 4) else { break };
         let (&[0x8d, 0x7e | 0xbe, ..], &[0xc5, 0x76 | 0xb6, ..], &[0xb9, low, high], &[0xf3, 0xa4]) =
             (lea.raw.as_slice(), lds.raw.as_slice(), count.raw.as_slice(), movs.raw.as_slice())
         else {
             break;
         };
+        if [lea, lds, count, movs].iter().any(|insn| insn.reloc) {
+            return None;
+        }
         let depth = -displacement(&lea.raw[2..])?;
         let param = displacement(&lds.raw[2..])?;
         let size = i64::from(u16::from_le_bytes([low, high]));
@@ -73,7 +87,7 @@ pub fn prologue(body: &[MInsn]) -> Option<(Vec<RecordCopy>, usize)> {
         at += 4;
     }
     let restore = body.get(at)?;
-    (!copies.is_empty() && restore.raw == [0x8e, 0xdb] && !restore.reloc).then_some((copies, at + 1))
+    (!copies.is_empty() && restore.raw == [0x8e, 0xdb] && !restore.reloc).then_some((copies, strings, at + 1))
 }
 
 /// The fields that the body reads or writes in the copy, or None if it
@@ -147,7 +161,7 @@ fn merge(known: &ValueRecord, fields: &[(i64, &'static str)]) -> Option<Vec<(i64
 /// Records of one size share a type, so one variable can be passed to
 /// every procedure that takes it.
 pub fn retype(body: &[MInsn], slots: &mut [ParamSlotMirror], records: &mut IndexMap<String, ValueRecord>) {
-    let Some((copies, used)) = prologue(body) else { return };
+    let Some((copies, _, used)) = mixed_prologue(body) else { return };
     let rest = &body[used..];
     let mut found = Vec::new();
     for copy in &copies {
@@ -199,25 +213,39 @@ pub fn declarations(records: &IndexMap<String, ValueRecord>) -> Vec<String> {
 }
 
 /// The frame bytes of the copies, and the frame names of their fields, for
-/// a body whose slots name records of `records`. None if the copies are
+/// a body whose slots name records of `records`. `temps` are the bytes of
+/// the result and the value strings. None if the copies are
 /// not where TPC puts them.
 pub fn frame(
-    body: &[MInsn], slots: &[ParamSlotMirror], records: &IndexMap<String, ValueRecord>, result: i64,
+    body: &[MInsn], slots: &[ParamSlotMirror], records: &IndexMap<String, ValueRecord>, temps: i64,
 ) -> Option<(i64, IndexMap<i64, (String, String)>)> {
-    let copied: Vec<_> = slots.iter().enumerate()
-        .filter(|(_, slot)| !slot.is_var && records.contains_key(&slot.typename)).collect();
-    if copied.is_empty() {
+    let is_copied = |slot: &ParamSlotMirror| records.contains_key(&slot.typename);
+    if !slots.iter().any(|slot| !slot.is_var && is_copied(slot)) {
         return Some((0, IndexMap::new()));
     }
-    let (copies, _) = prologue(body)?;
-    if copies.len() != copied.len() {
-        return None;
-    }
-    let mut depth = result;
+    let (copies, strings, _) = mixed_prologue(body)?;
+    let mut copies = copies.iter();
+    // `temps` includes the strings already.
+    let string_bytes = |slot: &ParamSlotMirror| crate::s1a::frame_temp_bytes(std::slice::from_ref(slot));
+    let mut depth = temps - slots.iter().map(string_bytes).sum::<i64>();
+    let mut named = 0;
     let mut names = IndexMap::new();
     // Both the slots and the copies are in declaration order.
-    for (copy, (index, slot)) in copies.iter().zip(copied) {
+    for (index, slot) in slots.iter().enumerate().filter(|(_, slot)| !slot.is_var) {
+        let bytes = string_bytes(slot);
+        if bytes != 0 {
+            depth += bytes;
+            named += 1;
+            if !strings.contains(&(slot.offset, depth, slot.capacity)) {
+                return None;
+            }
+            continue;
+        }
+        if !is_copied(slot) {
+            continue;
+        }
         let record = &records[&slot.typename];
+        let copy = copies.next()?;
         depth += (record.size + 1) / 2 * 2;
         if copy.param != slot.offset || copy.size != record.size || copy.depth != depth {
             return None;
@@ -227,7 +255,7 @@ pub fn frame(
             names.insert(depth - offset, (format!("{name}.F{offset:04X}"), kind.to_owned()));
         }
     }
-    Some((depth - result, names))
+    (copies.next().is_none() && named == strings.len()).then_some((depth - temps, names))
 }
 
 /// The name of an `absolute` alias of type `typename` over the global
@@ -310,14 +338,19 @@ impl Engine {
         if !self.ctx.compose || self.ctx.value_records.is_empty() || self.insns[pos as usize].addr != self.ctx.body_start {
             return RowVerdict::Next;
         }
-        let Some((copies, used)) = prologue(&self.insns[pos as usize..]) else { return RowVerdict::Next };
-        let declared = copies.iter().all(|copy| self.ctx.slots.iter().any(|slot| {
-            slot.offset == copy.param && !slot.is_var && self.ctx.value_records.contains_key(&slot.typename)
+        let Some((copies, strings, used)) = mixed_prologue(&self.insns[pos as usize..]) else { return RowVerdict::Next };
+        let slot_at = |offset| self.ctx.slots.iter().position(|slot| slot.offset == offset && !slot.is_var);
+        let declared = copies.iter().all(|copy| slot_at(copy.param).is_some_and(|index| {
+            self.ctx.value_records.contains_key(&self.ctx.slots[index].typename)
         }));
+        let names: Option<Vec<_>> = strings.iter().map(|&(param, depth, _)| {
+            slot_at(param).map(|index| (depth, crate::s1b_help::param_slot_name(index as i64)))
+        }).collect();
         let stop = pos + used as i64;
-        if !declared || (pos..stop).any(|at| self.consumed.contains(&at)) {
+        let Some(names) = names.filter(|_| declared && !(pos..stop).any(|at| self.consumed.contains(&at))) else {
             return RowVerdict::Next;
-        }
+        };
+        self.ctx.param_temps.extend(names);
         self.consumed.extend(pos..stop);
         self.found.dropped.extend(pos..stop);
         RowVerdict::Commit(stop)

@@ -61,7 +61,7 @@ fn nested_unit_uses_current_owner_declarations() {
         code: LinkedCode { size: 0x31, spans: vec![(0x10, 0x1e), (0x20, 0x31)], chunks: vec![] },
         init: None, startup: None, starts: vec![0x10, 0x20], entries: [(0x20, "Outer".into())].into(),
         records: vec![], constants: Default::default(), run_ranges: vec![(0, 0x10), (0x1e, 0x20)],
-        system: 1, helpers: Default::default(), relocations: Default::default(), bare: Default::default(), profile: Default::default(),
+        system: 1, helpers: Default::default(), relocations: Default::default(), bare: Default::default(), profile: Default::default(), coprocessor: false,
     };
     let slot = ParamSlotMirror {
         offset: 4, size: 2, is_var: false, typename: "Word".into(), capacity: None,
@@ -109,7 +109,7 @@ fn unit_copy_declares_only_used_views_in_the_grandparent() {
         code: LinkedCode { size: 108, spans: vec![(0, 45), (64, 83), (96, 108)], chunks: vec![] },
         init: None, startup: None, starts: vec![0, 64, 96], entries: [(96, "Outer".into())].into(),
         records: vec![], constants: Default::default(), run_ranges: vec![(0, 0), (45, 64), (83, 96)],
-        system: 1, helpers: Default::default(), relocations: Default::default(), bare: Default::default(), profile: Default::default(),
+        system: 1, helpers: Default::default(), relocations: Default::default(), bare: Default::default(), profile: Default::default(), coprocessor: false,
     };
     let slot = ParamSlotMirror {
         offset: 4, size: 2, is_var: false, typename: "Word".into(), capacity: None,

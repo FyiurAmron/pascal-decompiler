@@ -914,7 +914,7 @@ fn reconstruct_bundle_attempt(
                 }
                 let slots = slots.map(Vec::as_slice).unwrap_or_default();
                 let parameters = crate::unit_text::parameter_declarations(slots, false, &aliases);
-                let result = crate::exe::result_type(&body.instructions, slots);
+                let result = crate::exe::unit_result_type(&body.instructions, slots);
                 // A caller passes a method its hidden parameters, which no
                 // Pascal call spells.
                 let method = unit.objects.as_ref().is_some_and(|plan| plan.methods.contains_key(&body.start));
@@ -1228,7 +1228,13 @@ fn reconstruct_bundle_attempt(
                         && !matches!(policy, UnitPolicy::Objects(forced) if forced.contains(&owner))
                 })
             });
-            if missing || (main_owner || needs_single_host) && !source_candidates.is_empty() {
+            // Variables that no unit addresses stay in the program, which
+            // can name them and so keep their block in the link.
+            let program_only = main_owner && data_plan.as_ref().is_some_and(|(model, ..)| {
+                source_candidates.keys().all(|paragraph| model.unit_streams.get(paragraph)
+                    .is_some_and(|code| crate::bundle_data::data_references(code).is_empty()))
+            });
+            if missing || (main_owner && !program_only || needs_single_host) && !source_candidates.is_empty() {
                 if let Some(callback) = progress.as_mut().filter(|_| missing) {
                     callback("var carve: block owner did not decode; retrying with a single data owner");
                 }
@@ -1403,17 +1409,19 @@ fn reconstruct_bundle_attempt(
         });
     let alias_evidence = system_alias_evidence(stock_note.as_deref(), &system_symbols.0, rejected_aliases);
     let provided_sources: HashSet<_> = provided_tpus.values().map(|patch| format!("{}.PAS", patch.name)).collect();
+    // So can the object of the code before the entry point.
+    let object_calls = object_calls || prefix_object.is_some() && main.pre_entry_relocs.iter().any(|&offset| {
+        let at = offset as usize;
+        main.pre_entry.get(at..at + 2).is_some_and(|word| {
+            i64::from(u16::from_le_bytes([word[0], word[1]])) == system
+        })
+    });
     let pins_system = object_calls && !crate::config::active().layout_flags().runtime_evidence;
     let mut placement = place_system_unit(&system_symbols.0, &system_symbols.1, extras,
         std::iter::once(source.as_str()).chain(sources.iter().filter_map(|(file, source)| {
             (!file.starts_with('_') && !provided_sources.contains(file)).then_some(source.as_str())
         })),
-        system_pinned || pins_system || prefix_object.is_some() && main.pre_entry_relocs.iter().any(|&offset| {
-            let at = offset as usize;
-            main.pre_entry.get(at..at + 2).is_some_and(|word| {
-                i64::from(u16::from_le_bytes([word[0], word[1]])) == system
-            })
-        }), alias_evidence.as_deref(), runtime_data_head);
+        system_pinned || pins_system, alias_evidence.as_deref(), runtime_data_head);
     if !image.profile.names_system {
         // TPC 5.x sources cannot name the System segment. TPC links its own.
         placement = SystemPlacement::Documentary;
@@ -1518,13 +1526,43 @@ fn reconstruct_bundle_attempt(
     }
     if crate::config::active().layout_flags().runtime_evidence {
         crate::runtime_operands::anchor_data_blocks(&mut sources);
+        // Otherwise the block can stand for initialized data before System.
+        if crate::bundle_data::system_data_range(&image, layout.data_paragraph).is_some_and(|range| range.start == 2) {
+            crate::runtime_operands::move_unnamed_block(&mut sources, &main_program_file(path));
+        }
     }
     if let Some((owner, main_only)) = pad_owner {
         pad_bundle_data_base(&mut sources, &owner, main_only);
     }
+    if crate::config::active().layout_flags().runtime_evidence && image.profile.assembler {
+        let end = image.image.get(system as usize * 16..(system * 16 + size) as usize)
+            .and_then(crate::runtime_operands::system_files).map_or(0, |(input, _)| input);
+        crate::object_data::anchor(&mut sources, &mut binaries, &main_program_file(path), end, |object| {
+            if object == crate::main_prefix::OBJECT {
+                return crate::exe::pre_entry_layout(&main.pre_entry, &main.pre_entry_relocs)
+                    .verified_instructions().cloned().collect();
+            }
+            let Some((&paragraph, _)) = layout.units.iter().find(|(&paragraph, (name, _))| {
+                paragraph != system && object.strip_suffix(".OBJ") == Some(name.as_str())
+            }) else { return Vec::new() };
+            let bodies = crate::bundle_data::unit_span_bodies(&image, paragraph, 0, 0).unwrap_or_default();
+            if !bodies.is_empty() {
+                return bodies.into_iter().flatten().collect();
+            }
+            // Constants ahead of the code can hide its procedures.
+            let (start, end) = layout.bounds[&paragraph];
+            layout.entries.get(&paragraph).into_iter().flat_map(|entries| entries.keys()).filter_map(|&entry| {
+                let code = image.image.get((start + entry) as usize..end as usize)?;
+                Some(crate::exe::routine_from(&image.decode(code, entry, &Default::default())).to_vec())
+            }).flatten().collect()
+        });
+    }
     if let Some(split) = split_storage.filter(|s| decoded.contains(&s.owner)) {
         let host = format!("{}.PAS", layout.units[&split.owner].0);
         split.apply(&mut sources, &main_program_file(path), &host);
+    }
+    if image.profile.assembler {
+        crate::coprocessor::declare(&mut sources, &main_program_file(path), image.coprocessor());
     }
     for text in sources.values_mut() {
         *text = crate::unit_text::fold_long_headers(text);
