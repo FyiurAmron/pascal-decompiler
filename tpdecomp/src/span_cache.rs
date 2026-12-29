@@ -61,6 +61,7 @@ pub(crate) struct Inputs {
     instructions: Vec<MInsn>,
     bounds: (i64, i64, i64),
     literals: Vec<(i64, Vec<u8>)>,
+    constants: std::collections::BTreeMap<i64, crate::pool_constants::PoolConstant>,
     slots: Vec<ParamSlotMirror>,
     // The owner is rendered after begin(), before the child's snapshot.
     outer_frames: IndexMap<i64, crate::nested::OuterFrame>,
@@ -168,6 +169,7 @@ impl Inputs {
             instructions: code.to_vec(),
             bounds: (ctx.body_start, ctx.body_end, ctx.sub_sp),
             literals: ctx.record_text.iter().map(|(&at, bytes)| (at, bytes.clone())).collect(),
+            constants: ctx.constants.clone(),
             slots: slots.to_vec(),
             outer_frames: ctx.outer_frames.clone(),
             outer_pointer_views: ctx.outer_pointer_views.clone(),

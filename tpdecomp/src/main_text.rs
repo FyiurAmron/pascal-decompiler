@@ -7,6 +7,7 @@ use std::sync::LazyLock;
 use indexmap::IndexMap;
 use regex::Regex;
 
+use crate::span_cache::UnitCache;
 use crate::exe::split_main;
 use crate::s1b::SpanCtx;
 use crate::s4::MirrorLine;
@@ -316,7 +317,7 @@ mod far_cut_routing {
             GROUPING.set(Some((suppress_located, cut_tape)));
             let result = reconstruct_main_70_once(
                 raw, MainRequest::Source { path, bundle: None }, false, None, pre_entry_unit_splice_enabled(), None,
-                &HashSet::new(), &HashSet::new(), PrefixStorage::Pascal, BodyRecovery::Full,
+                &HashSet::new(), &HashSet::new(), PrefixStorage::Pascal, BodyRecovery::Full, None,
             );
             GROUPING.set(None);
             result
@@ -559,7 +560,7 @@ pub struct MainGroupMetrics {
 /// Like `_asm_groups(data)`, this leaves stores without a declaration in BASM.
 pub fn asm_group_metrics(raw: &[u8]) -> Result<MainGroupMetrics, String> {
     reconstruct_main_using_prefix_policy(
-        raw, MainRequest::GroupMetrics, true, None, pre_entry_unit_splice_enabled(), None, false,
+        raw, MainRequest::GroupMetrics, true, None, pre_entry_unit_splice_enabled(), None, false, None,
     ).map(|emission| emission.group_metrics)
 }
 
@@ -625,9 +626,10 @@ pub fn reconstruct_main_70_with_bundle(
 pub(crate) fn reconstruct_main_70_with_splice(
     raw: &[u8], path: &Path, comments: bool, symbols: Option<&crate::toolchain::SystemSymbols>,
     bundle: &MainBundleSymbols, splice_main: bool, allow_object: bool,
+    cache: &mut UnitCache,
 ) -> Result<MainEmission, String> {
     reconstruct_main_using_prefix_policy(raw, MainRequest::Source { path, bundle: Some(bundle) },
-        comments, symbols, splice_main, None, allow_object)
+        comments, symbols, splice_main, None, allow_object, Some(cache))
 }
 
 fn reconstruct_main_70_with_splice_and_progress(
@@ -635,7 +637,7 @@ fn reconstruct_main_70_with_splice_and_progress(
     bundle: Option<&MainBundleSymbols>, splice_main: bool, progress: Option<&mut dyn FnMut(&str)>,
 ) -> Result<MainEmission, String> {
     let mut emission = reconstruct_main_using_prefix_policy(raw, MainRequest::Source { path, bundle },
-        comments, symbols, splice_main, progress, false)?;
+        comments, symbols, splice_main, progress, false, None)?;
     crate::source_names::present(&mut emission.source);
     Ok(emission)
 }
@@ -645,7 +647,7 @@ fn reconstruct_main_70_with_splice_and_progress(
 fn reconstruct_main_using_prefix_policy(
     raw: &[u8], request: MainRequest<'_>, comments: bool, symbols: Option<&crate::toolchain::SystemSymbols>,
     splice_main: bool, mut progress: Option<&mut dyn FnMut(&str)>,
-    allow_object: bool,
+    allow_object: bool, mut cache: Option<&mut UnitCache>,
 ) -> Result<MainEmission, String> {
     let live = splice_main && matches!(request, MainRequest::Source { .. });
     let mut recovery = if live { BodyRecovery::Procedures } else { BodyRecovery::Full };
@@ -665,7 +667,7 @@ fn reconstruct_main_using_prefix_policy(
     loop {
         let callback = progress.as_mut().map(|callback| &mut **callback as &mut dyn FnMut(&str));
         match reconstruct_main_70_once(raw, request, comments, symbols, splice_main, callback,
-            &unlifted_sites, &uncut_headers, prefix, recovery)
+            &unlifted_sites, &uncut_headers, prefix, recovery, cache.as_deref_mut())
         {
             Ok(emission) => return Ok(emission),
             Err(MainError::Unlift(sites, message)) => {
@@ -765,7 +767,7 @@ fn reconstruct_main_70_once(
     raw: &[u8], request: MainRequest<'_>, comments: bool, symbols: Option<&crate::toolchain::SystemSymbols>,
     splice_main: bool, mut progress: Option<&mut dyn FnMut(&str)>,
     unlifted_sites: &HashSet<i64>, uncut_headers: &HashSet<i64>,
-    prefix_storage: PrefixStorage, recovery: BodyRecovery,
+    prefix_storage: PrefixStorage, recovery: BodyRecovery, cache: Option<&mut UnitCache>,
 ) -> Result<MainEmission, MainError> {
     use crate::data_layout::{global_record, GlobalLayouts};
     use crate::pre_entry_text::{
@@ -1041,15 +1043,15 @@ fn reconstruct_main_70_once(
     };
     let mut context = SpanCtx {
         profile: exe.profile, prefer_integers: crate::word_signs::decide_early(&exe),
-        helpers, variables, arrays, paragraph: exe.cs, system_seg: system, data_bases: data_bases.clone(),
+        helpers: helpers.into(), variables: variables.into(), arrays: arrays.into(), paragraph: exe.cs, system_seg: system, data_bases: data_bases.clone().into(),
         linked_prefix_end: bundle.linked_prefix_end,
-        code_units: bundle.code_units.clone(),
-        entries: bundle.entries.clone(), own_entries: bundle.entries.clone(),
+        code_units: bundle.code_units.clone().into(),
+        entries: bundle.entries.clone().into(), own_entries: bundle.entries.clone().into(),
         intr_target: bundle.intr_target(bundle.uses.iter()),
-        sigs: bundle.signatures.clone(),
-        data_syms: bundle.data_symbols.clone(),
-        pointer_layouts: bundle.pointer_layouts.clone(), table_layouts: bundle.table_layouts.clone(),
-        record_layouts: bundle.record_layouts.clone(),
+        sigs: bundle.signatures.clone().into(),
+        data_syms: bundle.data_symbols.clone().into(),
+        pointer_layouts: bundle.pointer_layouts.clone(), table_layouts: bundle.table_layouts.clone().into(),
+        record_layouts: bundle.record_layouts.clone().into(),
         body_start: body.first().map_or(body_end, |insn| insn.addr), body_end,
         record_text: literals.into_iter().collect(), constants, run_order,
         run_ranges: vec![(pool_start, prefix_end)],
@@ -1090,7 +1092,7 @@ fn reconstruct_main_70_once(
         own.accumulators = bundle.globals.as_ref()
             .map(|globals| std::sync::Arc::new((globals.variables.names.clone(), bundle.numeric_accumulators.clone())));
         let procedures = crate::main_procedures::recover(
-            &exe, &main, body, split.g_plus, own, data_paragraph, comments,
+            &exe, &main, body, split.g_plus, own, data_paragraph, comments, cache,
         ).map_err(|(_, reason)| {
             MainError::Body(reason)
         })?;

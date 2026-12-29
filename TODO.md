@@ -46,8 +46,6 @@ No explanations, finished items or narration shall be placed here.
 
 ### 3. General
 
-- Share the maps that `Engine::new` copies from the context for every
-  conversion (4.1 s of processor time in DIGIWARR).
 - Remove the 4,781 assembly instructions left in the probe programs.
 - Check `tools/tpc-aot` synthetic link bytes and compare whole-sweep times
   for `tools/tpc-static`, `tools/tpc-aot` and stock emu2.

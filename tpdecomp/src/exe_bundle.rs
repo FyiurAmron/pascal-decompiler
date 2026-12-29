@@ -991,17 +991,17 @@ fn reconstruct_bundle_attempt(
                     let mut audit = census.remove(paragraph).unwrap();
                     let mut context = crate::s1b::SpanCtx {
                         profile: image.profile, prefer_integers,
-                        paragraph: *paragraph, code_units: main_symbols.code_units.clone(),
+                        paragraph: *paragraph, code_units: main_symbols.code_units.clone().into(),
                         rtl_safe: !matches!(policy, UnitPolicy::NoHelpers(units) if units.contains(paragraph)),
-                        entries: main_symbols.entries.clone(), own_entries: main_symbols.entries.clone(),
-                        sigs: main_symbols.signatures.clone(),
+                        entries: main_symbols.entries.clone().into(), own_entries: main_symbols.entries.clone().into(),
+                        sigs: main_symbols.signatures.clone().into(),
                         intr_target: main_symbols.intr_target(interface.iter().chain(implementation)),
                         interrupt_refs: MainBundleSymbols::interrupt_refs(&unit.layout, &unit.bodies, *paragraph),
                         dos_error: main_symbols.search_error_cell(interface.iter().chain(implementation), &stock_data),
                         far_arity: Some(arities.clone()),
                         pointer_layouts: main_symbols.pointer_layouts.clone(),
-                        table_layouts: main_symbols.table_layouts.clone(),
-                        record_layouts: main_symbols.record_layouts.clone(),
+                        table_layouts: main_symbols.table_layouts.clone().into(),
+                        record_layouts: main_symbols.record_layouts.clone().into(),
                         pointer_pool: crate::config::active().layout_flags().runtime_evidence,
                         bundle_rows: crate::config::active().layout_flags().runtime_evidence,
                         ..Default::default()
@@ -1031,7 +1031,7 @@ fn reconstruct_bundle_attempt(
                             vars.names.retain(|&offset, _| offset >= partition.cut
                                 || partition.segments.iter().any(|&(low, high, _)| (low..high).contains(&offset)));
                         }
-                        context.variables = vars.names;
+                        context.variables = vars.names.into();
                         if let Some(code) = model.unit_streams.get(paragraph).filter(|_| !system_items.is_empty()) {
                             let (cells, lines) = crate::bundle_data::system_aliases(
                                 system_items, system_range.clone(), &crate::bundle_data::data_references(code),
@@ -1039,7 +1039,7 @@ fn reconstruct_bundle_attempt(
                             context.variables.extend(cells);
                             absolute_lines = lines;
                         }
-                        context.arrays = vars.arrays;
+                        context.arrays = vars.arrays.into();
                         context.string_caps = vars.string_caps;
                         context.standard_files = Some(standard_files.clone());
                         block = declarations.units.get(paragraph);
@@ -1384,9 +1384,11 @@ fn reconstruct_bundle_attempt(
     if let Some(log) = &mut progress {
         log("groups: reconstructing main program");
     }
+    // No paragraph of a unit is negative.
+    let main_cache = caches.entry(-1).or_default();
     let allow_prefix_object = !matches!(policy, UnitPolicy::MainOnly);
     let MainEmission { mut source, mut prefix_object, votes: mut main_votes, mut pre_entry_scan, group_metrics: mut main_group_metrics } =
-        reconstruct_main_70_with_splice(raw, path, comments, symbols, &main_symbols, splice_main, allow_prefix_object)?;
+        reconstruct_main_70_with_splice(raw, path, comments, symbols, &main_symbols, splice_main, allow_prefix_object, main_cache)?;
     if source.contains("far reloc: not assemblable as-is") {
         return Err("main block requires a linked System symbol".into());
     }
@@ -1432,7 +1434,7 @@ fn reconstruct_bundle_attempt(
     if system_host.is_none() && placement != SystemPlacement::Documentary {
         main_symbols.uses.insert(0, system_symbols.0.clone());
         MainEmission { source, prefix_object, votes: main_votes, pre_entry_scan, group_metrics: main_group_metrics } =
-            reconstruct_main_70_with_splice(raw, path, comments, symbols, &main_symbols, splice_main, allow_prefix_object)?;
+            reconstruct_main_70_with_splice(raw, path, comments, symbols, &main_symbols, splice_main, allow_prefix_object, main_cache)?;
     }
     // Keep references to the initialized prefix confined to the alternate
     // project. Its owner is known only after the unit trial succeeds.
@@ -1440,7 +1442,7 @@ fn reconstruct_bundle_attempt(
         .and_then(|provider| {
             main_symbols.linked_prefix_end = Some(provider.data_prefix.len() as i64);
             let alternate = reconstruct_main_70_with_splice(raw, path, comments, symbols,
-                &main_symbols, splice_main, allow_prefix_object).ok()?;
+                &main_symbols, splice_main, allow_prefix_object, main_cache).ok()?;
             if alternate.prefix_object.is_some() || !alternate.source.contains("LinkedDataPrefix[") {
                 return None;
             }

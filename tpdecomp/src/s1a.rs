@@ -7,6 +7,7 @@
 //! zero FFI - per the minimal-glue rule there are no `_accel`
 //! shims here and never will be).
 
+use crate::shared::Shared;
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
@@ -10909,9 +10910,9 @@ pub enum LongNode {
 pub struct FunccallCtx {
     pub span_set: HashSet<i64>,
     pub ret_of: HashMap<i64, i64>,
-    pub params: HashMap<i64, Vec<ParamSlotMirror>>,
-    pub results: HashMap<i64, String>,
-    pub entries: HashMap<i64, HashMap<i64, String>>,
+    pub params: Shared<HashMap<i64, Vec<ParamSlotMirror>>>,
+    pub results: Shared<HashMap<i64, String>>,
+    pub entries: Shared<HashMap<i64, HashMap<i64, String>>>,
     pub paragraph: i64,
     pub body_start: i64,
     pub cross_bytes: Option<HashMap<i64, i64>>,
@@ -18642,9 +18643,9 @@ pub mod probe {
         Some(twin::FunccallCtx {
             span_set,
             ret_of: ret_of_map,
-            params: params_map,
-            results: results_map,
-            entries: entries_map,
+            params: params_map.into(),
+            results: results_map.into(),
+            entries: entries_map.into(),
             paragraph,
             body_start,
             cross_bytes: cross_map,

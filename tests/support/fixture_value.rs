@@ -173,3 +173,9 @@ tuple!(A, B, C, D, E, F, G);
 tuple!(A, B, C, D, E, F, G, H);
 tuple!(A, B, C, D, E, F, G, H, I, J);
 tuple!(A, B, C, D, E, F, G, H, I, J, K, L, M);
+
+impl<T: FixtureValue> FixtureValue for tpdecomp_rs::shared::Shared<T> {
+    fn from_value(value: Val) -> Self {
+        Self::new(T::from_value(value))
+    }
+}

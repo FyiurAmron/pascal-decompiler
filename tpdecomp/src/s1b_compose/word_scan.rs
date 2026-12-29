@@ -860,8 +860,15 @@ impl Engine {
                 .or_else(|| self.ctx.program_gaps.get(&at).map(|&size| (format!("F{at:04X}"), Some(size))))
                 .filter(|(name, _)| !name.contains(['[', '(', '^']))
         };
+        // Like `declared`, without the text: this runs for every variable.
+        let plain = |name: &str| !name.contains(['[', '(', '^']);
+        let named = |at: i64| match (self.ctx.arrays.get(&at), self.ctx.variables.get(&at)) {
+            (Some((name, _)), _) => plain(name),
+            (None, Some((name, _))) => plain(name) && (plain(&self.ctx.prefix) || self.ctx.local_names.contains(&at)),
+            (None, None) => self.ctx.program_gaps.contains_key(&at),
+        };
         let known = || self.ctx.variables.keys().chain(self.ctx.arrays.keys()).chain(self.ctx.program_gaps.keys())
-            .copied().filter(|&at| declared(at).is_some());
+            .copied().filter(|&at| named(at));
         // Without a declaration at the first element, pad an earlier one.
         let (low, base) = [1, 0].into_iter().map(|low| (low, (displacement + low * bias) & 0xffff))
             .find(|&(_, base)| declared(base).is_some()).unwrap_or((1, (displacement + bias) & 0xffff));

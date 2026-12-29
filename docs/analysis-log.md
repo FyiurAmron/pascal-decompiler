@@ -13600,6 +13600,14 @@ at (8, 0) and (25, 0) throughout and are omitted.
   P029 to P032, P101, P211, P221 and P303 have less assembly, no other
   source changes. DIGIWARR.EXE takes 14.6 s instead of 12.0 s, OTCHLAN.EXE
   4.2 s instead of 3.7 s.
+- 2026-12-29 DIGIWARR takes 7.4 s instead of 16.3 s and OTCHLAN 3.1 s instead
+  of 4.8 s, the best of three runs each. The clones of a
+  span context share their maps until one changes them (`shared.rs`), the maps
+  that `Engine::new` derives are kept while their source is the same object,
+  procedures of the program use the cache that units had, the search for
+  procedure heads keeps its results, and `word_element` no longer builds the
+  name of every variable per lookup. With each cache hit converted again, all
+  277 in the four games and `corpus/synthetic` gave the same text.
 - 2026-12-29 `matcher_order` converts each body in both orders of matchers and
   keeps the better text: less assembly, then fewer gotos, elements of untyped
   views, and parentheses with conditions. Casts do not count: rated as a cost,

@@ -206,10 +206,10 @@ fn emit_source_unit(
     let (name, _) = layout.units.get(&paragraph).ok_or((0, "unit name"))?;
     input.context.paragraph = paragraph;
     if input.context.code_units.is_empty() {
-        input.context.code_units.clone_from(&layout.units);
+        input.context.code_units = layout.units.clone().into();
     }
     if input.context.entries.is_empty() {
-        input.context.entries.clone_from(&layout.entries);
+        input.context.entries = layout.entries.clone().into();
     }
     if input.context.own_entries.is_empty() {
         input.context.own_entries.clone_from(&input.context.entries);

@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
+use std::sync::{LazyLock, Mutex};
 
 use capstone::arch::x86::X86Insn;
 use indexmap::IndexMap;
@@ -14,8 +15,28 @@ use crate::span::has_pfx;
 const TPL_WINDOW: i64 = 128;
 const TPL_KEY_MIN: i64 = 24;
 
-/// Find the spans of compiler-framed procedures.
+/// Find the spans of compiler-framed procedures. Every round asks again for
+/// the same segments, so the last results are kept.
 pub fn procedure_spans(data: &[u8], max_span: usize) -> Vec<(i64, i64)> {
+    type Cache = IndexMap<(Vec<u8>, usize), Vec<(i64, i64)>>;
+    static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(Default::default);
+    const CAPACITY: usize = 64;
+
+    let key = (data.to_vec(), max_span);
+    let lock = || CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(spans) = lock().get(&key) {
+        return spans.clone();
+    }
+    let spans = scan_procedure_spans(data, max_span);
+    let mut cache = lock();
+    if cache.len() == CAPACITY {
+        cache.shift_remove_index(0);
+    }
+    cache.insert(key, spans.clone());
+    spans
+}
+
+fn scan_procedure_spans(data: &[u8], max_span: usize) -> Vec<(i64, i64)> {
     #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
     enum Head { Interrupt, Framed, Raw, Enter }
 

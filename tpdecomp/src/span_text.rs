@@ -883,7 +883,7 @@ pub fn render_special_body(
 }
 
 pub(crate) fn unit_assembler_body(insns: &[MInsn], context: &SpanCtx, comments: bool) -> Vec<String> {
-    let code_units = context.code_units.clone().into_iter().collect();
+    let code_units = context.code_units.iter().map(|(&segment, names)| (segment, names.clone())).collect();
     let entries = context.own_entries.iter()
         .map(|(&segment, names)| (segment, names.clone().into_iter().collect())).collect();
     let starts = context.spans.iter().copied().collect();

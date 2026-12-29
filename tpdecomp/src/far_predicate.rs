@@ -340,7 +340,8 @@ mod captured_guards {
         ctx.body_end = bytes.len() as i64;
         ctx.spans = vec![0, 256, 512];
         ctx.nested_owners = [(0, 256), (256, 512)].into();
-        ctx.params.insert(512, ctx.params[&128].clone());
+        let slots = ctx.params[&128].clone();
+        ctx.params.insert(512, slots);
         ctx.params.insert(256, ctx.slots.clone());
         ctx.outer_frames.entry(0).or_default();
         ctx.frame_locals.insert(1, ("X".into(), "shortint".into()));

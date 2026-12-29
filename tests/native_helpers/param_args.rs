@@ -273,7 +273,7 @@ fn byte_slot_arg_casts_wide_cells() {
         (&[(0x587c, "B587C", "byte")][..], Some("B587C")),
         (&[][..], None),
     ] {
-        ctx.variables = cells(cells_);
+        ctx.variables = cells(cells_).into();
         assert_eq!(arg(&wide, &byte, &ctx).as_deref(), want);
     }
     let narrow = decode(b"\x8a\x86\xa6\xf4\x50");
@@ -282,9 +282,9 @@ fn byte_slot_arg_casts_wide_cells() {
     ctx.frame_locals = cells(&[(0xb5a, "L2906", "string")]);
     assert!(arg(&narrow, &byte, &ctx).is_none());
     ctx.frame_locals.clear();
-    ctx.variables = cells(&[(0x587c, "G587C", "integer")]);
+    ctx.variables = cells(&[(0x587c, "G587C", "integer")]).into();
     assert!(arg(&wide, &slot(6, 2, false, "Word", None), &ctx).is_none());
-    ctx.variables = cells(&[(0x100, "B", "byte")]);
+    ctx.variables = cells(&[(0x100, "B", "byte")]).into();
     assert!(arg(&decode(b"\x8a\x26\x00\x01\x50"), &byte, &ctx).is_none());
 }
 
@@ -329,7 +329,7 @@ fn param_arg_var_string_identity() {
     assert_eq!(arg(&lea, &value, &ctx).as_deref(), Some("L406"));
 
     let mov = decode(b"\xbf\x34\x12\x1e\x57");
-    ctx.variables = cells(&[(0x1234, "G1234", "string")]);
+    ctx.variables = cells(&[(0x1234, "G1234", "string")]).into();
     ctx.string_caps.insert(0x1234, 0xff);
     assert_eq!(arg(&mov, &var, &ctx).as_deref(), Some("G1234"));
     ctx.string_caps.insert(0x1234, 80);
@@ -341,7 +341,7 @@ fn param_arg_var_string_identity() {
 fn untyped_file_name() {
     let ctx = SpanCtx {
         frame_locals: cells(&[(128, "L128", "file"), (256, "L256", "text")]),
-        variables: cells(&[(0xc612, "GC612", "file"), (0xc92a, "GC92A", "text")]),
+        variables: cells(&[(0xc612, "GC612", "file"), (0xc92a, "GC92A", "text")]).into(),
         prefix: "U_".into(), ..Default::default()
     };
     for (offset, expected) in [(-128, Some("L128")), (0xc612, Some("U_GC612")), (-256, None),

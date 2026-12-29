@@ -143,7 +143,7 @@ pub fn forged_implementation(
     let mut context = SpanCtx {
         paragraph, rtl_safe: true, string_caps: forged.variables.caps.clone(),
         standard_files: Some(forged.variables.standards.clone()),
-        data_syms: forged.data_symbols, declined_calls: forged.declined_calls,
+        data_syms: forged.data_symbols.into(), declined_calls: forged.declined_calls,
         ..SpanCtx::default()
     };
     context.code_units.insert(paragraph, (unit.code.name.clone(), format!("TPDR{paragraph:04X}")));

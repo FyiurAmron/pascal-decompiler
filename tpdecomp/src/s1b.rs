@@ -18,6 +18,8 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::shared::Shared;
+
 use indexmap::IndexMap;
 #[cfg(feature = "python")]
 use pyo3::prelude::*;
@@ -281,8 +283,8 @@ pub struct SpanCtx {
     pub profile: crate::compiler_profile::CompilerProfile,
     /// Words that the code does not treat as unsigned are Integers.
     pub prefer_integers: bool,
-    pub helpers: IndexMap<i64, HelperMirror>,
-    pub variables: IndexMap<i64, (String, String)>,
+    pub helpers: Shared<IndexMap<i64, HelperMirror>>,
+    pub variables: Shared<IndexMap<i64, (String, String)>>,
     /// Named program gaps, or visible unit array gaps and the unit's own Integer gaps.
     pub program_gaps: IndexMap<i64, i64>,
     /// Two-byte array tails of odd-address fillers. Keep separate from Integer gaps.
@@ -306,45 +308,45 @@ pub struct SpanCtx {
     pub frame_buffers: IndexMap<i64, (String, i64)>,
     pub outer_buffers: IndexMap<i64, IndexMap<i64, (String, i64)>>,
     pub prefix: String,
-    pub record_text: IndexMap<i64, Vec<u8>>,
+    pub record_text: Shared<IndexMap<i64, Vec<u8>>>,
     /// Bounds and sets between the strings of `record_text`.
     pub constants: std::collections::BTreeMap<i64, crate::pool_constants::PoolConstant>,
     pub run_order: Vec<i64>,
     pub run_ranges: Vec<(i64, i64)>,
     pub spans: Vec<i64>,
-    pub entries: IndexMap<i64, IndexMap<i64, String>>,
-    pub own_entries: IndexMap<i64, IndexMap<i64, String>>,
-    pub code_units: IndexMap<i64, (String, String)>,
+    pub entries: Shared<IndexMap<i64, IndexMap<i64, String>>>,
+    pub own_entries: Shared<IndexMap<i64, IndexMap<i64, String>>>,
+    pub code_units: Shared<IndexMap<i64, (String, String)>>,
     pub system_seg: Option<i64>,
     pub paragraph: i64,
     pub body_start: i64,
     pub body_end: i64,
-    pub sigs: IndexMap<i64, IndexMap<i64, SigMirror>>,
-    pub arrays: IndexMap<i64, (String, i64)>,
+    pub sigs: Shared<IndexMap<i64, IndexMap<i64, SigMirror>>>,
+    pub arrays: Shared<IndexMap<i64, (String, i64)>>,
     /// Validated byte table stores, keyed by the start of the loop body.
     pub indexed_stores: IndexMap<i64, (i64, String)>,
-    pub params: IndexMap<i64, Vec<ParamSlotMirror>>,
+    pub params: Shared<IndexMap<i64, Vec<ParamSlotMirror>>>,
     pub slots: Vec<ParamSlotMirror>,
     pub frame_locals: IndexMap<i64, (String, String)>,
     pub frame_caps: IndexMap<i64, i64>,
-    pub table_layouts: IndexMap<i64, (i64, i64, String, Option<i64>)>,
+    pub table_layouts: Shared<IndexMap<i64, (i64, i64, String, Option<i64>)>>,
     pub local_tables: HashSet<i64>,
     pub local_names: HashSet<i64>,
-    pub record_layouts: IndexMap<i64, RecordLayoutMirror>,
+    pub record_layouts: Shared<IndexMap<i64, RecordLayoutMirror>>,
     pub pointer_layouts:
         IndexMap<i64, IndexMap<i64, (String, Option<i64>)>>,
     pub string_caps: IndexMap<i64, i64>,
     pub param_temps: IndexMap<i64, String>,
     pub far_arity: Option<IndexMap<(i64, i64), i64>>,
-    pub far_funcs: IndexMap<(i64, i64), String>,
-    pub data_syms: IndexMap<i64, i64>,
-    pub cross_bytes: IndexMap<i64, i64>,
-    pub cross_slots: IndexMap<(i64, i64), Vec<ParamSlotMirror>>,
-    pub cross_names: IndexMap<(i64, i64), String>,
-    pub cross_results: IndexMap<(i64, i64), String>,
+    pub far_funcs: Shared<IndexMap<(i64, i64), String>>,
+    pub data_syms: Shared<IndexMap<i64, i64>>,
+    pub cross_bytes: Shared<IndexMap<i64, i64>>,
+    pub cross_slots: Shared<IndexMap<(i64, i64), Vec<ParamSlotMirror>>>,
+    pub cross_names: Shared<IndexMap<(i64, i64), String>>,
+    pub cross_results: Shared<IndexMap<(i64, i64), String>>,
     /// String functions leave the caller's far result address on the stack.
-    pub cross_strings: IndexMap<(i64, i64), (String, Vec<ParamSlotMirror>)>,
-    pub results: IndexMap<i64, String>,
+    pub cross_strings: Shared<IndexMap<(i64, i64), (String, Vec<ParamSlotMirror>)>>,
+    pub results: Shared<IndexMap<i64, String>>,
     pub g_plus: bool,
     pub allow_for: bool,
     pub allow_temps: bool,
@@ -372,7 +374,7 @@ pub struct SpanCtx {
     pub value_records: IndexMap<String, crate::value_records::ValueRecord>,
     /// The declared globals of the program by offset, with their sizes if
     /// known. A typecast or an alias may name them.
-    pub data_bases: IndexMap<i64, (String, Option<i64>)>,
+    pub data_bases: Shared<IndexMap<i64, (String, Option<i64>)>>,
     /// Globals assigned a freshly allocated node by a recovered procedure.
     pub node_heads: HashSet<i64>,
     /// Procedures of the program that start like a constructor. Their
@@ -482,7 +484,7 @@ pub fn span_ctx_from_py(obj: &Bound<PyAny>) -> PyResult<SpanCtx> {
             HelperMirror::from_py(&value)?,
         );
     }
-    ctx.variables = pair_map(&get_dict("variables")?)?;
+    ctx.variables = pair_map(&get_dict("variables")?)?.into();
     ctx.prefix = get("prefix")?.extract()?;
     let record_text = get_dict("record_text")?;
     ctx.record_text.reserve(record_text.len());
@@ -493,8 +495,8 @@ pub fn span_ctx_from_py(obj: &Bound<PyAny>) -> PyResult<SpanCtx> {
     ctx.run_order = get("run_order")?.extract()?;
     ctx.run_ranges = get("run_ranges")?.extract()?;
     ctx.spans = get("spans")?.extract()?;
-    ctx.entries = nested_str_map(&get_dict("entries")?)?;
-    ctx.own_entries = nested_str_map(&get_dict("own_entries")?)?;
+    ctx.entries = nested_str_map(&get_dict("entries")?)?.into();
+    ctx.own_entries = nested_str_map(&get_dict("own_entries")?)?.into();
     let code_units = get_dict("code_units")?;
     ctx.code_units.reserve(code_units.len());
     for (key, value) in code_units.iter() {
@@ -589,8 +591,8 @@ pub fn span_ctx_from_py(obj: &Bound<PyAny>) -> PyResult<SpanCtx> {
         let pair: (i64, i64) = key.extract()?;
         ctx.far_funcs.insert(pair, value.extract()?);
     }
-    ctx.data_syms = int_map(&get_dict("data_syms")?)?;
-    ctx.cross_bytes = int_map(&get_dict("cross_bytes")?)?;
+    ctx.data_syms = int_map(&get_dict("data_syms")?)?.into();
+    ctx.cross_bytes = int_map(&get_dict("cross_bytes")?)?.into();
     let cross_slots = get_dict("cross_slots")?;
     ctx.cross_slots.reserve(cross_slots.len());
     for (key, value) in cross_slots.iter() {
@@ -614,7 +616,7 @@ pub fn span_ctx_from_py(obj: &Bound<PyAny>) -> PyResult<SpanCtx> {
         let pair: (i64, i64) = key.extract()?;
         ctx.cross_results.insert(pair, value.extract()?);
     }
-    ctx.results = str_map(&get_dict("results")?)?;
+    ctx.results = str_map(&get_dict("results")?)?.into();
     ctx.allow_for = get("allow_for")?.extract()?;
     ctx.allow_temps = get("allow_temps")?.extract()?;
     ctx.funct = get("funct")?.extract()?;
@@ -680,9 +682,9 @@ pub struct Engine {
     pub by_addr: HashMap<i64, i64>,
     pub jumpers: HashMap<i64, Vec<i64>>,
     pub label_addrs: HashSet<i64>,
-    pub variables_hm: HashMap<i64, (String, String)>,
-    pub entries_hm: HashMap<i64, HashMap<i64, String>>,
-    pub sigs_hm: HashMap<i64, HashMap<i64, (i64, Option<i64>)>>,
+    pub variables_hm: Shared<HashMap<i64, (String, String)>>,
+    pub entries_hm: Shared<HashMap<i64, HashMap<i64, String>>>,
+    pub sigs_hm: Shared<HashMap<i64, HashMap<i64, (i64, Option<i64>)>>>,
     pub span_set: HashSet<i64>,
     pub ret_of: IndexMap<i64, i64>,
     pub ret_plus: HashMap<i64, i64>,
@@ -714,6 +716,22 @@ pub fn walk_stop(insns: &[MInsn], pos: i64, byte_length: i64) -> Option<i64> {
 /// Statement length cap (`unit_reconstruct._STATEMENT_CAP`).
 pub const STATEMENT_CAP: usize = 127;
 
+/// The map that `$item` makes from the entries of a shared one. Each thread
+/// keeps the last result, and with it the source, which so stays unchanged.
+macro_rules! derived {
+    ($source:expr, $from:ty => $to:ty, $item:expr) => {{
+        thread_local! {
+            static LAST: std::cell::RefCell<(Shared<$from>, Shared<$to>)> = std::cell::RefCell::default();
+        }
+        LAST.with_borrow_mut(|(source, made)| {
+            if !source.same(&$source) {
+                (*source, *made) = ($source.clone(), $source.iter().map($item).collect());
+            }
+            made.clone()
+        })
+    }};
+}
+
 impl Engine {
     /// Build the engine over converted instructions and ctx
     /// (prologue maps derive exactly like `_span_shapes`).
@@ -725,7 +743,7 @@ impl Engine {
             // No RTL-naming conversion may fire: the prologue
             // swaps in an empty fingerprint map while the rest
             // of ctx keeps the full map.
-            ctx.helpers.clear();
+            ctx.helpers = Default::default();
         }
         let mut by_addr = HashMap::with_capacity(insns.len());
         for (pos, ins) in insns.iter().enumerate() {
@@ -746,26 +764,13 @@ impl Engine {
             label_addrs.extend(insns.iter().filter_map(|ins| ins.branch_target)
                 .filter(|target| by_addr.contains_key(target)));
         }
-        let mut variables_hm = HashMap::with_capacity(ctx.variables.len());
-        for (off, pair) in ctx.variables.iter() {
-            variables_hm.insert(*off, pair.clone());
-        }
-        let mut entries_hm = HashMap::with_capacity(ctx.entries.len());
-        for (seg, group) in ctx.entries.iter() {
-            let mut inner = HashMap::with_capacity(group.len());
-            for (off, name) in group.iter() {
-                inner.insert(*off, name.clone());
-            }
-            entries_hm.insert(*seg, inner);
-        }
-        let mut sigs_hm = HashMap::with_capacity(ctx.sigs.len());
-        for (seg, group) in ctx.sigs.iter() {
-            let mut inner = HashMap::with_capacity(group.len());
-            for (off, sig) in group.iter() {
-                inner.insert(*off, (sig.nargs, sig.arg_bytes));
-            }
-            sigs_hm.insert(*seg, inner);
-        }
+        // Most spans of a unit come with the same maps.
+        let variables_hm = derived!(ctx.variables, IndexMap<i64, (String, String)> => HashMap<i64, (String, String)>,
+            |(&off, pair)| (off, pair.clone()));
+        let entries_hm = derived!(ctx.entries, IndexMap<i64, IndexMap<i64, String>> => HashMap<i64, HashMap<i64, String>>,
+            |(&seg, group)| (seg, group.iter().map(|(&off, name)| (off, name.clone())).collect()));
+        let sigs_hm = derived!(ctx.sigs, IndexMap<i64, IndexMap<i64, SigMirror>> => HashMap<i64, HashMap<i64, (i64, Option<i64>)>>,
+            |(&seg, group)| (seg, group.iter().map(|(&off, sig)| (off, (sig.nargs, sig.arg_bytes))).collect()));
         // Prologue hoists, through the memo twins so presets
         // survive exactly like the original's eager build.
         let span_set = crate::s1b_help::ctx_span_set(&mut ctx);
@@ -805,22 +810,10 @@ impl Engine {
         };
         // The longexpr-funccall context, built once: every
         // input is span-fixed, like the probe context.
-        let mut params = HashMap::with_capacity(ctx.params.len());
-        for (target, slots) in ctx.params.iter() {
-            params.insert(*target, slots.clone());
-        }
-        let mut results = HashMap::with_capacity(ctx.results.len());
-        for (target, result) in ctx.results.iter() {
-            results.insert(*target, result.clone());
-        }
-        let mut entries = HashMap::with_capacity(ctx.entries.len());
-        for (seg, group) in ctx.entries.iter() {
-            let mut inner = HashMap::with_capacity(group.len());
-            for (off, name) in group.iter() {
-                inner.insert(*off, name.clone());
-            }
-            entries.insert(*seg, inner);
-        }
+        let params = derived!(ctx.params, IndexMap<i64, Vec<ParamSlotMirror>> => HashMap<i64, Vec<ParamSlotMirror>>,
+            |(&target, slots)| (target, slots.clone()));
+        let results = derived!(ctx.results, IndexMap<i64, String> => HashMap<i64, String>,
+            |(&target, result)| (target, result.clone()));
         let mut fcross = HashMap::with_capacity(ctx.cross_bytes.len());
         for (key, bytes) in ctx.cross_bytes.iter() {
             fcross.insert(*key, *bytes);
@@ -834,7 +827,7 @@ impl Engine {
             ret_of: fret_of,
             params,
             results,
-            entries,
+            entries: entries_hm.clone(),
             paragraph: ctx.paragraph,
             body_start: ctx.body_start,
             cross_bytes: Some(fcross),

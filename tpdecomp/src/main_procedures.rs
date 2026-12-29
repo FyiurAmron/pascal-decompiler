@@ -103,6 +103,7 @@ pub(crate) fn tile_gaps(
 /// The segment ends with the last procedure, before the main literals.
 pub(crate) fn recover(
     exe: &Mz, main: &MainCode, body: &[MInsn], g_plus: bool, context: SpanCtx, data_paragraph: i64, comments: bool,
+    mut cache: Option<&mut crate::span_cache::UnitCache>,
 ) -> Result<MainProcedures, (i64, &'static str)> {
     let (spans, bare) = program_spans(main, body);
     let Some(&(_, size)) = spans.last() else {
@@ -292,11 +293,11 @@ pub(crate) fn recover(
         }
         own.value_records.clone_from(&records);
         own.outer_buffers.clone_from(&outer_buffers);
-        let rendered = crate::unit_text::render_linked_procedures(&plan, bodies, own, crate::unit_text::LinkedProcedureOptions {
+        let rendered = crate::unit_text::render_linked_procedures_with_relay(&plan, bodies, own, crate::unit_text::LinkedProcedureOptions {
             data_paragraph, slots: &slots, string_aliases: &aliases,
             recorded_lines: &Default::default(), line_tables: &Default::default(),
             renames: &Default::default(), comments, assembly: &assembly,
-        });
+        }, crate::span_text::SpanOrigin::LinkedUnit, None, None, cache.as_deref_mut());
         match rendered {
             Ok(mut rendered) => {
                 // A nested body needs its owner's declarations from a first pass.
@@ -436,7 +437,7 @@ fn extend_string_siblings(
 ) {
     let mut excluded = assembly.clone();
     excluded.extend(main.iter().filter_map(|i| i.branch_target));
-    let mut ctx = SpanCtx { g_plus: true, params: slots.clone(), ..Default::default() };
+    let mut ctx = SpanCtx { g_plus: true, params: slots.clone().into(), ..Default::default() };
     crate::nested::unit::recover(bodies, &mut ctx, &excluded, None);
     let roots: HashSet<_> = owners.values().copied().collect();
     for root in roots {
@@ -495,8 +496,8 @@ impl MainProcedures {
     pub(crate) fn bind(&self, context: SpanCtx, paragraph: i64) -> SpanCtx {
         let mut context = own_segment(context, paragraph, &self.names);
         context.spans = self.names.keys().copied().collect();
-        context.params.clone_from(&self.slots);
-        context.results.clone_from(&self.results);
+        context.params = self.slots.clone().into();
+        context.results = self.results.clone().into();
         context.value_records.clone_from(&self.records);
         context.constructors.clone_from(&self.constructors);
         // Only a live assignment of the node local establishes the head.

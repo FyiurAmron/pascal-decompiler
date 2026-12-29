@@ -45,7 +45,7 @@ fn longexpr_funccall_edges() {
         let ctx = FunccallCtx {
             span_set: [0x100].into(), ret_of: [(0x100, 0)].into(),
             params: [(0x100, Vec::new())].into(), results: [(0x100, result.into())].into(),
-            entries: if observed { [(0x50, [(0x100, "F".into())].into())].into() } else { HashMap::new() },
+            entries: if observed { [(0x50, [(0x100, "F".into())].into())].into() } else { HashMap::new().into() },
             paragraph: 0x50, body_start, cross_bytes: None,
         };
         let run = |pos| longexpr_funccall(code, pos, &helpers, &ctx);
@@ -102,8 +102,8 @@ fn live_shape_parity() {
             span_set: arg(args, 3),
             ret_of: arg(args, 4),
             params: empty_slots.into_keys().map(|target| (target, Vec::new())).collect(),
-            results: arg(args, 6),
-            entries: arg(args, 7),
+            results: tpdecomp_rs::shared::Shared::new(arg(args, 6)),
+            entries: tpdecomp_rs::shared::Shared::new(arg(args, 7)),
             paragraph: arg(args, 8),
             body_start: arg(args, 9),
             cross_bytes: arg(args, 10),

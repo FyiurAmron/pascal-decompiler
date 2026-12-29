@@ -210,7 +210,7 @@ pub(crate) fn render_linked_procedures_with_relay(
     }).collect();
     context.spans.clone_from(&plan.starts);
     context.run_ranges.clone_from(&plan.run_ranges);
-    context.params = options.slots.clone();
+    context.params = options.slots.clone().into();
     let compose = context.compose;
     let result_type = |body: &[crate::s6::MInsn], slots: &[crate::model::ParamSlotMirror]| {
         if compose {

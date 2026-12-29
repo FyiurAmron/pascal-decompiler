@@ -97,7 +97,7 @@ mod layout_evidence {
                 name: shape.name, pops: shape.pops, framed: shape.framed, note: shape.note,
             })).collect();
         let context = SpanCtx {
-            helpers, record_text, run_order, run_ranges: ranges,
+            helpers, record_text: record_text.into(), run_order, run_ranges: ranges,
             spans: analysis.spans.iter().map(|&(start, _)| start).collect(),
             system_seg: Some(system), paragraph: unit, body_start: shell.local_end,
             body_end: shell.epilogue, frame_locals, rtl_safe: true, ..SpanCtx::default()
@@ -219,8 +219,8 @@ mod layout_evidence {
         let instructions = groups.iter().flat_map(|group| group.iter())
             .chain(&MAIN.instructions[body]).cloned().collect();
         let mut engine = Engine::new(instructions, Default::default(), false);
-        engine.entries_hm = names.clone();
-        engine.sigs_hm = sigs.clone();
+        engine.entries_hm = names.clone().into();
+        engine.sigs_hm = sigs.clone().into();
         for (&addr, (_, _, width)) in &actual {
             let end = addr + width;
             if layout.spans.iter().any(|&(start, stop)| start <= addr && end <= stop) {
@@ -772,11 +772,11 @@ fn one_sided_boolean_result_on_both_native_routes() {
         let symbols = bundle_data::variable_symbols(&items, |_, _| String::new());
         let context = SpanCtx {
             helpers,
-            variables: symbols.names,
-            arrays: symbols.arrays,
+            variables: symbols.names.into(),
+            arrays: symbols.arrays.into(),
             system_seg: Some(system),
             entries,
-            code_units,
+            code_units: code_units.into(),
             g_plus: split.g_plus,
             rtl_safe: true,
             ..Default::default()

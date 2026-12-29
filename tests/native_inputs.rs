@@ -838,8 +838,8 @@ fn trivial_call_rejects_extra_args() {
     ] {
         let instructions = s6::disassemble_rs(body, 0, &[relocation].into());
         let context = s1b::SpanCtx {
-            entries: entries.clone(),
-            own_entries: entries.clone(),
+            entries: entries.clone().into(),
+            own_entries: entries.clone().into(),
             paragraph: 0xCFB,
             body_end: body.len() as i64,
             frame_ws: vec![0],

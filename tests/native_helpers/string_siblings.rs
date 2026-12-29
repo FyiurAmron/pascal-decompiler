@@ -41,7 +41,7 @@ fn iterator_and_character_consumer_share_the_anchored_frame() {
     let mut ctx = SpanCtx {
         g_plus: true, compose: true, body_start: iterator.body_start, body_end: iterator.body_end,
         spans: bodies.iter().map(|b| b.start).collect(), slots: params[&iterator.start].clone(),
-        params, nested_owners: owners.into_iter().collect(), ..Default::default()
+        params: params.into(), nested_owners: owners.into_iter().collect(), ..Default::default()
     };
     ctx.param_temps.insert(256, "A2".into());
     ctx.frame_locals.insert(257, ("L257".into(), "byte".into()));
