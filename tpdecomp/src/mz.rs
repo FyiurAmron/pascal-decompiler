@@ -33,7 +33,7 @@ fn read_u16(py: Python<'_>, data: &[u8], at: usize) -> PyResult<u16> {
     Ok(u16::from_le_bytes([data[at], data[at + 1]]))
 }
 
-#[cfg_attr(feature = "python", pyclass(module = "tpdecomp.tpdecomp_rs", get_all))]
+#[cfg_attr(feature = "python", pyclass(module = "tpdecomp.tpdecomp_rs"))]
 #[derive(Debug, Clone)]
 pub struct Mz {
     pub image: Vec<u8>,
@@ -42,13 +42,26 @@ pub struct Mz {
     pub ip: i64,
     pub ss: i64,
     pub sp: i64,
-    #[cfg_attr(feature = "python", pyo3(skip))]
     pub profile: crate::compiler_profile::CompilerProfile,
 }
 
 #[cfg(feature = "python")]
 #[pymethods]
 impl Mz {
+    // `get_all` would also expose the profile, which has no Python type.
+    #[getter]
+    fn image(&self) -> Vec<u8> { self.image.clone() }
+    #[getter]
+    fn relocs(&self) -> Vec<(i64, i64)> { self.relocs.clone() }
+    #[getter]
+    fn cs(&self) -> i64 { self.cs }
+    #[getter]
+    fn ip(&self) -> i64 { self.ip }
+    #[getter]
+    fn ss(&self) -> i64 { self.ss }
+    #[getter]
+    fn sp(&self) -> i64 { self.sp }
+
     #[pyo3(name = "reloc_linear")]
     fn py_reloc_linear(&self) -> HashSet<i64> {
         self.reloc_linear()

@@ -23408,6 +23408,7 @@ pub mod bridge {
         let (caps, operations, files, untyped, arguments, words, arrays, buffers, pointers, chars) = evidence;
         let evidence = crate::frame_layout::FrameEvidence {
             caps, operations, files, untyped, arguments, words, arrays, buffers, pointers, chars,
+            ..Default::default()
         };
         let insns = crate::span::insns_from_list(body)?;
         Ok(crate::frame_layout::partition_locals(&insns, sub_sp, temps, &evidence))
@@ -23460,7 +23461,7 @@ pub mod bridge {
         let (declarations, names, partitioned) =
             prepare_local_declarations(&body, sub_sp, temps, &mut evidence);
         let FrameEvidence {
-            caps, operations, files, untyped, arguments, words, arrays, buffers, pointers, chars,
+            caps, operations, files, untyped, arguments, words, arrays, buffers, pointers, chars, ..
         } = evidence;
         Ok((declarations, names, partitioned, (
             caps, operations, files, untyped, arguments, words, arrays, buffers, pointers, chars,
