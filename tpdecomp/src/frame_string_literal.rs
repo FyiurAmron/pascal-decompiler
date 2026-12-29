@@ -250,7 +250,7 @@ mod tests {
         };
         let mut engine = clear();
         assert!(matches!(engine.attempt_lea_assign(0), RowVerdict::Commit(2)));
-        assert_eq!(engine.found.flats[&0].1[0], "  L5E8[L1514] := '';");
+        assert_eq!(engine.found.flats[&0].1[0], "  L1512[L1514] := '';");
         assert!(engine.found.order.is_empty());
         for (pos, byte) in [(0, 4), (1, 2), (1, 4)] {
             let mut bad = clear();
@@ -266,7 +266,7 @@ mod tests {
     fn literal_store_requires_matching_stride_bias_and_limit() {
         let mut engine = example();
         assert!(matches!(engine.attempt_lea_assign(2), RowVerdict::Commit(11)));
-        assert_eq!(engine.found.flats[&7].1[0], "  L5E8[L1514] := 'a''b';");
+        assert_eq!(engine.found.flats[&7].1[0], "  L1512[L1514] := 'a''b';");
         assert_eq!(engine.found.order, [64]);
         for (pos, byte) in [(5, 4), (6, 2), (9, 1)] {
             let mut bad = example();

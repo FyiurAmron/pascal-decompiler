@@ -195,10 +195,10 @@ mod tests {
         assert_eq!(e.local_row_operation(22), Some(24));
         assert_eq!(e.local_row_operation(24), Some(42));
         let line = |i: usize| e.found.flats[&e.insns[i].addr].1[0].as_str();
-        assert_eq!(line(0), "  ReadLn(L256, L11C[L286]);");
-        assert_eq!(line(11), "  WriteLn(L256, L11C[L286]);");
-        assert_eq!(line(22), "  L11C[L286] := '';");
-        assert_eq!(line(24), "  while L11C[L286][Length(L11C[L286])] = ' ' do Delete(L11C[L286], Length(L11C[L286]), 1);");
+        assert_eq!(line(0), "  ReadLn(L256, L284[L286]);");
+        assert_eq!(line(11), "  WriteLn(L256, L284[L286]);");
+        assert_eq!(line(22), "  L284[L286] := '';");
+        assert_eq!(line(24), "  while L284[L286][Length(L284[L286])] = ' ' do Delete(L284[L286], Length(L284[L286]), 1);");
         assert_eq!(example(9).local_row_operation(24), None);
     }
 

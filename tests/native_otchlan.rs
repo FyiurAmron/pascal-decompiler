@@ -1064,10 +1064,10 @@ fn one_sided_boolean_result_on_both_native_routes() {
     #[test]
     fn main_strtable_append_chain() {
         let main = main_source();
-        assert!(main.contains("  Str(Integer(G3F82[L80]), L10);"));
+        assert_eq!(main.matches("  Str(G3F82[L80], L10);").count(), 4);
         assert!(main.contains(concat!("  L60 := K0002[L76] + ",
             "K0030[L78] + L10 + K005E[L82] + ';';")));
-        assert!(host().contains("G3F82: array[0..700] of Word;"));
+        assert!(host().contains("G3F82: array[0..700] of Integer;"));
     }
 
     #[test]
@@ -1142,8 +1142,8 @@ fn one_sided_boolean_result_on_both_native_routes() {
     #[test]
     fn frame_array_read_rows() {
         let main = main_source();
-        for line in ["  ReadLn(L1942, L65E[L2]);", "  L65E: array[1..14] of string[80];",
-            "  L692: array[1..5] of string[8];"] {
+        for line in ["  ReadLn(L1942, L1630[L2]);", "  L1630: array[1..14] of string[80];",
+            "  L1682: array[1..5] of string[8];"] {
             assert!(main.contains(line), "{line}");
         }
         assert!(!main.contains("lea di, [bp - 796h]"));
@@ -1153,11 +1153,11 @@ fn one_sided_boolean_result_on_both_native_routes() {
     fn frame_array_elements_as_call_args() {
         let main = main_source();
         assert!(main.contains("ArrL1636: array[1..5] of Byte absolute L1636;"));
-        assert!(main.contains("ArrL1636[L2] := Ord(P0399(L65E[L2]));"));
-        let dispatch = main.split_once("\n        case L65E[L2][1] of\n").unwrap().1
+        assert!(main.contains("ArrL1636[L2] := Ord(P0399(L1630[L2]));"));
+        let dispatch = main.split_once("\n        case L1630[L2][1] of\n").unwrap().1
             .split_once("\n        end;").unwrap().0;
-        assert!(dispatch.starts_with("          '~': P013A(L65E[L2]);\n"));
-        assert!(dispatch.ends_with("\n        else P65FA(L65E[L2]);"));
+        assert!(dispatch.starts_with("          '~': P013A(L1630[L2]);\n"));
+        assert!(dispatch.ends_with("\n        else P65FA(L1630[L2]);"));
         assert!(!main.contains("bp + di - 665h"));
     }
 
@@ -1207,24 +1207,24 @@ fn one_sided_boolean_result_on_both_native_routes() {
     #[test]
     fn main_threaded_copy_chain() {
         let main = main_source();
-        let dispatch = main.split_once("\n        case L65E[L2][1] of\n").unwrap().1
+        let dispatch = main.split_once("\n        case L1630[L2][1] of\n").unwrap().1
             .split_once("\n        end;").unwrap().0;
         let caret = dispatch.split_once("\n          '^': begin\n").unwrap().1
             .split_once("\n          end;").unwrap().0;
-        assert!(caret.lines().any(|line| line.trim() == "if L692[L3][1] = L1684[1] then"));
-        assert!(caret.lines().any(|line| line.trim() == "G1270[L1].F0000 := Concat(G1270[L1].F0000, Copy(L692[L3], 3, Length(L692[L3])));"));
-        assert!(dispatch.lines().any(|line| line.trim() == "'+': G1270[L1].F0000 := Concat(G1270[L1].F0000, Copy(L65E[L2], 2, Length(L65E[L2])));"));
+        assert!(caret.lines().any(|line| line.trim() == "if L1682[L3][1] = L1684[1] then"));
+        assert!(caret.lines().any(|line| line.trim() == "G1270[L1].F0000 := Concat(G1270[L1].F0000, Copy(L1682[L3], 3, Length(L1682[L3])));"));
+        assert!(dispatch.lines().any(|line| line.trim() == "'+': G1270[L1].F0000 := Concat(G1270[L1].F0000, Copy(L1630[L2], 2, Length(L1630[L2])));"));
     }
 
     #[test]
     fn main_farray_tail_copy_chain() {
-        assert!(main_source().contains("  L692[L4] := Copy(L332, 1, L3 - 1);"));
+        assert!(main_source().contains("  L1682[L4] := Copy(L332, 1, L3 - 1);"));
         assert!(!main_source().contains("lea di, [bp - 898h]"));
     }
 
     #[test]
     fn frame_array_copy_source_renders_element() {
-        assert!(main_source().contains("  L332 := L65E[L2];"));
+        assert!(main_source().contains("  L332 := L1630[L2];"));
         assert!(!main_source().contains("lea di, [bp - 14Ch]"));
     }
 
@@ -1933,7 +1933,8 @@ fn chain_combine_rows() {
     let procedure = text.rsplit_once("procedure P16CF(").unwrap().1;
     let (header, body) = procedure.split_once(");").unwrap();
     assert!(header.contains("A3: LongInt; A4: Integer; A5: Integer;"));
-    assert!(header.contains("var A17: Word;"));
+    assert!(header.contains("var A17: Integer;"));
+    assert!(source_plan().sources["OTCHLAN.PAS"].contains("G5884, G46D0[A0].F0000, G589E, L1554"));
     let body = body.split_once("\nend;").unwrap().0;
     for needle in [
         "  A17 := A5 - (Random(20) + 20);",

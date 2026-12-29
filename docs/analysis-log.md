@@ -13600,6 +13600,13 @@ at (8, 0) and (25, 0) throughout and are omitted.
   P029 to P032, P101, P211, P221 and P303 have less assembly, no other
   source changes. DIGIWARR.EXE takes 14.6 s instead of 12.0 s, OTCHLAN.EXE
   4.2 s instead of 3.7 s.
+- 2026-12-29 The Integer/Word pass follows array elements and record fields
+  to their declarations, grouped with the variables of the same expression.
+  Default OTCHLAN output goes from 13 casts to 6. A field that needs its sign
+  elsewhere keeps its type and the `var` parameter that receives it changes
+  (`A17` of P16CF). TPC 7.01 and 5.5 emit equal images for the tested sums
+  and cast-free arguments; comparisons, `div` and an uncast `Str` differ.
+  Local string arrays are named by decimal depth (`L692` is now `L1682`).
 - 2026-12-29 All 295 probes of 7.0 and 7.01 link exactly, 36 more than
   before. Compiler facts behind the changes, checked with TPC 7.0 or 7.01:
   TPC keeps a `var` block only if a symbolic reference or an object fixup

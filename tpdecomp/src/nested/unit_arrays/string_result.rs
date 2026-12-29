@@ -345,7 +345,7 @@ mod tests {
         let mut e = example(true, false);
         assert_eq!(e.ctx.params[&100][0].capacity, Some(8));
         assert_eq!(e.row_string_result(0), Some(17));
-        assert_eq!(e.found.flats[&0].1, ["  P0064 := L90[L146 + L147 - 1];"]);
+        assert_eq!(e.found.flats[&0].1, ["  P0064 := L144[L146 + L147 - 1];"]);
         assert_eq!(e.row_string_result(17), Some(20));
         assert_eq!(e.found.flats[&e.insns[17].addr].1, ["  P0064 := '';"]);
     }
@@ -355,7 +355,7 @@ mod tests {
         let mut e = example(false, false);
         assert_eq!(e.ctx.params[&0][0].capacity, Some(8));
         assert_eq!(e.row_string_result(0), Some(16));
-        assert_eq!(e.found.flats[&0].1, ["  P0000 := L90[L146 + L147 - 1];"]);
+        assert_eq!(e.found.flats[&0].1, ["  P0000 := L144[L146 + L147 - 1];"]);
         assert_eq!(e.row_string_result(16), Some(18));
         assert_eq!(e.found.flats[&e.insns[16].addr].1, ["  P0000 := '';"]);
         assert_eq!(e.row_string_result(18), None);

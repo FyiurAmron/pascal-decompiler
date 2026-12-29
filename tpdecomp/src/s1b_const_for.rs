@@ -262,7 +262,7 @@ mod tests {
         ctx.frame_locals.insert(1, ("I".into(), "byte".into()));
         ctx.frame_locals.insert(2, ("Tmp".into(), "byte".into()));
         ctx.outer_frames.insert(0, crate::nested::frame_of(&[
-            ("L24".into(), "array[1..4] of string[8]".into(), 36),
+            ("L36".into(), "array[1..4] of string[8]".into(), 36),
         ]));
         for (offset, is_link) in [(6, false), (4, true)] {
             ctx.slots.push(ParamSlotMirror {
@@ -275,14 +275,14 @@ mod tests {
         assert_eq!(e.attempt_for_local(0), RowVerdict::Next);
         e.insns[2].raw[2] = 9;
         assert_eq!(e.attempt_for_local(0), RowVerdict::Commit(13));
-        assert_eq!(e.found.fors[&0].3, "  for I := 1 to Length(L24[A0]) do");
+        assert_eq!(e.found.fors[&0].3, "  for I := 1 to Length(L36[A0]) do");
         assert_eq!(e.found.fors[&0].6, Some(2));
         let next = e.by_addr[&entry];
         e.insns[next as usize + 8].raw[1] = 7;
         assert_eq!(e.byte_call_for(next), None);
         e.insns[next as usize + 8].raw[1] = 8;
         assert_eq!(e.byte_call_for(next), Some(next + 13));
-        assert_eq!(e.found.fors[&entry].3, "  for I := Length(L24[A0]) + 1 to 8 do");
+        assert_eq!(e.found.fors[&entry].3, "  for I := Length(L36[A0]) + 1 to 8 do");
     }
 
     #[test]

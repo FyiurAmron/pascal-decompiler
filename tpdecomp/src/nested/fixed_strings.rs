@@ -63,15 +63,15 @@ impl Evidence {
             {
                 continue;
             }
-            let (prev, ty, _) = &locals[i - 1];
-            let Some(base) = declared_depth(prev, ty) else { continue };
+            let (prev, _, _) = &locals[i - 1];
+            let Some(base) = declared_depth(prev) else { continue };
             let (next, ty, width) = &locals[i + 1];
             let depth = base + size;
             // A Length test at the assignment capacity identifies the
             // string even when more scratch bytes follow its length byte.
             if next.starts_with("Pad") && ty == "Byte" && *width == 1 {
-                let Some((anchor, kind, n)) = locals.get(i + 2) else { continue };
-                if declared_depth(anchor, kind) != Some(depth + 1 + n) || depth + 1 + n > sub_sp {
+                let Some((anchor, _, n)) = locals.get(i + 2) else { continue };
+                if declared_depth(anchor) != Some(depth + 1 + n) || depth + 1 + n > sub_sp {
                     continue;
                 }
                 let mut candidates = self.0.range(base + 1..=depth);
@@ -99,7 +99,7 @@ impl Evidence {
             // Reciprocal successor stores identify a second byte counter
             // immediately before the aligned string, leaving one pad byte.
             if *size == 2 && ty == "string" && *width == 256 && depth + width <= sub_sp
-                && declared_depth(next, ty) == Some(depth + width)
+                && declared_depth(next) == Some(depth + width)
                 && locals[i - 1].1 == "Byte" && self.1.contains(&(-base, -base - 1))
                 && self.1.contains(&(-base - 1, -base))
                 && !locals.iter().any(|(n, _, _)| n == &format!("L{}", base + 1))
@@ -114,7 +114,7 @@ impl Evidence {
             let name = format!("L{depth}");
             if !(1..=255).contains(&cap) || caps.len() < 2 || caps.iter().any(|&c| c != cap)
                 || !(0..=1).contains(&(size - cap - 1)) || depth + width > sub_sp
-                || declared_depth(next, ty) != Some(depth + width)
+                || declared_depth(next) != Some(depth + width)
                 || self.0.iter().any(|(&other, sizes)| other != depth && other > base
                     && sizes.iter().any(|&size| other - size <= depth))
                 || locals.iter().any(|(n, _, _)| n.eq_ignore_ascii_case(&name))

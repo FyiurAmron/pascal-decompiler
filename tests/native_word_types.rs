@@ -105,6 +105,78 @@ begin\n  if G0050 < 3 then Halt;\n  TPD_CODE_PREFIX_00({argument});\nend.\n");
     assert_eq!(refined(&unsigned), unsigned);
 }
 
+const WORDS: WordRules = WordRules { preferred: Some("Word"), ..INTEGERS };
+
+fn indexed(kind: &str, body: &str) -> String {
+    format!("program P;\ntype\n  T1 = record\n    F0000: {kind};\n  end;\nvar\n  G0050: array[0..3] of T1;\n  G0058: array[0..3] of {kind};\n  G0060: {kind};\n  B0062: Byte;\n  S: string;\nbegin\n  {body}\nend.\n")
+}
+
+const SUM: &str = "B0062 := G0050[B0062].F0000 + G0058[1] + G0060;";
+const SIGNED: &[&str] = &[
+    "if G0050[1].F0000 < 5 then Halt;", "Str(G0058[2], S);", "G0060 := G0058[1] div 3;",
+];
+
+#[test]
+fn indexed_operands_share_the_type_of_the_expression() {
+    for (from, rules) in [("Word", INTEGERS), ("Integer", WORDS)] {
+        let mut sources = [("P.PAS".to_owned(), indexed(from, SUM))].into();
+        refine(&mut sources, rules);
+        assert_eq!(sources["P.PAS"], indexed(rules.preferred.unwrap(), SUM));
+        for statement in SIGNED {
+            let original = indexed(from, &format!("{SUM}\n  {statement}"));
+            sources.insert("P.PAS".into(), original.clone());
+            refine(&mut sources, rules);
+            assert_eq!(sources["P.PAS"], original);
+        }
+    }
+}
+
+fn by_ref(parameter: &str, argument: &str) -> String {
+    format!("program P;\ntype\n  T1 = record\n    F0000: Integer;\n  end;\nvar\n  G0050: array[0..3] of T1;\n  B0058: Byte;\nprocedure P0001(var A0: {parameter});\nbegin\n  A0 := 1;\nend;\nbegin\n  P0001({argument});\n  if G0050[1].F0000 < 0 then Halt;\nend.\n")
+}
+
+#[test]
+fn an_indexed_field_can_type_a_var_parameter() {
+    assert_eq!(refined(&by_ref("Word", "Word(G0050[B0058].F0000)")), by_ref("Integer", "G0050[B0058].F0000"));
+}
+
+#[test]
+fn all_uses_in_other_units_count() {
+    let unit = "unit U1;\ninterface\ntype\n  T1 = record\n    F0000: Word;\n  end;\nvar\n  G0050: array[0..3] of T1;\n  G0058: array[0..3] of Word;\nimplementation\nbegin\n  G0058[0] := 0;\nend.\n";
+    for extra in ["", "  if G0050[2].F0000 < 3 then Halt;\n  WriteLn(G0058[3]);\n"] {
+        let main = format!("program P;\nuses U1;\nvar\n  S: string;\nbegin\n  Str(Integer(G0050[1].F0000), S);\n  Str(Integer(G0058[1]), S);\n{extra}end.\n");
+        let mut sources = [("U1.PAS".to_owned(), unit.to_owned()), ("P.PAS".to_owned(), main.clone())].into();
+        refine(&mut sources, INTEGERS);
+        if extra.is_empty() {
+            assert_eq!(sources["U1.PAS"], unit.replace("Word", "Integer"));
+            assert_eq!(sources["P.PAS"], main.replace("Integer(", "").replace("), S", ", S"));
+        } else {
+            assert_eq!(sources["U1.PAS"], unit);
+            assert_eq!(sources["P.PAS"], main);
+        }
+    }
+}
+
+#[test]
+fn a_whole_array_or_an_unresolved_field_keeps_its_type() {
+    let source = indexed("Word", "FillChar(G0058, 8, 0);\n  G0050[1].F0000 := 0;\n  WriteLn(Unknown.F0000);");
+    assert_eq!(refined(&source), source.replace("G0060: Word", "G0060: Integer"));
+}
+
+fn linked_arguments() -> String {
+    by_ref("Word", "G0050[B0058].F0000").replace("F0000: Integer", "F0000: Word")
+        .replace("  B0058: Byte;", "  B0058: Byte;\n  G0060: array[0..3] of Word;")
+        .replace("  if G0050[1].F0000 < 0 then Halt;", "  P0001(G0060[1]);")
+}
+
+#[test]
+fn var_arguments_link_array_elements_and_fields() {
+    let source = linked_arguments();
+    assert_eq!(refined(&source), source.replace("Word", "Integer"));
+    let signed = source.replace("  A0 := 1;", "  if A0 > 7 then A0 := 1;");
+    assert_eq!(refined(&signed), signed);
+}
+
 /// The compiler evidence behind the rules above.
 #[test]
 #[ignore = "requires TPC 7.01 and 5.5"]
@@ -113,8 +185,8 @@ fn compilers_emit_the_code_that_the_rules_assume() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     for version in ["7.01", "5.5"] {
         let compiler = verified_compiler_at(root, version).unwrap();
-        let image = |kind: &str, statement: &str| {
-            let sources = [("P".into(), program(kind, &format!("  {statement}\n")))].into();
+        let compile = |source: String| {
+            let sources = [("P".into(), source)].into();
             let built = compile_make(&CompilerBuild {
                 compiler: &compiler, units: None, sources: &sources,
                 work_root: &root.join("build/tmp"), timeout: Some(30),
@@ -122,6 +194,20 @@ fn compilers_emit_the_code_that_the_rules_assume() {
             }, "P").unwrap();
             tpdecomp_rs::mz::parse_mz_bytes(&built["P.EXE"]).unwrap().image
         };
+        let image = |kind: &str, statement: &str| compile(program(kind, &format!("  {statement}\n")));
+        assert!(compile(indexed("Word", SUM)) == compile(indexed("Integer", SUM)), "{version}: {SUM}");
+        for statement in SIGNED {
+            assert!(compile(indexed("Word", statement)) != compile(indexed("Integer", statement)), "{version}: {statement}");
+        }
+        for item in ["G0050[B0062].F0000", "G0058[B0062]"] {
+            let before = indexed("Word", &format!("Str(Integer({item}), S);"));
+            let after = indexed("Integer", &format!("Str({item}, S);"));
+            assert!(compile(before) == compile(after), "{version}: {item}");
+        }
+        assert!(compile(by_ref("Word", "Word(G0050[B0058].F0000)")) ==
+            compile(by_ref("Integer", "G0050[B0058].F0000")), "{version}: var field");
+        let linked = linked_arguments();
+        assert!(compile(linked.clone()) == compile(linked.replace("Word", "Integer")), "{version}: linked arguments");
         for statement in SAME {
             let same = version != "5.5" || !statement.contains('*');
             // TPC 5.x shifts for a power of two, so only `* 7` shows the sign.

@@ -755,18 +755,18 @@ mod tests {
             let mut e = scan(&[0x36, 0x8b, 0x7d, 4, 0x36, 0xc6, 0x45, disp, 0]);
             e.ctx.nested_owners.extend([(256, 512), (0, 512)]);
             e.ctx.outer_frames.insert(256, crate::nested::frame_of(&[
-                ("L24".into(), "array[1..4] of string[8]".into(), 36),
+                ("L36".into(), "array[1..4] of string[8]".into(), 36),
             ]));
             e.ctx.unit_arrays.entry(512).or_default().5.insert(36, 36);
             e
         };
         let mut e = make(0xf7);
         assert_eq!(e.unit_link_updates(0), Some(5));
-        assert_eq!(e.found.flats[&68].1, ["  L24[4] := '';", "  P0000;"]);
+        assert_eq!(e.found.flats[&68].1, ["  L36[4] := '';", "  P0000;"]);
         let mut e = make(0xee);
         e.insns[3].raw = vec![0x8b, 0x7e, 4];
         assert_eq!(e.unit_link_updates(0), Some(3));
-        assert_eq!(e.found.flats[&68].1, ["  L24[3] := '';"]);
+        assert_eq!(e.found.flats[&68].1, ["  L36[3] := '';"]);
         assert_eq!(make(0xf8).unit_link_updates(0), None);
         let mut e = make(0xf7);
         e.ctx.unit_arrays.clear();

@@ -327,7 +327,7 @@ fn locals(model: &Model, scope: &Scope) -> Vec<Local> {
             fillers.push((span, size));
             continue;
         }
-        let offset = crate::frame_layout::declared_depth(&name, &kind);
+        let offset = crate::frame_layout::declared_depth(&name);
         // Named locals and fillers tile the frame.
         let tiled = || fillers.iter().try_fold(offset? - size?, |from, filler| Some(from - filler.1?));
         let from = out.last().and_then(|before| before.offset).or_else(tiled);

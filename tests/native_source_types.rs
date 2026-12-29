@@ -193,14 +193,13 @@ fn a_cleared_byte_behind_a_filler_is_a_string() {
 
 #[test]
 fn whole_elements_of_a_local_gap_belong_to_the_array() {
-    // The name of a string array has a hexadecimal offset.
-    let lines = "  L6: Byte;\n  Pad1: array[0..9] of Byte;\n  L34: array[1..4] of string[8];\n";
-    let body = "  L34[L6] := 'x';\n";
-    assert_eq!(refined_locals(lines, body), "L6: Byte; L34: array[1..5] of string[8];");
+    let lines = "  L6: Byte;\n  Pad1: array[0..9] of Byte;\n  L52: array[1..4] of string[8];\n";
+    let body = "  L52[L6] := 'x';\n";
+    assert_eq!(refined_locals(lines, body), "L6: Byte; L52: array[1..5] of string[8];");
     // One byte too many, and a use of the whole array.
-    let long = "  L5: Byte;\n  Pad1: array[0..11] of Byte;\n  L36: array[1..4] of string[8];\n";
-    assert!(refined_locals(long, "  L36[L5] := 'x';\n").contains("array[1..4]"));
-    assert!(refined_locals(lines, "  FillChar(L34, 36, 0);\n").contains("array[1..4]"));
+    let long = "  L5: Byte;\n  Pad1: array[0..11] of Byte;\n  L54: array[1..4] of string[8];\n";
+    assert!(refined_locals(long, "  L54[L5] := 'x';\n").contains("array[1..4]"));
+    assert!(refined_locals(lines, "  FillChar(L52, 36, 0);\n").contains("array[1..4]"));
 }
 
 #[test]

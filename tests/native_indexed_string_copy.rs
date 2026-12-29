@@ -127,7 +127,7 @@ fn split() -> Engine {
         ("L1".into(), "Byte".into(), 1), ("L2".into(), "ShortInt".into(), 1),
         ("L4".into(), "Byte".into(), 1),
     ]));
-    e.ctx.outer_frames.insert(256, frame_of(&[("L8C4".into(), "array[1..11] of string[28]".into(), 319)]));
+    e.ctx.outer_frames.insert(256, frame_of(&[("L2244".into(), "array[1..11] of string[28]".into(), 319)]));
     e
 }
 
@@ -139,8 +139,8 @@ fn three_temps_share_one_row_and_column() {
     assert_eq!(e.ctx.frame_ws[0], 3);
     assert_eq!(e.ctx.chain_temps, [(256, 3), (512, 3), (768, 3)]);
     assert_eq!(e.found.flats[&0].1, [
-        "  L8C4[L2] := Copy(L8C4[L2], 1, ShortInt(L1) - 1) + Chr(L4) +",
-        "    Copy(L8C4[L2], ShortInt(L1), Length(L8C4[L2]) - ShortInt(L1) + 1);",
+        "  L2244[L2] := Copy(L2244[L2], 1, ShortInt(L1) - 1) + Chr(L4) +",
+        "    Copy(L2244[L2], ShortInt(L1), Length(L2244[L2]) - ShortInt(L1) + 1);",
     ]);
 }
 

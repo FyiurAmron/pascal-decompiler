@@ -42,7 +42,7 @@ fn example(indexed: bool) -> Engine {
     ctx.outer_frames.insert(0, frame_of(&[
         ("L4".into(), "Byte".into(), 1), ("L5".into(), "Byte".into(), 1),
         ("L262".into(), "string".into(), 256),
-        ("L8D6".into(), "array[1..200] of string[8]".into(), 1800),
+        ("L2262".into(), "array[1..200] of string[8]".into(), 1800),
         ("L2268".into(), "Word".into(), 2),
     ]));
     Engine::new(disassemble_rs(&code, 0, &[copy, store].into()), ctx, false)
@@ -51,7 +51,7 @@ fn example(indexed: bool) -> Engine {
 #[test]
 fn copy_owns_one_temporary_through_store() {
     for (indexed, line) in [
-        (true, "  L8D6[L2268] := Copy(S, 1, Length(S) - 4);"),
+        (true, "  L2262[L2268] := Copy(S, 1, Length(S) - 4);"),
         (false, "  L262 := Copy(S, L4, L5 - L4);"),
     ] {
         let mut e = example(indexed);

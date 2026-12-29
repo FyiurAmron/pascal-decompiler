@@ -651,10 +651,10 @@ mod tests {
             (1, ("Col".into(), "byte".into())), (2, ("Row".into(), "byte".into())),
         ]);
         e.ctx.outer_frames.insert(0x72, crate::nested::frame_of(&[
-            ("L24".into(), "array[1..4] of string[8]".into(), 36),
+            ("L36".into(), "array[1..4] of string[8]".into(), 36),
         ]));
         assert_eq!(e.linked_scalar_call(0), Some((27,
-            "  P0000(ShortInt(Col) * 10 + 10, ShortInt(Row) * 16 - 4, Ord(L24[ShortInt(Row)][ShortInt(Col)]));".into())));
+            "  P0000(ShortInt(Col) * 10 + 10, ShortInt(Row) * 16 - 4, Ord(L36[ShortInt(Row)][ShortInt(Col)]));".into())));
         e.insns[11].raw[3] = 0xfe;
         assert_eq!(e.linked_scalar_call(0), None);
         e.insns[11].raw[3] = 0xff;

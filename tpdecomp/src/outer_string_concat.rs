@@ -589,7 +589,7 @@ mod tests {
             start, locals, name: String::new(), header: String::new(), result: None,
             statements: vec![], labels: Default::default(), stack_check: false, recorded_line: None,
         };
-        let array = ("L200".into(), format!("array[1..4] of string[{capacity}]"), 4 * (i64::from(capacity) + 1));
+        let array = ("L512".into(), format!("array[1..4] of string[{capacity}]"), 4 * (i64::from(capacity) + 1));
         let frames = if sum {
             vec![frame(1, vec![("L256".into(), "Byte".into(), 1), ("L254".into(), "Byte".into(), 1), array])]
         } else {
@@ -624,7 +624,7 @@ mod tests {
         assert!(matches!(e.attempt_expr_chain(0), RowVerdict::Next));
         e.insns[25].raw[1] = 30;
         assert!(matches!(e.attempt_expr_chain(0), RowVerdict::Commit(27)));
-        assert_eq!(e.found.flats[&0].1, ["  Buf := 'ab' + L200[L254 + I - 1];"]);
+        assert_eq!(e.found.flats[&0].1, ["  Buf := 'ab' + L512[L254 + I - 1];"]);
     }
 
     #[test]
@@ -655,7 +655,7 @@ mod tests {
         e.insns[20].raw[1] = 26;
         assert_eq!(e.attempt_local_if(0), RowVerdict::Commit(22));
         assert!(e.found.conds.is_empty());
-        assert_eq!(e.found.flats[&0].1, ["  if A0 then Dest := L200[L254 + L256 - 1];"]);
+        assert_eq!(e.found.flats[&0].1, ["  if A0 then Dest := L512[L254 + L256 - 1];"]);
     }
 
     #[test]
@@ -682,9 +682,9 @@ mod tests {
         let make = || Engine::new(crate::s6::disassemble_rs(&code, 0, &Default::default()), ctx.clone(), false);
         let mut e = make();
         assert!(matches!(e.attempt_while(0), RowVerdict::Commit(8)));
-        assert_eq!(e.found.conds[&0].1, "  while Length(L200[I]) < 28 do");
+        assert_eq!(e.found.conds[&0].1, "  while Length(L512[I]) < 28 do");
         assert!(e.outer_string_concat(8).is_some());
-        assert_eq!(e.found.flats[&(body as i64)].1, ["  L200[I] := L200[I] + 'ab';"]);
+        assert_eq!(e.found.flats[&(body as i64)].1, ["  L512[I] := L512[I] + 'ab';"]);
         let mut e = make();
         e.ctx.outer_frames.get_mut(&1).unwrap().shift_remove(&512);
         e.ctx.unit_arrays.entry(2).or_default().3.insert((512, 29), "Rows".into());
@@ -827,7 +827,7 @@ mod tests {
         assert_eq!(e.outer_char_store(0), None);
         e.insns[20].raw[3] = 0xfe;
         assert_eq!(e.outer_char_store(0), Some(22));
-        assert_eq!(e.found.flats[&0].1, ["  while (J > 1) and (L200[L254 + L256 - 1][J - 1] = ' ') do Dec(J);"]);
+        assert_eq!(e.found.flats[&0].1, ["  while (J > 1) and (L512[L254 + L256 - 1][J - 1] = ' ') do Dec(J);"]);
     }
 
     #[test]
@@ -873,8 +873,8 @@ mod tests {
         assert_eq!(e.unit_row_split(0), None);
         e.insns[46].raw[3] = 0xfe;
         assert_eq!(e.unit_row_split(0), Some(74));
-        assert!(e.found.flats[&0].1[0].starts_with("  L200[ShortInt(I) + 1] := Copy("));
-        assert!(e.found.flats[&0].1[2].starts_with("  Delete(L200[ShortInt(I)], ShortInt(J),"));
+        assert!(e.found.flats[&0].1[0].starts_with("  L512[ShortInt(I) + 1] := Copy("));
+        assert!(e.found.flats[&0].1[2].starts_with("  Delete(L512[ShortInt(I)], ShortInt(J),"));
     }
 
     #[test]
@@ -882,9 +882,9 @@ mod tests {
         let row = b"\x8b\x7e\x04\x36\x8a\x45\xfe\x98\x6b\xc0\x1d\x8b\x7e\x04\
             \x36\x8b\x7d\x04\x03\xf8\x36\x80\xbd\xe3\xfd\x00";
         for (tail, stop, header) in [
-            (&b"\x75\x01\x90\x90"[..], 9, "  if Length(L200[L2]) = 0 then"),
+            (&b"\x75\x01\x90\x90"[..], 9, "  if Length(L512[L2]) = 0 then"),
             (&b"\x74\x0c\x8b\x7e\x04\x36\x80\x7d\xff\x01\x74\x02\xeb\x01\x90\x90"[..],
-                13, "  if (Length(L200[L2]) = 0) or (J = 1) then"),
+                13, "  if (Length(L512[L2]) = 0) or (J = 1) then"),
         ] {
             let bytes = [&row[..], tail].concat();
             let mut ctx = scan(false).ctx.clone();
@@ -925,8 +925,8 @@ mod tests {
         e.insns[14].branch_target = Some(e.insns[29].end());
         assert!(matches!(e.attempt_expr_chain(0), RowVerdict::Commit(30)));
         assert_eq!(e.found.flats[&0].1, [
-            "  if ShortInt(J) <= Length(L200[L2]) then",
-            "    Delete(L200[L2], ShortInt(J), 1);",
+            "  if ShortInt(J) <= Length(L512[L2]) then",
+            "    Delete(L512[L2], ShortInt(J), 1);",
         ]);
     }
 
@@ -998,7 +998,7 @@ mod tests {
         assert_eq!(e.outer_row_delete(0), None);
         e.insns[10].raw[2] = 4;
         assert_eq!(e.outer_row_delete(0), Some(17));
-        assert_eq!(e.found.flats[&0].1[0], "  Delete(L200[L2], ShortInt(J) - 1, 1);");
+        assert_eq!(e.found.flats[&0].1[0], "  Delete(L512[L2], ShortInt(J) - 1, 1);");
     }
 
     #[test]
@@ -1008,7 +1008,7 @@ mod tests {
             let jump = e.insns.len() as i64 - 1;
             assert!(matches!(e.attempt_expr_chain(0), RowVerdict::Commit(stop) if stop == jump));
             assert!(!e.consumed.contains(&jump));
-            assert_eq!(e.found.flats[&0].1[0], format!("  L200[{index}] := L200[{index}] + 'ab';"));
+            assert_eq!(e.found.flats[&0].1[0], format!("  L512[{index}] := L512[{index}] + 'ab';"));
             assert_eq!(e.ctx.chain_temps, [(256, 1)]);
             assert_eq!(e.found.order, [17]);
         }
@@ -1024,7 +1024,7 @@ mod tests {
         e.ctx.outer_frames.get_mut(&0).unwrap().shift_remove(&512);
         let jump = e.insns.len() as i64 - 1;
         assert_eq!(e.outer_string_concat(0), Some(jump));
-        assert_eq!(e.found.flats[&0].1, ["  L200[Base + L256 - 1] := L200[Base + L256 - 1] + 'ab';"]);
+        assert_eq!(e.found.flats[&0].1, ["  L512[Base + L256 - 1] := L512[Base + L256 - 1] + 'ab';"]);
     }
 
     #[test]
@@ -1034,7 +1034,7 @@ mod tests {
             e.ctx.outer_frames.get_mut(&0).unwrap().insert(2, ("I".into(), "byte".into()));
             let jump = e.insns.len() as i64 - 1;
             assert_eq!(e.outer_string_concat(0), Some(jump));
-            assert_eq!(e.found.flats[&0].1, ["  L200[ShortInt(I)] := L200[ShortInt(I)] + 'ab';"]);
+            assert_eq!(e.found.flats[&0].1, ["  L512[ShortInt(I)] := L512[ShortInt(I)] + 'ab';"]);
             assert!(!e.consumed.contains(&jump));
         }
     }
@@ -1053,7 +1053,7 @@ mod tests {
     fn nearer_local_hides_grandparent_array() {
         let mut e = scan(false);
         e.ctx.outer_frames.get_mut(&0).unwrap().extend(crate::nested::frame_of(&[
-            ("L200".into(), "Text".into(), 128),
+            ("L512".into(), "Text".into(), 128),
         ]));
         assert_eq!(e.outer_string_concat(0), None);
         assert!(e.consumed.is_empty());

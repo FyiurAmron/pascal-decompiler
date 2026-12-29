@@ -566,7 +566,7 @@ mod tests {
         let mut e = make();
         e.ctx.nested_owners.insert(0, 64);
         e.ctx.outer_frames.insert(0, crate::nested::frame_of(&[
-            ("LC8".into(), "array[1..4] of string[8]".into(), 36),
+            ("L200".into(), "array[1..4] of string[8]".into(), 36),
         ]));
         e.ctx.unit_arrays.entry(64).or_default().5.insert(200, 36);
         e.insns[1].raw[2] = 0x5c; // One past the last row.
@@ -578,7 +578,7 @@ mod tests {
         assert_eq!(e.outer_string_assignment(0), None);
         e.ctx.frame_caps.insert(10, 8);
         assert_eq!(e.outer_string_assignment(0), Some(9));
-        assert_eq!(e.found.flats[&0].1, ["  Local := LC8[4];"]);
+        assert_eq!(e.found.flats[&0].1, ["  Local := L200[4];"]);
         assert!(e.ctx.index_views.is_empty());
 
         let mut e = make();
@@ -844,7 +844,7 @@ mod tests {
         e.ctx.frame_locals.insert(2, ("L2".into(), "word".into()));
         e.ctx.frame_locals.insert(4, ("L4".into(), "word".into()));
         e.ctx.outer_frames.insert(1, crate::nested::frame_of(&[
-            ("L200".into(), "array[1..4] of string[26]".into(), 108),
+            ("L512".into(), "array[1..4] of string[26]".into(), 108),
         ]));
         e.ctx.nested_owners.insert(0, 1);
         assert!(e.outer_row_relation(0).is_none());
@@ -853,7 +853,7 @@ mod tests {
         assert!(matches!(e.attempt_str_pair(0), crate::s1b::RowVerdict::Next));
         e.ctx.system_seg = Some(3);
         assert!(matches!(e.attempt_str_pair(0), crate::s1b::RowVerdict::Commit(16)));
-        assert_eq!(e.found.conds[&0].1, "  if L200[L4] < L200[L2] then");
+        assert_eq!(e.found.conds[&0].1, "  if L512[L4] < L512[L2] then");
     }
 
     #[test]
@@ -862,7 +862,7 @@ mod tests {
             \x30\xe4\x03\xc2\x48\x6b\xc0\x09\x03\xf8\x81\xc7\xd3\xff\x16\x57\
             \x8d\x7e\xf6\x16\x57\x6a\x08");
         e.ctx.outer_frames.insert(0, crate::nested::frame_of(&[
-            ("L24".into(), "array[1..4] of string[8]".into(), 36),
+            ("L36".into(), "array[1..4] of string[8]".into(), 36),
             ("L41".into(), "Byte".into(), 1),
         ]));
         e.ctx.frame_locals.insert(10, ("S".into(), "string".into()));
@@ -874,7 +874,7 @@ mod tests {
         assert_eq!(e.outer_string_assignment(0), None);
         e.insns[3].raw[2] = 4;
         assert_eq!(e.outer_string_assignment(0), Some(18));
-        assert_eq!(e.found.flats[&0].1, ["  S := L24[L41 + I - 1];"]);
+        assert_eq!(e.found.flats[&0].1, ["  S := L36[L41 + I - 1];"]);
     }
 
     #[test]
@@ -998,7 +998,7 @@ mod tests {
         let mut e = example(body);
         e.ctx.nested_owners.extend([(0, 1), (1, 2)]);
         e.ctx.outer_frames.insert(1, crate::nested::frame_of(&[
-            ("L24".into(), "array[1..4] of string[8]".into(), 36),
+            ("L36".into(), "array[1..4] of string[8]".into(), 36),
         ]));
         e.ctx.frame_locals.insert(1, ("L1".into(), "word".into()));
         assert_eq!(e.outer_string_assignment(0), None);
@@ -1008,7 +1008,7 @@ mod tests {
         assert_eq!(e.outer_string_assignment(0), None);
         e.label_addrs.remove(&target);
         assert_eq!(e.outer_string_assignment(0), Some(21));
-        assert_eq!(e.found.flats[&0].1, ["  L24[ShortInt(L1) + 1] := L24[ShortInt(L1)];"]);
+        assert_eq!(e.found.flats[&0].1, ["  L36[ShortInt(L1) + 1] := L36[ShortInt(L1)];"]);
     }
 
     #[test]
@@ -1024,7 +1024,7 @@ mod tests {
             is_link: false, is_result: false,
         });
         e.ctx.outer_frames.insert(1, crate::nested::frame_of(&[
-            ("L200".into(), "array[1..4] of string[26]".into(), 108),
+            ("L512".into(), "array[1..4] of string[26]".into(), 108),
         ]));
         e.ctx.nested_owners.insert(0, 1);
         assert_eq!(e.outer_string_assignment(0), None);
@@ -1032,7 +1032,7 @@ mod tests {
         assert_eq!(e.outer_string_assignment(0), None);
         e.ctx.slots[1].capacity = None;
         assert_eq!(e.outer_string_assignment(0), Some(14));
-        assert_eq!(e.found.flats[&0].1, ["  A1 := L200[A0];"]);
+        assert_eq!(e.found.flats[&0].1, ["  A1 := L512[A0];"]);
     }
 
     #[test]
@@ -1059,7 +1059,7 @@ mod tests {
             \x8b\x7e\x04\x03\xf8\x81\xc7\xe5\xfd\x16\x57\x6a\x1a");
         e.ctx.frame_locals.insert(1, ("L1".into(), "byte".into()));
         e.ctx.outer_frames.insert(0, crate::nested::frame_of(&[
-            ("L200".into(), "array[1..4] of string[26]".into(), 108),
+            ("L512".into(), "array[1..4] of string[26]".into(), 108),
         ]));
         e.insns[5].raw[2] = 28;
         assert_eq!(e.outer_string_assignment(0), None);
@@ -1070,7 +1070,7 @@ mod tests {
         assert!(e.found.order.is_empty());
         e.label_addrs.remove(&addr);
         assert_eq!(e.outer_string_assignment(0), Some(13));
-        assert_eq!(e.found.flats[&0].1, ["  L200[L1] := 'Hi';"]);
+        assert_eq!(e.found.flats[&0].1, ["  L512[L1] := 'Hi';"]);
     }
 
     #[test]

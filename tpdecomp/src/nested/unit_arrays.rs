@@ -100,7 +100,7 @@ impl Layout {
         if let Some((arrays, _)) = self.views.get_mut(&text.start) {
             for (name, ty, size) in &text.locals {
                 if *size > 0 && ty.starts_with("array[") && ty.contains("] of string[") {
-                    if let Some(depth) = crate::frame_layout::declared_depth(name, ty) {
+                    if let Some(depth) = crate::frame_layout::declared_depth(name) {
                         arrays.5.insert(depth, *size);
                     }
                 }
@@ -124,14 +124,14 @@ impl Layout {
             // temporaries if a named local confirms the inferred depth.
             let mut depth = sub_sp;
             let mut anchored = false;
-            for (name, ty, size) in text.locals.iter().rev() {
+            for (name, _, size) in text.locals.iter().rev() {
                 if *size == 0 { continue }
-                if let Some(d) = crate::frame_layout::declared_depth(name, ty) {
+                if let Some(d) = crate::frame_layout::declared_depth(name) {
                     // A trimmed string workspace is below the last
                     // declared local. Confirm the shift at every named
                     // slot and require a second, independent anchor.
                     if !anchored && depth - d == 256 && text.locals.iter()
-                        .filter(|(id, t, n)| *n > 0 && crate::frame_layout::declared_depth(id, t).is_some())
+                        .filter(|(id, _, n)| *n > 0 && crate::frame_layout::declared_depth(id).is_some())
                         .count() >= 2
                     {
                         depth = d;

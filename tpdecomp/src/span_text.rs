@@ -301,7 +301,7 @@ fn unshadow_string_padding(locals: &mut LocalDeclarations, ctx: &SpanCtx, rename
         let (next, kind, width) = &after[0];
         if *size == 1 && ty == "Byte" && name.starts_with("Pad")
             && kind.starts_with("string[") && width % 2 == 0
-            && frame_layout::declared_depth(next, kind).is_some_and(|depth| depth % 2 == 0)
+            && frame_layout::declared_depth(next).is_some_and(|depth| depth % 2 == 0)
             && !ctx.frame_locals.values().any(|(id, _)| id == name)
             && ctx.outer_buffers.values().any(|buffers| buffers.values().any(|(id, _)| id == name))
         {

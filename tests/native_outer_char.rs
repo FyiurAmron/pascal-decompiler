@@ -29,7 +29,7 @@ fn scan(code: &[u8]) -> Engine {
         ("L8427".into(), "Byte".into(), 1),
         ("L8428".into(), "Byte".into(), 1),
         ("L8429".into(), "Byte".into(), 1),
-        ("L20EA".into(), "array[1..2] of string[26]".into(), 54),
+        ("L8426".into(), "array[1..2] of string[26]".into(), 54),
     ]));
     Engine::new(disassemble_rs(code, 0, &Default::default()), ctx, false)
 }
@@ -133,7 +133,7 @@ fn saved_column_requires_matching_string_stride() {
     ];
     let mut e = scan(&code);
     assert!(matches!(e.attempt_upcase(0), RowVerdict::Commit(16)));
-    assert_eq!(e.found.flats[&0], (45, vec!["  L20EA[L8427 + L8429 - 1][L8428 - 1] := ' ';".into()]));
+    assert_eq!(e.found.flats[&0], (45, vec!["  L8426[L8427 + L8429 - 1][L8428 - 1] := ' ';".into()]));
     code[34] = 26;
     assert!(matches!(scan(&code).attempt_upcase(0), RowVerdict::Next));
 }

@@ -93,7 +93,7 @@ impl Engine {
         let (anchor, kind) = self.ancestor_local(hops, disp)?;
         // A synthesized capture alias is declared only for statement uses.
         // The absolute declaration itself must name the original local.
-        if kind != "pointer" || crate::frame_layout::declared_depth(&anchor, "Pointer") != Some(-disp) {
+        if kind != "pointer" || crate::frame_layout::declared_depth(&anchor) != Some(-disp) {
             return None;
         }
         let name = format!("Words{anchor}");
@@ -353,7 +353,7 @@ impl Engine {
                 return None;
             }
             let (disp, anchor, cap) = self.outer_string_arm(pos + prefix.len() as i64)?;
-            if cap >= 255 || crate::frame_layout::declared_depth(&anchor, "string") != Some(-disp) {
+            if cap >= 255 || crate::frame_layout::declared_depth(&anchor) != Some(-disp) {
                 return None;
             }
             let view = crate::ancestor_arrays::absolute_view("string", &anchor);
@@ -572,7 +572,7 @@ mod tests {
             0x6b, 0xc0, 27, 3, 0xf8, 0x81, 0xc7, 0x19, 0xff, 0x16, 0x57,
         ]);
         e.ctx.outer_frames.get_mut(&0).unwrap().extend(crate::nested::frame_of(&[
-            ("LCC".into(), "array[1..7] of string[26]".into(), 189),
+            ("L204".into(), "array[1..7] of string[26]".into(), 189),
             ("L205".into(), "Byte".into(), 1), ("L206".into(), "Byte".into(), 1),
         ]));
         e.insns[12].raw[2] = 26;
@@ -583,7 +583,7 @@ mod tests {
         e.label_addrs.clear();
         assert_eq!(e.forward_pair_call(0), Some(22));
         assert_eq!(e.found.flats[&0].1,
-            ["  P0100(5, L206, LCC[L205 + L206 - 1], WordsL4[1], WordsL4[0]);"]);
+            ["  P0100(5, L206, L204[L205 + L206 - 1], WordsL4[1], WordsL4[0]);"]);
     }
 
     #[test]

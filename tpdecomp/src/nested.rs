@@ -100,9 +100,8 @@ pub fn mark_link(slots: &mut [ParamSlotMirror]) -> bool {
 pub fn frame_of(locals: &[(String, String, i64)]) -> OuterFrame {
     let mut frame = OuterFrame::new();
     for (name, typ, size) in locals {
-        let Some(depth) = crate::frame_layout::declared_depth(name, typ) else { continue };
-        // carve_frame_arrays names array depths in hex and folds the
-        // lower bound into the displacement used by indexed accesses.
+        let Some(depth) = crate::frame_layout::declared_depth(name) else { continue };
+        // Indexed accesses fold the lower bound into the displacement.
         if let Some((bounds, cap)) = typ.strip_prefix("array[")
             .and_then(|s| s.strip_suffix(']'))
             .and_then(|s| s.split_once("] of string["))
@@ -137,7 +136,7 @@ pub fn frame_of(locals: &[(String, String, i64)]) -> OuterFrame {
 pub(crate) fn capture_pointer_views(ctx: &mut crate::s1b::SpanCtx, owner: i64, locals: &[(String, String, i64)]) {
     for (name, ty, size) in locals {
         let Some(anchor) = ty.strip_prefix("Pointer absolute ") else { continue };
-        let Some(depth) = crate::frame_layout::declared_depth(anchor, "Word") else { continue };
+        let Some(depth) = crate::frame_layout::declared_depth(anchor) else { continue };
         if *size == 0 && depth >= 4 && *name == format!("HeapL{depth}")
             && locals.windows(2).any(|p| p[0].1 == "Word" && p[0].2 == 2
                 && p[0].0 == format!("L{}", depth - 2)

@@ -259,11 +259,11 @@ impl<'a> Model<'a> {
         }).collect()
     }
 
-    /// The byte fields of the record types and every use of each. A field
+    /// The selected fields of the record types and every use of each. A field
     /// is left out if one use of its name has an unknown record type.
-    fn byte_fields(&self) -> Vec<(Declared, Vec<(usize, Range<usize>)>)> {
+    fn fields(&self, kinds: &[&str]) -> Vec<(Declared, Vec<(usize, Range<usize>)>)> {
         static RECORD: LazyLock<Regex> = LazyLock::new(|| regex(r"(?m)^  (\w+) = record\n((?:    .*\n)*)  end;$"));
-        static FIELD: LazyLock<Regex> = LazyLock::new(|| regex(r"(?m)^    (F[0-9A-F]+): (\w+);$"));
+        static FIELD: LazyLock<Regex> = LazyLock::new(|| regex(r"(?m)^    (F[0-9A-F]+): ([^;\n]+);$"));
         static POINTER: LazyLock<Regex> = LazyLock::new(|| regex(r"(?m)^  (\w+) = \^(\w+);$"));
         static UNIT: LazyLock<Regex> = LazyLock::new(|| regex(r"(?m)^unit (\w+);$"));
         let mut fields: IndexMap<(String, String), Declared> = IndexMap::new();
@@ -287,7 +287,7 @@ impl<'a> Model<'a> {
                 }
             }
         }
-        fields.retain(|_, declared| matches!(declared.kind.as_str(), "Byte" | "ShortInt"));
+        fields.retain(|_, declared| kinds.contains(&declared.kind.as_str()));
         let names: HashSet<_> = fields.keys().map(|(_, name)| name.clone()).collect();
         let mut uses: HashMap<(String, String), Vec<_>> = HashMap::new();
         for name in names {
@@ -650,7 +650,7 @@ fn flags(model: &Model) -> Vec<Vec<Edit>> {
         }).collect();
         (declared.clone(), uses)
     }).collect();
-    nodes.extend(model.byte_fields().into_iter().map(|(declared, uses)| (declared, Some(uses))));
+    nodes.extend(model.fields(&["Byte", "ShortInt"]).into_iter().map(|(declared, uses)| (declared, Some(uses))));
     nodes.sort_by_key(|(declared, _)| (declared.file, declared.span.start));
     let places: HashMap<_, _> = nodes.iter().enumerate()
         .map(|(node, (declared, _))| ((declared.file, declared.span.start), node)).collect();

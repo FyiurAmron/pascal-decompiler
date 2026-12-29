@@ -298,8 +298,8 @@ fn guarded_string_edits_keep_their_length_tests() {
     let files = &digiwarr_source_plan().sources;
     let unit = &files["TPD0C6B.PAS"];
     assert_eq!(unit.matches("Delete(A0, Length(A0), 1);").count(), 2);
-    assert!(unit.contains("while Length(L8C4[ShortInt(L2)]) + 1 < ShortInt(L1) do"));
-    assert!(unit.contains("L8C4[ShortInt(L2)] := L8C4[ShortInt(L2)] + ' ';"));
+    assert!(unit.contains("while Length(L2244[ShortInt(L2)]) + 1 < ShortInt(L1) do"));
+    assert!(unit.contains("L2244[ShortInt(L2)] := L2244[ShortInt(L2)] + ' ';"));
 }
 
 #[test]
@@ -365,7 +365,7 @@ fn linked_byte_and_string_results_preserve_the_callers() {
         "P9560(6, 9, L2528, (33 - Length(L2528)) * 3 + (-5), 254);",
         "R3518_11.R[L765].S := L262;",
         "P9ED9('Pole walki: ', L2276);",
-        "if not P088C(@L260, 1, False, False, True) then begin",
+        "if not P088C(@L608, 1, False, False, True) then begin",
     ] {
         assert!(unit.contains(line), "{line}");
     }

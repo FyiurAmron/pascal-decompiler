@@ -40,12 +40,9 @@ No explanations, finished items or narration shall be placed here.
   nested blocks (23 to one label in TPD13ED.PAS), backward jumps from inside
   a block, and jumps to a shared tail. Most of those checked so far read as
   gotos of the author (see the log of 2026-12-28).
-- Retype the arguments that still need a cast: fields of indexed records
-  (`Word(G46D0[A0].F0000)`) and the elements of G3F82.
+- Remove the 6 Word/Integer casts left in the default output.
 - Find owners for the 93 filler locals that are left. Removing any one of
   them changes the EXE.
-- Name local string arrays by decimal frame offset like the other locals
-  (`L692` lies at 1682).
 
 ### 3. General
 
@@ -59,9 +56,8 @@ No explanations, finished items or narration shall be placed here.
 - Check split data placement when a symbolic consumer keeps the section
   after the gap live.
 - Make every project in `corpus/synthetic` pure Pascal (listed in
-  `tests/native_corpus/synthetic_link.json`). Remove the remaining 3,218
-  assembly instructions (2,412 in mains and 806 in units) across 43
-  projects. Remove `SYSLINK.OBJ` and `SYSTEM.TPU` dependencies in 36.
+  `tests/native_corpus/synthetic_link.json`). Remove the remaining 3,044
+  assembly instructions across 43 projects. Remove `SYSLINK.OBJ` and `SYSTEM.TPU` dependencies in 36.
   Preserve all 143 exact links and compare the application sources with
   an isolated standalone build without installed stock libraries.
 - Keep a main frame that is not a multiple of 256 bytes out of assembly.

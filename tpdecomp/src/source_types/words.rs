@@ -41,6 +41,8 @@ struct Nodes<'m, 'a> {
     kind: &'static str,
     other: &'static str,
     places: HashMap<(usize, usize), usize>,
+    // A selector belongs to the same declaration at every index.
+    selectors: HashMap<(usize, Range<usize>), &'m Declared>,
     results: HashMap<String, String>,
     /// The spans of assembler statements in each file.
     assembly: Vec<Vec<Range<usize>>>,
@@ -171,14 +173,22 @@ impl<'m, 'a> Nodes<'m, 'a> {
         &self.model.blanks[file]
     }
 
-    /// The type of `A.B[I]` with at most one index.
+    fn declaration(&self, file: usize, at: usize, text: &str) -> Option<&Declared> {
+        self.selectors.get(&(file, at..at + text.len())).copied()
+            .or_else(|| self.model.lookup(file, at, text))
+    }
+
+    /// The type of a variable, array element or record field.
     fn kind_of(&self, file: usize, at: usize, text: &str) -> Option<String> {
+        if let Some(declared) = self.selectors.get(&(file, at..at + text.len())) {
+            return Some(declared.kind.clone());
+        }
         let (base, index) = text.split_once('[').map_or((text, None), |(base, index)| (base, Some(index)));
         let kind = &self.model.lookup(file, at, base)?.kind;
         let kind = kind.split(" absolute ").next()?;
         match index {
             None => Some(kind.to_owned()),
-            Some(index) if index.ends_with(']') && !index.contains("][") => {
+            Some(index) if bracket_end(text, base.len()) == Some(text.len()) => {
                 let (bounds, element) = kind.strip_prefix("array[")?.split_once("] of ")?;
                 let commas = |text: &str| {
                     let mut depth = 0;
@@ -244,7 +254,7 @@ impl<'m, 'a> Nodes<'m, 'a> {
                                 needs.links.push(0);
                             }
                             "Word" | "Integer" => {
-                                let declared = self.model.lookup(file, next.start, whole)?;
+                                let declared = self.declaration(file, next.start, whole)?;
                                 needs.links.push(*self.places.get(&(declared.file, declared.span.start))?);
                             }
                             _ => return None,
@@ -431,35 +441,63 @@ impl<'m, 'a> Nodes<'m, 'a> {
     }
 }
 
+/// A declaration and the complete designator at each of its uses.
+fn declarations(model: &Model, other: &str) -> Vec<(Declared, Vec<(usize, Range<usize>)>)> {
+    let mut rows = model.fields(&["Integer", "Word"]);
+    for (name, declared, scope) in model.variables() {
+        let array = declared.kind.strip_prefix("array[").and_then(|ty| ty.split_once("] of "));
+        let mut item = declared.clone();
+        if let Some((_, element @ ("Integer" | "Word"))) = array {
+            if !model.words.contains_key(name) { continue }
+            item.span.start = item.span.end - element.len();
+            item.kind = element.into();
+        } else if declared.kind != other { continue }
+        // A whole-array use can depend on its exact type.
+        let uses: Option<Vec<_>> = model.uses(name, scope).into_iter().map(|(file, at)| {
+            let end = at + name.len();
+            let end = if array.is_some() { bracket_end(&model.blanks[file], end)? } else { end };
+            Some((file, model.start(file, at)..end))
+        }).collect();
+        if let Some(uses) = uses { rows.push((item, uses)) }
+    }
+    rows.sort_by_key(|(declared, _)| (declared.file, declared.span.start));
+    rows
+}
+
 /// Whether the variables of a program change to the preferred type.
 pub(super) fn prefer(model: &Model, rules: WordRules) -> Vec<Vec<Edit>> {
     static ASM: LazyLock<Regex> = LazyLock::new(|| regex(r"(?m)^( *)(?:.* )?asm\n(?:.*\n)*? *end;?$|^ *asm .* end;?$"));
     static RESULT: LazyLock<Regex> = LazyLock::new(|| regex(r"(?m)^function (\w+)(?:\([^()]*\))?: (\w+);"));
     let Some(kind) = rules.preferred else { return Vec::new() };
     let other = if kind == "Integer" { "Word" } else { "Integer" };
-    let mut rows: Vec<_> = model.variables().filter(|(_, declared, _)| declared.kind == other).collect();
-    rows.sort_by_key(|(_, declared, _)| (declared.file, declared.span.start));
+    let rows = declarations(model, other);
+    let candidates: Vec<_> = rows.iter().filter(|(declared, _)| declared.kind == other).collect();
     let nodes = Nodes {
         model, rules, kind, other,
-        places: rows.iter().enumerate().map(|(node, (_, declared, _))| ((declared.file, declared.span.start), node)).collect(),
+        places: candidates.iter().enumerate().map(|(node, (declared, _))| ((declared.file, declared.span.start), node)).collect(),
+        selectors: rows.iter().flat_map(|(declared, uses)| {
+            uses.iter().filter(|(file, span)| model.blanks[*file][span.clone()].contains(['[', '.']))
+                .map(move |place| (place.clone(), declared))
+        }).collect(),
         results: model.blanks.iter().flat_map(|code| RESULT.captures_iter(code))
             .map(|found| (found[1].to_owned(), found[2].to_owned())).collect(),
         assembly: model.blanks.iter().map(|code| ASM.find_iter(code).map(|found| found.range()).collect()).collect(),
     };
-    let mut parents: Vec<_> = (0..rows.len()).collect();
+    let mut parents: Vec<_> = (0..candidates.len()).collect();
     let mut groups = Vec::new();
-    for (node, &(name, declared, scope)) in rows.iter().enumerate() {
+    for (node, (declared, uses)) in candidates.into_iter().enumerate() {
         let mut links = Vec::new();
         let edits: Option<Vec<Edit>> = (|| {
             let mut edits = Vec::new();
-            for (file, at) in model.uses(name, scope) {
+            for (file, span) in uses {
+                let (file, start, end) = (*file, span.start, span.end);
                 let code = &model.blanks[file];
-                let (start, end) = (model.start(file, at), at + name.len());
                 // A cast to the other type says it all.
                 let cast = code[..start].strip_suffix('(').and_then(|before| before.strip_suffix(kind))
                     .filter(|before| code[end..].starts_with(')') && !before.ends_with(|letter: char| is_word(letter as u8)));
                 if let Some(before) = cast {
-                    edits.push(Edit::new(file, before.len()..end + 1, model.texts[file][start..end].into()));
+                    edits.push(Edit::new(file, before.len()..start, String::new()));
+                    edits.push(Edit::new(file, end..end + 1, String::new()));
                 } else {
                     let needs = nodes.demands(file, start..end)?;
                     links.extend(needs.links);
@@ -473,7 +511,7 @@ pub(super) fn prefer(model: &Model, rules: WordRules) -> Vec<Vec<Edit>> {
                         needs.uncast(file, span.start, inner);
                         edits.extend(needs.edits);
                     } else if slot.by_reference {
-                        let argument = model.lookup(file, span.start, &model.blanks[file][span])?;
+                        let argument = nodes.declaration(file, span.start, &model.blanks[file][span])?;
                         links.push(*nodes.places.get(&(argument.file, argument.span.start))?);
                     } else if !fits(&model.texts[file][span], kind) {
                         return None;

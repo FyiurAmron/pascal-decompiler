@@ -119,12 +119,12 @@ impl Evidence {
         // parameter copies and trailing compiler workspaces.
         let mut used = 0;
         let mut base = None;
-        for (name, ty, size) in locals.iter() {
+        for (name, _, size) in locals.iter() {
             if *size <= 0 || *size > sub_sp - used {
                 return; // Includes absolute aliases, whose anchors must survive.
             }
             used += size;
-            let Some(depth) = super::declared_depth(name, ty) else { continue };
+            let Some(depth) = super::declared_depth(name) else { continue };
             if depth < used || depth > sub_sp {
                 return;
             }
@@ -137,9 +137,9 @@ impl Evidence {
         let mut cuts = Vec::new();
         for (index, (name, ty, size)) in locals.iter().enumerate() {
             end += size;
-            let array = format!("L{end:X}");
+            let array = format!("L{end}");
             if !name.starts_with("Pad") || end % 2 != 0 || ty != &format!("array[0..{}] of Byte", size - 1)
-                || locals.iter().any(|(n, _, _)| n.eq_ignore_ascii_case(&array))
+                || locals.iter().chain(aliases).any(|(n, _, _)| n.eq_ignore_ascii_case(&array))
                 || statements.iter().any(|line| line.contains(name.as_str()))
                 // Only a view anchored on this pad needs the old name and depth.
                 || aliases.iter().any(|(_, ty, _)| ty.contains(name.as_str()))
@@ -211,7 +211,7 @@ mod tests {
         ];
         observe(WORD, 2271, 8, 2).declare(&mut locals, 2520, &[], &[]);
         assert_eq!(locals[1], ("Pad1".into(), "Byte".into(), 1));
-        assert_eq!(locals[2], ("L8D6".into(), "array[1..250] of string[8]".into(), 2250));
+        assert_eq!(locals[2], ("L2262".into(), "array[1..250] of string[8]".into(), 2250));
         assert_eq!(frame_of(&locals)[&2262].1, "array:2271:9:1");
         assert_eq!(locals.iter().map(|l| l.2).sum::<i64>(), 2254);
     }
@@ -224,7 +224,7 @@ mod tests {
         ];
         let mut locals = vec![("L4".into(), "Word".into(), 2), ("Pad1".into(), "array[0..53] of Byte".into(), 54)];
         observe(&index, 58, 26, 1).declare(&mut locals, 58, &[], &[]);
-        assert_eq!(locals[1], ("L3A".into(), "array[0..1] of string[26]".into(), 54));
+        assert_eq!(locals[1], ("L58".into(), "array[0..1] of string[26]".into(), 54));
         assert_eq!(frame_of(&locals)[&58].1, "array:58:27:0");
     }
 

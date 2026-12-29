@@ -65,10 +65,8 @@ impl FrameEvidence {
 pub type LocalDeclarations = Vec<(String, String, i64)>;
 pub type LocalNames = IndexMap<i64, (String, String)>;
 
-/// Frame string arrays use a hexadecimal suffix; ordinary locals use decimal.
-pub(crate) fn declared_depth(name: &str, ty: &str) -> Option<i64> {
-    let radix = if ty.starts_with("array[") && ty.contains("] of string[") { 16 } else { 10 };
-    i64::from_str_radix(name.strip_prefix('L')?, radix).ok()
+pub(crate) fn declared_depth(name: &str) -> Option<i64> {
+    name.strip_prefix('L')?.parse().ok()
 }
 
 /// Collect the instruction evidence used to declare a linked body's locals.
@@ -819,6 +817,16 @@ mod native_array_layout {
     }
 
     #[test]
+    fn array_keeps_a_distinct_name_from_a_shallower_local() {
+        let mut decls = vec![("L24".into(), "Integer".into(), 24), ("Pad1".into(), "array[0..11] of Byte".into(), 12)];
+        let mut names = [(24, ("L24".into(), "integer".into()))].into();
+        carve_frame_arrays(&mut decls, &mut names, &[((36, 6), 2)].into());
+        assert_eq!(names[&24].0, "L24");
+        assert_eq!(names[&36].0, "L36");
+        assert_eq!(super::declared_depth(&decls[1].0), Some(36));
+    }
+
+    #[test]
     fn carve_frame_arrays_splits_pad() {
         let mut decls = vec![
             ("L1".into(), "Byte".into(), 4), ("Pad1".into(), "array[0..1625] of Byte".into(), 1626),
@@ -828,9 +836,9 @@ mod native_array_layout {
         assert_eq!(decls, [
             ("L1".into(), "Byte".into(), 4),
             ("Pad1".into(), "array[0..491] of Byte".into(), 492),
-            ("L65E".into(), "array[1..14] of string[80]".into(), 1134),
+            ("L1630".into(), "array[1..14] of string[80]".into(), 1134),
         ]);
-        assert_eq!(names[&1630], ("L65E".into(), "array:1711:81:1".into()));
+        assert_eq!(names[&1630], ("L1630".into(), "array:1711:81:1".into()));
     }
 }
 
@@ -860,8 +868,11 @@ fn carve_frame_arrays(
             if width > *size || width % 2 != 0 || end % 2 != 0 {
                 continue;
             }
+            let name = format!("L{end}");
+            if names.contains_key(&end) || declarations.iter().any(|(id, _, _)| id.eq_ignore_ascii_case(&name)) {
+                continue;
+            }
             split_string_pad(declarations, index, end, lo, bound, stride);
-            let name = format!("L{end:X}");
             names.insert(end, (name.clone(), format!("array:{folded}:{stride}:{lo}")));
             break;
         }
@@ -879,6 +890,6 @@ fn split_string_pad(
         let ty = if prefix == 1 { "Byte".into() } else { format!("array[0..{}] of Byte", prefix - 1) };
         replacement.push((name.clone(), ty, prefix));
     }
-    replacement.push((format!("L{end:X}"), format!("array[{lo}..{}] of string[{}]", bound - 1, stride - 1), width));
+    replacement.push((format!("L{end}"), format!("array[{lo}..{}] of string[{}]", bound - 1, stride - 1), width));
     declarations.splice(index..index + 1, replacement);
 }
