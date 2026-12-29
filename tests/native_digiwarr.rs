@@ -99,9 +99,8 @@ fn digiwarr_goto_ratchet() {
     gotos::assert_gotos(plan, &[]);
     let unit = &plan.sources["TPD0C6B.PAS"];
     assert!(unit.contains(concat!(
-        "if (Rows762[L764, 0] in [13..14]) and (L262 = 'OFF') then begin\n",
-        "            Rows762[L764, 1] := 0;\n",
-        "          end else P1B03;",
+        "if (Rows762[L764, 0] in [13..14]) and (L262 = 'OFF') then Rows762[L764, 1] := 0\n",
+        "          else P1B03;",
     )));
 }
 
@@ -352,7 +351,7 @@ fn saved_record_encloses_typed_reads_and_coordinate_retries() {
         assert!(body.contains(line), "{line}");
     }
     assert!(!body.contains("asm") && !body.contains("goto "));
-    assert_eq!(body.matches("P0AA7('USTAW ' + A0);").count(), 2);
+    assert_eq!(body.matches("P0AA7('USTAW ' + A0)").count(), 2);
 }
 
 #[test]

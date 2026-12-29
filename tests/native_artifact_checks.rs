@@ -773,7 +773,7 @@ fn cli_ratio_marks_binary_objects() {
     assert_eq!(&shim[3..6], ["3456", "/", "3456"]);
     assert_eq!(&shim[7..11], ["0", "7", "/", "7"]);
     assert_eq!(&shim[12..], ["[PAS+OBJ", "==", "System", "equiv]"]);
-    assert_eq!(&rows["BOMBKI.PAS"][..3], ["2293", "0", "100.0"]);
+    assert_eq!(&rows["BOMBKI.PAS"][..3], ["2290", "0", "100.0"]);
     assert_eq!(rows["BOMBKI.PAS"].len(), 12);
     // The linked System pairs with the original one in the same row.
     assert!(!rows.contains_key("System"));
@@ -1031,11 +1031,11 @@ fn project_5x_writes_source_and_units() {
         "_TPD0820.OBJ", "_TPD0820.PAS"]);
     let source = fs::read_to_string(dir.join("BUBBLE.PAS")).unwrap();
     for text in [
-        "uses Crt, Graph, TPD0449;", "P0DFC: Boolean;", "P0DFC := True;",
+        "uses Crt, Graph, TPD0449;", "P0DFC: Boolean;", "if L4 = 1 then P0DFC := True else P0DFC := False;",
         "until not P0DFC;", "for L2 := 1 to 6 do begin", r"P0040('sprites\bubint');", "Delay(30);",
         "P021E(200, 150, 2, 10, '   DYNAMIC ARTWORK PRESENTS');", "P031C(G02A2 div 50 + 187, 4, 286, 10);",
         "CloseGraph;", "SetViewPort(0, 0, GetMaxX, GetMaxY, True);", "'Computer'",
-        "G0682: file of TBLK120;", "Read(G0682, Blk0606);", "if IOResult = 0 then Write(G0682, Blk0606);",
+        "G0682: file of TBLK120;", "if IOResult = 0 then Read(G0682, Blk0606) else begin", "if IOResult = 0 then Write(G0682, Blk0606);",
         "Ints03AC.A[L2] := 100 - L2 * 16;", "Reals03CA.A[L2] := 0.4;",
         "Ints03AC.A[L2] := Ints03AC.A[L2] + Trunc(Reals03CA.A[L2]);",
         "while Abs(L6) < 32 do begin", "while (L7 = 1) and (L2 < 9) do begin", "until L7 = 1;",

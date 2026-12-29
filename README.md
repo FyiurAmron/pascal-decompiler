@@ -227,7 +227,8 @@ toolchains = 7.01, 7.0
   `word_type`) and `string`. Only the size speaks for these types, so the
   locals keep their `Pad` names.
 - `elide_begin_end` controls single-statement blocks: `none`, `next-line`
-  or `same-line`.
+  or `same-line`. An `if` alone in an `else` joins it as `else if`,
+  except with `none`.
 - `line_width` is the column at which the sources of an EXE project wrap
   (default 100). A unit that follows the line table of its TPU keeps its lines.
 - `solve_checksums` is the library default. The CLI applies the TPU policy

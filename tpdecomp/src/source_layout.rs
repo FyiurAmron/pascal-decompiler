@@ -550,12 +550,17 @@ pub fn refine(sources: &mut IndexMap<String, String>, rules: WordRules) {
     type_fillers(sources, rules.preferred.unwrap_or("Integer"));
     crate::source_names::name_all_routines(sources);
     drop_qualifiers(sources);
+    // The final names tell which lines fit.
+    crate::source_conditions::drop_blocks(sources, width, crate::config::active().elide_begin_end);
     sources.values_mut().for_each(crate::source_names::name_labels);
     wrap_headers(sources);
     for source in sources.values_mut() {
         // Such a unit follows the line table of its TPU.
         if tpu_symbols_source(source).is_none() {
-            *source = crate::source_wrap::wrap(source, width);
+            // Lines that were too long to indent can be wrapped now.
+            let indented = crate::source_wrap::wrap(&crate::reindent::plan(source, i64::MAX).0, width);
+            let fits = indented.lines().all(|line| line.len() <= LINE_CAP);
+            *source = if fits { indented } else { crate::source_wrap::wrap(source, width) };
         }
     }
 }

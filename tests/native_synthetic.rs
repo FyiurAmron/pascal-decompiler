@@ -246,8 +246,7 @@ fn synthetic_statements_match_their_sources() {
         // A function result is assigned by name: Boolean, Byte and LongInt.
         ("M37", &["function P0000: Boolean;", "P0000 := True;"]),
         ("M38", &["function P0000: Byte;", "P0000 := 99;"]),
-        ("N14", &["function P0000(A0: Integer): LongInt;", "P0000 := 1;",
-            "end else P0000 := A0 * P0000(A0 - 1);"]),
+        ("N14", &["function P0000(A0: Integer): LongInt;", "if A0 <= 1 then P0000 := 1 else P0000 := A0 * P0000(A0 - 1);"]),
         // A LongInt value parameter is one slot. N30 above keeps its Real.
         ("N29", &["function P0000(A0: LongInt): LongInt;", "P0000 := A0 * 2;",
             "WriteLn(P0000(3));"]),
@@ -255,12 +254,12 @@ fn synthetic_statements_match_their_sources() {
             "P0000(70000);"]),
         // LongInt products, compares and differences in dx:ax.
         ("N34", &["G0056 := G0052 * 3;", "if G0052 > G0056 then WriteLn(G0052 - G0056);"]),
-        ("N18", &["P0000 := 1;", "end else P0000 := P0000(A0 - 1);", "Delay(1);"]),
+        ("N18", &["if A0 < 2 then P0000 := 1 else P0000 := P0000(A0 - 1);", "Delay(1);"]),
         // A product of a parameter, and a loop on a Boolean function.
         ("M09", &["P0000 := A0 * 2;"]),
         // A caller widens the result with `cwd`, so it is an Integer.
-        ("M10", &["function P0000(A0: Integer): Integer;", "if A0 < 2 then begin",
-            "P0000 := 1;", "end else P0000 := P0000(A0 - 1) * A0;"]),
+        ("M10", &["function P0000(A0: Integer): Integer;",
+            "if A0 < 2 then P0000 := 1 else P0000 := P0000(A0 - 1) * A0;"]),
         ("M37", &["while not P0000 do begin"]),
         // Results other than Word are read in the main block.
         ("M38", &["B0052 := P0000;"]),
@@ -351,8 +350,8 @@ fn unit_function_compares_two_integer_parameters() {
     // `if A > B then Mx := A else Mx := B` in unit CU.
     let bundle = large("7.0d", "A8");
     let unit = &bundle.sources["TPD002A.PAS"];
-    for line in ["function P00DD(A0: Integer; A1: Integer): Word;", "if A0 > A1 then begin", "P00DD := A0;",
-        "end else P00DD := A1;"] {
+    for line in ["function P00DD(A0: Integer; A1: Integer): Word;",
+        "if A0 > A1 then P00DD := A0 else P00DD := A1;"] {
         assert!(unit.lines().any(|text| text.trim() == line), "{line}\n{unit}");
     }
 }

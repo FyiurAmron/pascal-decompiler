@@ -13600,6 +13600,24 @@ at (8, 0) and (25, 0) throughout and are omitted.
   P029 to P032, P101, P211, P221 and P303 have less assembly, no other
   source changes. DIGIWARR.EXE takes 14.6 s instead of 12.0 s, OTCHLAN.EXE
   4.2 s instead of 3.7 s.
+- 2026-12-29 OTCHLAN.EXE gotos: each of the 72 was replaced alone, and the
+  project compiled with TPC 7.01, by `Break`, `Continue`, `Exit` or nothing,
+  and where the nesting allows it by a negated `if`, an `else` around the
+  skipped code or a `repeat`. No result was the original image; some of the
+  `else` edits did not compile. Read by their targets they leave nested loops,
+  share a tail behind an `Exit`, skip the statement after a loop, or go back to
+  a label before a loop. The jump to the next statement at L383B has a
+  natural source: two tests, `if L1806 = 0` and `if L1806 <> 0`, that both end
+  in `goto Lbl383B` give the same image as the `else if` in the output. They
+  read as gotos of the author, so they stay; other spellings are not excluded.
+- 2026-12-29 Finished sources drop `begin` and `end` around a single simple
+  statement also before an `else`, and an `if` alone in an `else` block becomes
+  `else if`. Blocks have no code of their own. The keyword tests in TPD0C6B.PAS
+  of DIGIWARR are now one flat chain. The passes run after the final
+  names, which tell what fits in a line, and follow `elide_begin_end`. Lines
+  that were too long to indent before wrapping now get their indentation. The
+  four games link exactly with each `word_type`; 444 of 467 EXEs in
+  `corpus/synthetic` do, the same ones as before.
 - 2026-12-29 Unused filler locals of 2 and 256 bytes are declared as a word and
   a `string`: 36 of 93 in OTCHLAN, 7 more in DIGIWARR and BUBBLE. The size is
   the only evidence, so the `Pad` names stay. All four games link exactly, also

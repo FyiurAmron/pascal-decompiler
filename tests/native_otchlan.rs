@@ -626,7 +626,7 @@ fn one_sided_boolean_result_on_both_native_routes() {
     #[test]
     fn bare_piece_calls_render_pascal() {
         let text = main_source();
-        for (suffix, count) in [("04E2", 3), ("095B", 2), ("389D", 2), ("3EED", 2), ("8172", 6), ("9029", 1)] {
+        for (suffix, count) in [("04E2", 3), ("095B", 2), ("389D", 2), ("3EED", 2), ("8172", 5), ("9029", 1)] {
             let call = format!("P{suffix};");
             assert_eq!(text.lines().filter(|line| line.trim() == call).count(), count, "{call}");
             assert!(!text.contains(&format!("call P{suffix}")), "{call}");
@@ -822,7 +822,7 @@ fn one_sided_boolean_result_on_both_native_routes() {
             "P3466('targowanie', L1572, L1573);",
             "function P6779(A0: Word; A1: Byte): Word;",
             "WriteLn('[', P6779(L260, 1)",
-            "  L266 := Concat(L266, A0[L278]);",
+            "L266 := Concat(L266, A0[L278]) else Break;",
             "G31EA: array[1..40] of T31EA;",
         ] {
             assert!(unit.contains(line), "{line}");
@@ -1631,7 +1631,7 @@ fn one_sided_boolean_result_on_both_native_routes() {
     #[test]
     fn prefix_24_boolean_param_guards() {
         assert!(main_source().contains("    if A1 then begin\n"));
-        assert!(main_source().contains("    if A2 then begin\n"));
+        assert!(main_source().contains("  end else if A2 then begin\n"));
     }
 
     #[test]

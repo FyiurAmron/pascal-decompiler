@@ -36,10 +36,6 @@ No explanations, finished items or narration shall be placed here.
 
 ### 2. OTCHLAN source quality
 
-- Lower the 72 gotos pinned by `otchlan_goto_ratchet`: shared exits out of
-  nested blocks (23 to one label in TPD13ED.PAS), backward jumps from inside
-  a block, and jumps to a shared tail. Most of those checked so far read as
-  gotos of the author (see the log of 2026-12-28).
 - Find types for the 57 filler locals (`Pad`) that are not 2 or 256 bytes.
 
 ### 3. General
