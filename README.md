@@ -267,5 +267,4 @@ be classified.
 To compare the small generated programs in `corpus/synthetic`, run
 `python3 tests/native_corpus/synthetic.py`. It needs no compiler.
 
-See the [test census](docs/rust-test-census.tsv) for individual mappings
-(without the newer Rust tests) and the [analysis log](docs/analysis-log.md) for compiler experiments.
+See the [analysis log](docs/analysis-log.md) for compiler experiments.

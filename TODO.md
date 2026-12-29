@@ -22,7 +22,6 @@ No explanations, finished items or narration shall be placed here.
 
 ### 2. General
 
-- Regrade or drop `docs/rust-test-census.tsv` (1,723 Rust rows, 3,115 tests).
 - Make `recompiles_native_pre_entry_wrappers_without_python` find
   `SYSTEMALIAS.TPU`.
 - Remove the 4,781 assembly instructions left in the probe programs.

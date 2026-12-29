@@ -15353,7 +15353,7 @@ at (8, 0) and (25, 0) throughout and are omitted.
   provided-Crt link and its ledger relink pass independently.
 - 2026-12-02 Standalone test alignment: reviewed the source and fixtures
   for all 796 reciprocal partial pairs in the census. The
-  [alignment proposal](rust-test-alignment-proposal.md) lists the test
+  alignment proposal lists the test
   changes per pair, including which checks need the ordinary source route
   and which need a fresh reference comparison. Collection confirmed all
   mapped case IDs and tiers; this review leaves the tests and grades open.
