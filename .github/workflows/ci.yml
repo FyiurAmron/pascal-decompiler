@@ -12,4 +12,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      # The tests read the stock units of both compilers.
+      - run: tools/extract_bpo70.sh && tools/extract_bpo701.sh
       - run: cargo test --release --locked

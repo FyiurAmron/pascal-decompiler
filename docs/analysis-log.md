@@ -13843,6 +13843,9 @@ at (8, 0) and (25, 0) throughout and are omitted.
   DOSEMU2 cut the name to eight characters, so the test unit is `SysAlias`
   now. Its nested run without main procedures as units is a separate test.
   A new build stamp may share bytes with the old one. All opt-in tests pass.
+- 2026-12-30 CI on GitHub failed because 15 default tests need the stock units
+  of TPC 7.0 and 7.01. The workflow extracts both compilers from the disks in
+  `tools` now; a clean clone passes with them.
 - 2026-12-27 Squashed history: entries of this date for DIGIWARR.EXE
   and BUBBLE.EXE name the squashed commit that contains each measured change.
   Their figures were measured on the original commits, so a checkout of
