@@ -2,6 +2,9 @@
 name = "tpdecomp-rs"
 version = "0.1.0"
 edition = "2021"
+# Each file of `tests` would link its own copy of the library. `tests` holds
+# the stable tests, `dev` those of the feature at work.
+autotests = false
 rust-version = "1.85"
 
 [lib]
@@ -11,8 +14,25 @@ path = "tpdecomp/src/lib.rs"
 [[bin]]
 name = "tpdecomp"
 path = "tpdecomp/src/main.rs"
+test = false
 
-# No [profile.release] tuning: measured 2026-11-20, thin
+[[test]]
+name = "tests"
+path = "tests/main.rs"
+
+[[test]]
+name = "dev"
+path = "tests/dev/main.rs"
+
+[profile.release]
+strip = true
+
+# `cargo dev` keeps the incremental state of the library and of the `dev` tests.
+[profile.quick]
+inherits = "release"
+incremental = true
+
+# No other [profile.release] tuning: measured 2026-11-20, thin
 # LTO plus codegen-units=1 gain ~9% wall (9.0s vs 9.9s
 # OTCHLAN) for 71s full / 58s incremental rebuilds -
 # declined for the iteration tax (see analysis log).

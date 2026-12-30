@@ -1,3 +1,7 @@
+[alias]
+# Build and run the tests under development (`tests/dev`), incrementally.
+dev = "test --profile quick --test dev"
+
 [build]
 # Keep Rust artifacts with the other build output (root stays clean).
 target-dir = "build/target"

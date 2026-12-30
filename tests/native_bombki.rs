@@ -425,28 +425,6 @@ fn link_drops_unreferenced_var_section() {
 }
 
 #[test]
-fn tpu_line_tables_relay_bundle_bodies() {
-    let source = &bombki_default_bundle(true).sources["PRZEDM.PAS"];
-    assert!(source.contains(concat!("    if FUKS < 5 then begin SERCE := MIECHO; ",
-        "WriteLn('WYCIAGASZ ZAKRWAWIONE SERCE Z CIALA PSA');")));
-}
-
-#[test]
-fn linked_unit_reflows_multiline_until_with_restored_names() {
-    let lines: Vec<_> = bombki_default_bundle(true).sources["PRZEDM.PAS"].lines().collect();
-    // POTWORY's pre-folded conditions each carry a single byte count.
-    // The sibling's spare lines let the restored names fold at column 127.
-    for (line, last, continuation) in [
-        (82, "(DZIK > 32)", "    and (LIS > 32)"),
-        (102, "(WILK > 32) and", "    (BIZON > 32)"),
-        (162, "(ROZA < 84) and", "    (OSET < 84)"),
-    ] {
-        assert!(lines[line - 1].ends_with(last), "PRZEDM:{line}");
-        assert!(lines[line].starts_with(continuation), "PRZEDM:{}", line + 1);
-    }
-}
-
-#[test]
 fn linked_unit_procedures_keep_sibling_line_positions() {
     let sources = &bombki_default_bundle(true).sources;
     for (file, raw, count) in [
@@ -525,49 +503,11 @@ fn ledger_pairs_bundle_files_to_segments() {
 }
 
 #[test]
-fn bombki_main_uses_follows_evidence_order() {
-    assert!(bombki_default_bundle(false).sources["BOMBKI.PAS"].contains("uses Crt, TPD1BC4, TPD129D, TPD0F5D;"));
-}
-
-#[test]
-fn bombki_has_no_gotos() {
-    let bundle = bombki_default_bundle(false);
-    let goto = regex::Regex::new(r"\bgoto Lbl[0-9A-F]{4};").unwrap();
-    for (name, source) in &bundle.sources {
-        assert!(!goto.is_match(source), "{name}: {:?}", goto.find(source));
-    }
-    let main = bombki_main_only();
-    assert!(!goto.is_match(main), "main-only: {:?}", goto.find(main));
-}
-
-#[test]
-fn bombki_decompiles_to_pure_pascal() {
-    use tpdecomp_rs::reindent::code_ratio;
-
-    let bundle = bombki_default_bundle(false);
-    for name in ["BOMBKI.PAS", "TPD0F5D.PAS", "TPD129D.PAS", "TPD1BC4.PAS"] {
-        let (pascal, asm) = code_ratio(&bundle.sources[name]);
-        assert!(pascal > 0, "{name}");
-        assert_eq!(asm, 0, "{name}");
-    }
-    for (name, text) in &bundle.sources {
-        assert_eq!(code_ratio(text).1, 0, "{name}");
-    }
-    let objects: Vec<_> = bundle.binaries.keys().filter(|name| name.ends_with(".OBJ")).collect();
-    assert!(objects.iter().all(|name| matches!(name.as_str(), "_TPD1C0F.OBJ" | "_TPD1C71.OBJ")), "{objects:?}");
-    // Both audit objects are extracted. Crt's two EXTDEFs still name the
-    // System code base and its merged data head in the original order.
-    let names = b"\x08TPDR1C71\0\x08TPDR1D49\0";
-    assert!(bundle.binaries["_TPD1C0F.OBJ"].windows(names.len()).any(|bytes| bytes == names));
-    assert!(bundle.sources["_TPD1C71.PAS"].contains("procedure TPDR1D49; external;"));
-}
-
-#[test]
 fn no_comments_render_is_code_identical() {
     const CHILD: &str = "TPDECOMP_TEST_BOMBKI_COMMENTS";
     if std::env::var_os(CHILD).is_none() {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "no_comments_render_is_code_identical"])
+            .args(["--exact", "native_bombki::no_comments_render_is_code_identical"])
             .env(CHILD, "1")
             .env_remove("TPDECOMP_MAIN_PROCS_AS_UNITS")
             .output().unwrap();

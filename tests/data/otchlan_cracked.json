@@ -1,0 +1,20 @@
+{
+  "$schema": "source-checks.schema.json",
+  "programs": [
+    "corpus/OTCHLAN.CRACKED.EXE"
+  ],
+  "checks": [
+    {
+      "name": "assembly_and_gotos_do_not_grow",
+      "gotos": {
+        "OTCHLAN_.PAS": 38,
+        "TPD0D57.PAS": 10,
+        "TPD13ED.PAS": 23,
+        "TPD17C6.PAS": 1
+      },
+      "assembly": {
+        "TPD0D57.PAS": 52
+      }
+    }
+  ]
+}

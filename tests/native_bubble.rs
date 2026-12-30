@@ -35,23 +35,6 @@ fn control_rebuilds_the_input_with_tpc_5_0() {
     assert!(result.byte_exact);
 }
 
-#[test]
-#[ignore = "requires TPC 5.0 with GRAPH.TPU"]
-fn generated_project_rebuilds_the_input() {
-    use tpdecomp_rs::bundle_link::{verify_prepared_bundle, BundleToolchain};
-
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let files = tpdecomp_rs::exe_bundle::reconstruct_exe_bundle_without_ledger(ORIGINAL, Path::new("BUBBLE.EXE"), root, None).unwrap();
-    assert_eq!(files.sources.keys().filter(|name| !name.starts_with('_')).count(), 2);
-    let compiler = verified_compiler_at(root, "5.0").unwrap();
-    let work = root.join("build/tmp");
-    std::fs::create_dir_all(&work).unwrap();
-    let toolchain = BundleToolchain { compiler: &compiler, units: None, work_root: &work, timeout: Some(30) };
-    let result = verify_prepared_bundle(ORIGINAL, &files, &toolchain).unwrap();
-    assert!(result.verification.byte_exact);
-    assert!(result.verification.differences.is_empty());
-}
-
 fn check_main(program: &str, unit: &str, sprites: &str) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let compiler = verified_compiler_at(root, "5.5").unwrap();

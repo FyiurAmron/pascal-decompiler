@@ -245,6 +245,24 @@ cargo test --release
 cargo test --release --tests -- --ignored --test-threads=1
 ```
 
+The tests come in two programs and a set of data files:
+
+- `tests/dev/` holds the tests under development. Start every new test here.
+  `cargo dev` builds and runs only these, incrementally, in
+  `build/target/quick`.
+- `tests/` holds the stable tests. Move a file here once its feature is
+  finished. Run one file with `cargo test --release native_config::`.
+- `tests/data/` holds expected values as JSON, with a schema beside them. The
+  tests read these files at run time, so a new value needs no build.
+
+List a new test file in the `main.rs` beside it. `tests/data/complete.json`
+lists the complete programs (see [CONTRIBUTING.md](CONTRIBUTING.md)). After
+an intended change of their sources, record the new digests with
+
+```sh
+TPDECOMP_RECORD=1 cargo test --release complete_programs
+```
+
 With TPC installed, `python3 tests/native_corpus/synthetic.py --link` links
 the programs of `corpus/synthetic` and compares them with the original EXEs.
 Use `--tp5` for the TP 5.0 and 5.5 programs.

@@ -16,24 +16,6 @@ fn bundle(named: bool) -> BundleFiles {
 
 static NAMED: LazyLock<BundleFiles> = LazyLock::new(|| bundle(true));
 
-#[test]
-fn monstram_bundle_wires_wstep_through() {
-    assert!(NAMED.sources.contains_key("MONSTRA.PAS"));
-    assert!(NAMED.sources["MONSTRA.PAS"].contains("WSTEP"));
-    assert!(NAMED.sources["MONSTRAM.PAS"].contains("WSTEP"));
-}
-
-#[test]
-fn monstram_tpu_names_cover_block_zero() {
-    let source = &NAMED.sources["MONSTRA.PAS"];
-    for name in ["MAXE", "JAMNIK", "OWCZAREK", "SPANIEL", "PUDEL",
-                 "PIESEK", "TAKSOWKARZ", "SPRZEDAWCA", "ZAMIATACZ"] {
-        assert!(source.contains(name), "{name}");
-    }
-    assert!(!source.contains("GRUBAS"));
-    assert!(!source.contains("SILNY"));
-}
-
 fn sibling_variant(case: &str, edit: impl FnOnce(&mut [u8], &mut [u8])) -> BundleFiles {
     let root = Path::new(ROOT);
     let mut exe = RAW.to_vec();
@@ -233,15 +215,6 @@ fn sibling_uses_placement_survives_missing_or_too_early_lines() {
 }
 
 #[test]
-fn monstram_monstra_lifts_to_pure_pascal() {
-    let source = &NAMED.sources["MONSTRA.PAS"];
-    assert_eq!(tpdecomp_rs::reindent::code_ratio(source).1, 0);
-    assert!(!regex::Regex::new(r"\bgoto \w+;").unwrap().is_match(source));
-    assert!(source.contains("procedure WSTEP;"));
-    assert!(source.contains("ClrScr;"));
-}
-
-#[test]
 fn declined_owner_keeps_the_record_that_only_its_object_uses() {
     use tpdecomp_rs::exe_bundle::reconstruct_exe_bundle_without_ledger;
 
@@ -278,14 +251,6 @@ fn declined_owner_keeps_the_record_that_only_its_object_uses() {
         // Crt and System own the cells from 0064h.
         assert!(!main.contains("F0064:") && !main.contains("G0178:"), "{main}");
     }
-}
-
-#[test]
-fn monstram_main_calls_wstep_as_pascal() {
-    let source = &NAMED.sources["MONSTRAM.PAS"];
-    assert_eq!(tpdecomp_rs::reindent::code_ratio(source).1, 0);
-    assert!(source.contains("  F0050: Integer; { unreferenced gap at ds:0050h }\nbegin"));
-    assert!(source.contains("WSTEP;"));
 }
 
 #[test]
@@ -332,10 +297,4 @@ fn assert_monstram_byte_perfect(bundle: &BundleFiles) {
 #[ignore = "requires Turbo Pascal 7.01 and a DOS emulator"]
 fn monstram_bundle_is_byte_perfect() {
     assert_monstram_byte_perfect(&bundle(false));
-}
-
-#[test]
-#[ignore = "requires Turbo Pascal 7.01 and a DOS emulator"]
-fn monstram_tpu_names_stay_byte_perfect() {
-    assert_monstram_byte_perfect(&NAMED);
 }

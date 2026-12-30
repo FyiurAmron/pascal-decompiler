@@ -2141,7 +2141,7 @@ fn raw_pre_entry_wrappers_name_system_calls() {
         return;
     }
     let result = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--ignored", "--exact", "raw_pre_entry_wrappers_name_system_calls"])
+        .args(["--ignored", "--exact", "native_inputs::raw_pre_entry_wrappers_name_system_calls"])
         .env(MODE, "0").output().unwrap();
     let stdout = String::from_utf8_lossy(&result.stdout);
     assert!(result.status.success() && stdout.contains("1 passed"), "{stdout}");

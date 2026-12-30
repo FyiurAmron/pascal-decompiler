@@ -13850,6 +13850,22 @@ at (8, 0) and (25, 0) throughout and are omitted.
   `tools/tpc-static/build.sh VERSION` installs them. `TPDECOMP_STATIC_DIR`
   only overrides that place. The runner is not staged with the compiler,
   since the batch lines call `tpc`.
+- 2026-12-30 The 207 files of `tests` are modules of one program,
+  `tests/main.rs`, instead of 207 programs with their own copy of the
+  library. Release builds are stripped. The release files of
+  `build/target` take 246 MB instead of 1.7 GB. All 3,085 tests are kept;
+  one more fails when a file is missing from the list.
+- 2026-12-30 Complete programs have no text pins any more. For OTCHLAN.EXE,
+  BOMBKI.EXE, MONSTRAM.EXE, BUBBLE.EXE and 216 synthetic programs,
+  `tests/data/complete.json` records the digest of the rebuilt executable,
+  a digest of the sources (reported only) and the goto count. All 220
+  rebuild exactly in 4 s with the native TPC runners. The text pins of
+  DIGIWARR.EXE and of 12 open synthetic programs are JSON data. About 190
+  tests became data or were dropped with their pins.
+- 2026-12-30 `tests/dev` is a second test program for work in progress. After
+  an edit of the library, `cargo dev` builds in 11 s; the same tests take
+  78 s in the release profile and all tests 111 s. Its incremental state
+  takes 560 MB in `build/target/quick`.
 - 2026-12-27 Squashed history: entries of this date for DIGIWARR.EXE
   and BUBBLE.EXE name the squashed commit that contains each measured change.
   Their figures were measured on the original commits, so a checkout of

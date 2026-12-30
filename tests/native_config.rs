@@ -172,7 +172,7 @@ fn config_toolchains_reach_the_ledger() {
     // The compiler locators read the environment, and CLI config installs once.
     if std::env::var_os("TPDECOMP_TEST_LEDGER_CONFIG").is_none() {
         let result = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "config_toolchains_reach_the_ledger"])
+            .args(["--exact", "native_config::config_toolchains_reach_the_ledger"])
             .env("TPDECOMP_TEST_LEDGER_CONFIG", "1")
             .env_remove("TP70_DIR")
             .env_remove("TP701_DIR")

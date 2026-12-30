@@ -292,7 +292,7 @@ fn native_tpc_dispatch_checks_each_compiler_image() {
     executable("emu2", b"#!/bin/sh\nprintf %s \"$*\" > HELLO.EXE\n");
     let run_in = |runners: &str, case: &str, force: &str| {
         let out = Command::new(std::env::current_exe().unwrap()).current_dir(&scratch.0)
-            .args(["--exact", "native_tpc_dispatch_checks_each_compiler_image"])
+            .args(["--exact", "native_artifact_checks::native_tpc_dispatch_checks_each_compiler_image"])
             .env(CHILD, case).env("TPDECOMP_STATIC_DIR", runners).env("TPDECOMP_EMU", force)
             .env("EMU2_DIR", if case == "no backend" { scratch.0.join("missing") } else { scratch.0.clone() })
             .env("PATH", &scratch.0).output().unwrap();
@@ -353,7 +353,7 @@ fn cli_tpu_skips_verify_without_toolchain() {
         command.env("TP70_DIR", &compiler).env("EMU2_DIR", &scratch.0).env("PATH", &scratch.0);
     };
     let mut discovery = Command::new(std::env::current_exe().unwrap());
-    discovery.args(["--exact", "cli_tpu_skips_verify_without_toolchain"]).env(COMPILER, &compiler);
+    discovery.args(["--exact", "native_artifact_checks::cli_tpu_skips_verify_without_toolchain"]).env(COMPILER, &compiler);
     isolate(&mut discovery);
     let discovery = discovery.output().unwrap();
     assert!(discovery.status.success(), "{}", String::from_utf8_lossy(&discovery.stdout));

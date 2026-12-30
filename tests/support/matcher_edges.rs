@@ -79,7 +79,7 @@ macro_rules! edge_cases {
         $(
             #[test]
             fn $name() {
-                crate::matcher_edges::replay(crate::FIXTURE, stringify!($name), $parse, $matcher);
+                matcher_edges::replay(FIXTURE, stringify!($name), $parse, $matcher);
             }
         )+
     };
@@ -87,7 +87,7 @@ macro_rules! edge_cases {
 
 macro_rules! windows {
     ($($name:ident => $matcher:path),+ $(,)?) => {
-        $crate::matcher_edges::edge_cases!($crate::matcher_edges::no_args;
+        matcher_edges::edge_cases!(matcher_edges::no_args;
             $($name => |insns, pos, _| $matcher(insns, pos)),+
         );
     };
@@ -95,7 +95,7 @@ macro_rules! windows {
 
 macro_rules! instructions {
     ($($name:ident => $matcher:path),+ $(,)?) => {
-        $crate::matcher_edges::edge_cases!($crate::matcher_edges::no_args;
+        matcher_edges::edge_cases!(matcher_edges::no_args;
             $($name => |insns, pos, _| $matcher(tpdecomp_rs::span::at(insns, pos))),+
         );
     };

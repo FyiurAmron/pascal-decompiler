@@ -1,0 +1,67 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Programs marked as complete, checked by tests/complete_programs.rs",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "$schema",
+    "programs"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "programs": {
+      "type": "object",
+      "description": "Keyed by the path of the executable in the repository.",
+      "additionalProperties": {
+        "$ref": "#/$defs/program"
+      }
+    }
+  },
+  "$defs": {
+    "digest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "program": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "executable",
+        "sources",
+        "gotos"
+      ],
+      "dependentRequired": {
+        "assembly": [
+          "approved"
+        ]
+      },
+      "properties": {
+        "executable": {
+          "$ref": "#/$defs/digest",
+          "description": "The rebuilt executable. It has to match."
+        },
+        "sources": {
+          "$ref": "#/$defs/digest",
+          "description": "The compiled sources. A change is reported, and does not fail."
+        },
+        "gotos": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "A ratchet. Never raise it."
+        },
+        "assembly": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Assembly lines left, as a ratchet. Absent for pure Pascal."
+        },
+        "approved": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Who approved the assembly that is left, and why."
+        }
+      }
+    }
+  }
+}

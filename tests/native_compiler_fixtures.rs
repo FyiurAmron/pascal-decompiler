@@ -29,7 +29,7 @@ fn analyse_progress_is_opt_in() {
         return;
     }
     let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "analyse_progress_is_opt_in", "--nocapture"])
+        .args(["--exact", "native_compiler_fixtures::analyse_progress_is_opt_in", "--nocapture"])
         .env(CHILD, "1")
         .output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));

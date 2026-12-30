@@ -1,6 +1,3 @@
-#[path = "native_helpers/otchlan.rs"]
-mod otchlan;
-
 fn verify_otchlan(raw: &[u8], filename: &str, main_file: &str) -> tpdecomp_rs::bundle_link::VerifiedReconstruction {
     use std::path::Path;
     use tpdecomp_rs::bundle_link::{verify_reconstruction, BundleToolchain};
@@ -30,15 +27,6 @@ fn otchlan_cracked_bundle_is_byte_perfect() {
     assert!(rebuilt.report.verified);
     let linked = rebuilt.outcome.unwrap_or_else(|failure| panic!("{}", failure.error));
     assert_eq!(linked.link.executable.as_slice(), raw);
-}
-
-#[test]
-#[ignore = "requires the installed Turbo Pascal 7.01 compiler and a DOS emulator"]
-fn compiles_raw_otchlan_bundle() {
-    let raw = include_bytes!("../corpus/OTCHLAN.EXE");
-    let rebuilt = verify_otchlan(raw, "OTCHLAN.EXE", "OTCHLAN.PAS");
-    let linked = rebuilt.outcome.unwrap_or_else(|failure| panic!("{}", failure.error));
-    otchlan::assert_otchlan(&linked.link.executable, &linked.files);
 }
 
 mod crt {
@@ -236,13 +224,6 @@ mod crt {
         let main_row = rows.iter().find(|row| row.filename == "OTCHLAN.PAS").unwrap();
         assert_eq!(main_row.content_diffs, Some(0));
 
-        let main = &direct.sources["OTCHLAN"];
-        assert!(direct.sources["TPD0D57"].contains("function P66A7(A0: Word): Word;"));
-        assert_eq!(main.split(";\n").filter(|text| text.contains("P66A7(") && text.contains(":=")).count(), 22);
-        assert!(main.contains("G5888 := P66A7(2) + 16;"));
-        assert!(main.contains("G58A8 := G58A8 - P66A7(100);"));
-        assert_eq!(main.matches("G58A8 := 1000;").count(), 2);
-
         let mut segments: Vec<_> = map.segments.iter().collect();
         segments.sort_unstable_by_key(|(&paragraph, _)| paragraph);
         let order: Vec<_> = segments.iter().map(|(_, name)| name.as_str()).collect();
@@ -294,31 +275,6 @@ mod crt {
     #[test]
     #[ignore = "requires Turbo Pascal 7.01 and a DOS emulator"]
     fn otchlan_per_owner_13ed_links() {
-        let sources = &build().bundle.sources;
-        assert!(!sources.contains_key("TPDLOW.PAS"));
-        let guest = &sources["TPD13ED.PAS"];
-        assert!(!guest.contains("Full reconstruction parked"));
-        assert!(guest.contains("procedure TPDR13ED(A0: Boolean; A1: string);"));
-        assert!(!guest.contains("P3A1E"));
-        assert!(!guest.lines().any(|line| line == "G5A02: Text;"));
-        assert!(guest.contains("WriteLn('"));
-
-        let host = &sources["TPD0D57.PAS"];
-        assert!(!host.contains("Full reconstruction parked"));
-        assert!(host.contains("function P6877(A0: string; A1: string): Word;"));
-        assert!(host.contains("G16E2: array[1..50] of T16E2; { ds:16E2h }"));
-        assert!(!host.contains("G174A: string[100]; { ds:174Ah }"));
-        // Both are arguments for `var` parameters of type Word in P63F9.
-        assert!(host.contains("G5870: Word; { ds:5870h }"));
-        assert!(host.contains("G586E: Word; { ds:586Eh }"));
-        assert!(host.contains("RandSeed := ") && !host.contains("absolute System.RandSeed"));
-
-        let guest = &sources["TPD17C6.PAS"];
-        assert!(!guest.contains("Full reconstruction parked"));
-        assert!(!guest.contains("absolute $"));
-        assert!(!guest.contains("{$L TPD17C6.OBJ}"));
-        assert!(guest.contains("K005E[G5870]"));
-
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         assert_eq!(tpdecomp_rs::emu::exe_compiler_at(root, RAW).unwrap().0, "7.01");
         let verified = verified_link();

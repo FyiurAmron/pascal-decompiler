@@ -1,0 +1,69 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Checks of reconstructed Pascal sources, run by tests/source_checks.rs",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["$schema", "checks"],
+  "properties": {
+    "$schema": { "type": "string" },
+    "programs": { "$ref": "#/$defs/programs" },
+    "checks": { "type": "array", "items": { "$ref": "#/$defs/check" } }
+  },
+  "$defs": {
+    "texts": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+    "counts": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 } },
+    "programs": {
+      "description": "Executables to reconstruct, relative to the repository. A check without its own list uses that of the document.",
+      "$ref": "#/$defs/texts"
+    },
+    "check": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "description": "What the check proves. Checks of one subject share a name." },
+        "note": { "type": "string", "minLength": 1 },
+        "programs": { "$ref": "#/$defs/programs" },
+        "route": {
+          "description": "How to reconstruct the program. The default is unlinked.",
+          "enum": ["unlinked", "without_siblings", "prefix_trial", "default_policy", "ledger"]
+        },
+        "source": { "type": "string", "minLength": 1, "description": "Source file that the text fields read, or * for each of them." },
+        "within": {
+          "description": "Steps that narrow the source, in order. A marker that is not found fails the check.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "minProperties": 1,
+            "maxProperties": 1,
+            "additionalProperties": false,
+            "properties": {
+              "after": { "type": "string" },
+              "before": { "type": "string" },
+              "after_last": { "type": "string" },
+              "before_last": { "type": "string" }
+            }
+          }
+        },
+        "contains": { "$ref": "#/$defs/texts" },
+        "absent": { "$ref": "#/$defs/texts" },
+        "counts": { "$ref": "#/$defs/counts", "description": "Exact number of occurrences." },
+        "lines": { "$ref": "#/$defs/texts", "description": "Whole lines, without indentation." },
+        "absent_lines": { "$ref": "#/$defs/texts" },
+        "line_counts": { "$ref": "#/$defs/counts" },
+        "lines_in_order": { "$ref": "#/$defs/texts" },
+        "patterns": { "$ref": "#/$defs/texts", "description": "Regular expressions of the Rust regex crate." },
+        "absent_patterns": { "$ref": "#/$defs/texts" },
+        "pattern_counts": { "$ref": "#/$defs/counts" },
+        "starts_with": { "$ref": "#/$defs/texts" },
+        "ends_with": { "$ref": "#/$defs/texts", "description": "Blank space at the end does not count." },
+        "files": { "$ref": "#/$defs/texts", "description": "Sources or binaries that the project has." },
+        "absent_files": { "$ref": "#/$defs/texts" },
+        "spans": { "$ref": "#/$defs/counts", "description": "Procedures of each unit. All of them convert." },
+        "gotos": { "$ref": "#/$defs/counts", "description": "Gotos of each source. A source without an entry has none. Never raise a count." },
+        "assembly": { "$ref": "#/$defs/counts", "description": "Assembly lines of each source. A source without an entry has none. Never raise a count." }
+      }
+    }
+  }
+}

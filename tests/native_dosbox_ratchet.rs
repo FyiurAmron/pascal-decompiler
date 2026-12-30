@@ -8,16 +8,8 @@ use tpdecomp_rs::exe_bundle::{main_program_file, reconstruct_exe_bundle_for_link
 use tpdecomp_rs::report::bundle_table;
 use tpdecomp_rs::toolchain::system_symbols_at;
 
-#[path = "native_helpers/otchlan.rs"]
-mod otchlan;
-
 // Every size and masked-difference cap is zero.
 const LINK_RATCHET: &[(&str, &str)] = &[
-    ("BOMBKI.EXE", "BOMBKI.PAS"),
-    ("BOMBKI.EXE", "TPD0F5D.PAS"),
-    ("BOMBKI.EXE", "TPD129D.PAS"),
-    ("BOMBKI.EXE", "TPD1BC4.PAS"),
-    ("BOMBKI.EXE", "_TPD1C0F.PAS"),
     ("DIGIWARR.EXE", "DIGIWARR.PAS"),
     ("DIGIWARR.EXE", "TPD0176.PAS"),
     ("DIGIWARR.EXE", "TPD0BB0.PAS"),
@@ -34,7 +26,7 @@ fn link_ratchet_only_improves() {
     // Exercise defaults even if the caller runs opt-in splice experiments.
     if std::env::var_os("TPDECOMP_MAIN_PROCS_AS_UNITS").is_some() {
         let child = Command::new(std::env::current_exe().unwrap())
-            .args(["--ignored", "--exact", "link_ratchet_only_improves"])
+            .args(["--ignored", "--exact", "native_dosbox_ratchet::link_ratchet_only_improves"])
             .env_remove("TPDECOMP_MAIN_PROCS_AS_UNITS")
             .output().unwrap();
         assert!(child.status.success(), "{}\n{}",
@@ -47,9 +39,7 @@ fn link_ratchet_only_improves() {
     std::fs::create_dir_all(&work_root).unwrap();
     let symbols = system_symbols_at(root);
     let mut seen = HashSet::new();
-    let inputs: [(&str, &[u8], &str); 3] = [
-        ("OTCHLAN.EXE", include_bytes!("../corpus/OTCHLAN.EXE"), "7.01"),
-        ("BOMBKI.EXE", include_bytes!("../corpus/BOMBKI/BOMBKI.EXE"), "7.01"),
+    let inputs: [(&str, &[u8], &str); 1] = [
         ("DIGIWARR.EXE", include_bytes!("../corpus/DIGIWARR.EXE"), "7.0"),
     ];
     for (filename, raw, expected_version) in inputs {
@@ -66,10 +56,6 @@ fn link_ratchet_only_improves() {
         let linked = rebuilt.outcome.unwrap_or_else(|failure| panic!("{filename}: {}", failure.error));
         let report = rebuilt.report;
         assert!(report.verified, "{filename}: {:?}", report.escalated);
-        if filename == "OTCHLAN.EXE" {
-            otchlan::assert_otchlan(&linked.link.executable, &linked.files);
-            continue;
-        }
         if filename == "DIGIWARR.EXE" {
             assert_eq!(linked.link.executable.as_slice(), raw);
             assert_eq!(report.rounds, 1);

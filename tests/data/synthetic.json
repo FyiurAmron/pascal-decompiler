@@ -1,0 +1,219 @@
+{
+  "$schema": "source-checks.schema.json",
+  "checks": [
+    {
+      "name": "synthetic_statements_match_their_sources",
+      "note": "Input and Output belong to System. M42 declares a file of its own. An assembler procedure has no frame.",
+      "programs": [
+        "corpus/synthetic/small/M40.EXE"
+      ],
+      "source": "M40.PAS",
+      "lines_in_order": [
+        "procedure P0000; assembler;",
+        "P0000;"
+      ],
+      "absent": [
+        "Input",
+        ": Text;"
+      ]
+    },
+    {
+      "name": "main_calls_unit_procedures_by_their_headers",
+      "note": "`IOp('x'); A := Cnt('y'); Swp(A, B)` in the main block of A8.",
+      "programs": [
+        "corpus/synthetic/large/7.0d/A8.EXE"
+      ],
+      "source": "A8.PAS",
+      "lines": [
+        "P0000('x');",
+        "G0052 := P0053('y');",
+        "P00B3(G0052, G0054);"
+      ]
+    },
+    {
+      "name": "a_unit_text_that_is_only_opened_and_closed_is_declared",
+      "note": "`Assign(T, N); Reset(T); if IOResult <> 0 then Exit; Close(T)` in unit CU.",
+      "programs": [
+        "corpus/synthetic/large/7.0d/A8.EXE"
+      ],
+      "source": "TPD002A.PAS",
+      "lines": [
+        "G00A2: Text; { ds:00A2h }",
+        "Assign(G00A2, A0);",
+        "Reset(G00A2);",
+        "if IOResult <> 0 then Exit;",
+        "Close(G00A2);"
+      ]
+    },
+    {
+      "name": "unit_function_compares_two_integer_parameters",
+      "note": "`if A > B then Mx := A else Mx := B` in unit CU.",
+      "programs": [
+        "corpus/synthetic/large/7.0d/A8.EXE"
+      ],
+      "source": "TPD002A.PAS",
+      "lines": [
+        "function P00DD(A0: Integer; A1: Integer): Word;",
+        "if A0 > A1 then P00DD := A0 else P00DD := A1;"
+      ]
+    },
+    {
+      "name": "main_sums_two_unit_function_results",
+      "note": "`A := Cnt('y'); X1 := Mx(A, B) + Mx(B, 3)`: TPC calls the right operand first.",
+      "programs": [
+        "corpus/synthetic/large/7.0d/A8.EXE"
+      ],
+      "source": "A8.PAS",
+      "lines": [
+        "G0052 := P0053('y');",
+        "G00A0 := P00DD(G0052, G0054) + P00DD(G0054, 3);"
+      ]
+    },
+    {
+      "name": "byte_for_loops_run_between_value_parameters",
+      "note": "`for I := X1 to X2 do` with Byte value parameters for both bounds.",
+      "programs": [
+        "corpus/synthetic/large/7.0r/A4.EXE"
+      ],
+      "source": "A4.PAS",
+      "lines": [
+        "for L1 := A0 to A2 do begin",
+        "for L1 := A1 to A3 do begin"
+      ]
+    },
+    {
+      "name": "main_calls_dos_with_var_and_record_arguments",
+      "note": "`R.AH := 9; Intr($21, R); GetDate(Y, M, D, Q); FindFirst('*.*', AnyFile, S)` with `R: Registers` and `S: SearchRec` from the interface of Dos.",
+      "programs": [
+        "corpus/synthetic/large/7.0d/A8.EXE"
+      ],
+      "source": "A8.PAS",
+      "lines": [
+        "G0056: Registers; { ds:0056h }",
+        "G0072: SearchRec; { ds:0072h }",
+        "G0056.AH := 9;",
+        "Intr(33, G0056);",
+        "GetDate(G006A, G006C, G006E, G0070);",
+        "FindFirst('*.*', 63, G0072);",
+        "WriteLn(G0072.Name);",
+        "FindNext(G0072);"
+      ]
+    },
+    {
+      "name": "unit_variables_start_after_the_alignment_byte",
+      "note": "The program ends its variables at ds:0052h. TPC starts those of the unit at an even address, so a declared gap at ds:0053h moves them.",
+      "programs": [
+        "corpus/synthetic/probes/7.01/P244.EXE"
+      ],
+      "source": "TPD0003.PAS",
+      "absent": [
+        "F0053"
+      ],
+      "contains": [
+        "  G0054: "
+      ]
+    },
+    {
+      "name": "a_program_without_variables_leaves_system_files_at_the_base",
+      "note": "System's Input starts at the first variable address, so the operand 100h lies inside it. A declared variable would move the file.",
+      "programs": [
+        "corpus/synthetic/probes/7.0/P166.EXE"
+      ],
+      "source": "P166.PAS",
+      "absent": [
+        "\nvar\n"
+      ],
+      "contains": [
+        "    mov ax, word ptr [100h]\n"
+      ]
+    },
+    {
+      "name": "a_segment_load_names_a_routine_of_its_unit",
+      "note": "Data bytes in place of `mov dx, seg P0021` lose the relocation.",
+      "programs": [
+        "corpus/synthetic/probes/7.01/P106.EXE"
+      ],
+      "source": "P106.PAS",
+      "counts": {
+        "    mov dx, seg P0021\n": 2
+      }
+    },
+    {
+      "name": "unit_functions_with_a_string_copy_return_longint",
+      "note": "The copy of the value parameter lies below the four result bytes.",
+      "programs": [
+        "corpus/synthetic/probes/7.01/P087.EXE"
+      ],
+      "source": "TPD000A.PAS",
+      "contains": [
+        "function P007E(A0: string): LongInt;"
+      ]
+    },
+    {
+      "name": "a_far_call_in_its_own_unit_stays_in_assembly",
+      "note": "TPC writes the Pascal call `P0000;` as `push cs` and a near call.",
+      "programs": [
+        "corpus/synthetic/probes/7.01/P267.EXE"
+      ],
+      "source": "TPD0003.PAS",
+      "contains": [
+        "    call P0000\n"
+      ],
+      "absent": [
+        "  P0000;\n"
+      ]
+    },
+    {
+      "name": "emulator_interrupts_become_coprocessor_instructions",
+      "programs": [
+        "corpus/synthetic/probes/7.0/P165.EXE"
+      ],
+      "source": "P165.PAS",
+      "contains": [
+        "program P165;\n{$N+}\n",
+        "    fadd qword ptr [bx + si]\n"
+      ]
+    },
+    {
+      "name": "a_short_unit_with_padding_is_not_a_filler",
+      "note": "The second unit has 17 bytes of code in two paragraphs.",
+      "programs": [
+        "corpus/synthetic/probes/7.01/P094.EXE"
+      ],
+      "source": "P094.PAS",
+      "contains": [
+        "uses TPD0006, TPD0004, TPD0003;\n"
+      ]
+    },
+    {
+      "name": "a_unit_owns_the_variables_that_the_program_does_not_name",
+      "programs": [
+        "corpus/synthetic/probes/7.01/P002.EXE"
+      ],
+      "source": "TPD0003.PAS",
+      "contains": [
+        "    mov ax, word ptr F0052[di - 2]\n"
+      ]
+    },
+    {
+      "name": "either_order_of_matchers_serves_every_version",
+      "note": "Each body takes the order of matchers that leaves less assembly, not the one that suits most programs of its compiler.",
+      "programs": [
+        "corpus/synthetic/probes/5.5/P303.EXE"
+      ],
+      "assembly": {
+        "P303.PAS": 16
+      }
+    },
+    {
+      "name": "either_order_of_matchers_serves_every_version",
+      "note": "Each body takes the order of matchers that leaves less assembly, not the one that suits most programs of its compiler.",
+      "programs": [
+        "corpus/synthetic/probes/7.01/P029.EXE"
+      ],
+      "assembly": {
+        "TPD0003.PAS": 36
+      }
+    }
+  ]
+}

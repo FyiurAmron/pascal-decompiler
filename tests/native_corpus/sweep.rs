@@ -18,7 +18,7 @@ macro_rules! sweeps {
         $(
             #[test]
             fn $name() {
-                crate::fixture().check(stringify!($name), $minimum, $configuration, $matcher);
+                fixture().check(stringify!($name), $minimum, $configuration, $matcher);
             }
         )+
     };

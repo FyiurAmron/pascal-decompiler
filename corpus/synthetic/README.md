@@ -22,4 +22,6 @@ compiler version and an option letter: `d` for defaults, `g` for `{$G+}`,
 `s` for `{$S-}`, `r` for `{$R+,Q+}`. The directives go before a program
 heading and after a unit heading.
 
-`tests/native_synthetic.rs` and `tests/native_corpus/synthetic.py` use these files.
+`tests/dev/synthetic.rs` and `tests/native_corpus/synthetic.py` use these files.
+Each 7.x program is either open in `tests/native_corpus/synthetic_link.json` or
+complete in `tests/data/complete.json`.

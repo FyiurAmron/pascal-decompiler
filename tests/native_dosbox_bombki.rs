@@ -27,14 +27,6 @@ fn linked_named_bombki() -> &'static tpdecomp_rs::bundle_link::VerifiedBundleLin
     &LINK
 }
 
-#[test]
-#[ignore = "requires the installed Turbo Pascal 7.01 compiler and a DOS emulator"]
-fn bombki_tpu_names_stay_byte_perfect() {
-    let linked = linked_named_bombki();
-    assert!(linked.verification.byte_exact);
-    assert_eq!(linked.link.executable.as_slice(), include_bytes!("../corpus/BOMBKI/BOMBKI.EXE"));
-}
-
 #[cfg(unix)]
 #[test]
 #[ignore = "requires the installed Turbo Pascal compiler and a DOS emulator"]

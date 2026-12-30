@@ -52,6 +52,23 @@ concrete offsets, paragraphs, or segments belong in `tests/`
 and `build/tmp/` probes. Branching stays on structural properties, so
 every application takes the same code paths.
 
+## Expected output
+
+A corpus program is complete when it is pure Pascal, or when a human
+approved the assembly that is left. Mark it in `tests/data/complete.json`.
+Only these values are checked:
+
+- the digest of the rebuilt executable, which has to match,
+- the numbers of gotos and assembly lines, which may only shrink,
+- the digest of the sources, whose change is reported but does not fail.
+
+Do not pin the text of a complete program. Pins of declarations and
+statements are for programs with work left. They belong in the other files
+of `tests/data/`, and go away once the program is complete.
+
+New tests start in `tests/dev/` and move to `tests/` when their feature is
+finished.
+
 ## Probes
 
 A probe is a throwaway script that compiles small Pascal programs to
