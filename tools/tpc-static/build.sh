@@ -3,9 +3,24 @@
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
-if [[ $# != 2 || -z $2 ]]; then
-    echo "usage: $0 TPC.EXE OUTPUT" >&2
+usage() {
+    echo "usage: $0 5.0|5.5|7.0|7.01" >&2
+    echo "       $0 TPC.EXE OUTPUT" >&2
     exit 2
+}
+install_dir=
+if [[ $# == 1 ]]; then
+    # Install beside the compiler, where tpdecomp looks for the runner.
+    case "$1" in
+        5.0) install_dir="${TP50_DIR:-$root/tools/tp50}" ;;
+        5.5) install_dir="${TP55_DIR:-$root/tools/tp55}" ;;
+        7.0) install_dir="${TP70_DIR:-$root/tools/tp70}" ;;
+        7.01) install_dir="${TP701_DIR:-$root/tools/tp701}" ;;
+        *) usage ;;
+    esac
+    set -- "$install_dir/TPC.EXE" "$root/build/tmp/tpc-static/${1//./}/tpc"
+elif [[ $# != 2 || -z $2 ]]; then
+    usage
 fi
 if [[ ! -f $1 || ! -r $1 ]]; then
     echo "Missing compiler: $1" >&2
@@ -66,4 +81,11 @@ if [[ -e $out.gen ]]; then
 fi
 mv -T "$work/gen" "$out.gen"
 mv -T "$work/runner" "$out"
+if [[ -n $install_dir ]]; then
+    # Replace the record last, so it never names another runner.
+    rm -f "$install_dir/tpc.sha256"
+    install -m755 "$out" "$install_dir/tpc"
+    sha256sum < "$exe" | cut -d' ' -f1 > "$install_dir/tpc.sha256"
+    out="$install_dir/tpc"
+fi
 echo "$out"

@@ -13846,6 +13846,10 @@ at (8, 0) and (25, 0) throughout and are omitted.
 - 2026-12-30 CI on GitHub failed because 15 default tests need the stock units
   of TPC 7.0 and 7.01. The workflow extracts both compilers from the disks in
   `tools` now; a clean clone passes with them.
+- 2026-12-30 Native TPC runners live beside their `TPC.EXE`, where
+  `tools/tpc-static/build.sh VERSION` installs them. `TPDECOMP_STATIC_DIR`
+  only overrides that place. The runner is not staged with the compiler,
+  since the batch lines call `tpc`.
 - 2026-12-27 Squashed history: entries of this date for DIGIWARR.EXE
   and BUBBLE.EXE name the squashed commit that contains each measured change.
   Their figures were measured on the original commits, so a checkout of

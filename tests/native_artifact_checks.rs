@@ -290,10 +290,10 @@ fn native_tpc_dispatch_checks_each_compiler_image() {
         fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
     };
     executable("emu2", b"#!/bin/sh\nprintf %s \"$*\" > HELLO.EXE\n");
-    let run = |case: &str, force: &str| {
+    let run_in = |runners: &str, case: &str, force: &str| {
         let out = Command::new(std::env::current_exe().unwrap()).current_dir(&scratch.0)
             .args(["--exact", "native_tpc_dispatch_checks_each_compiler_image"])
-            .env(CHILD, case).env("TPDECOMP_STATIC_DIR", &scratch.0).env("TPDECOMP_EMU", force)
+            .env(CHILD, case).env("TPDECOMP_STATIC_DIR", runners).env("TPDECOMP_EMU", force)
             .env("EMU2_DIR", if case == "no backend" { scratch.0.join("missing") } else { scratch.0.clone() })
             .env("PATH", &scratch.0).output().unwrap();
         assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
@@ -302,10 +302,25 @@ fn native_tpc_dispatch_checks_each_compiler_image() {
             assert!(String::from_utf8_lossy(&out.stderr).contains("native fault"));
         }
     };
+    // The runner must not reach the work directory as the DOS program `tpc`.
+    let native = b"#!/bin/sh\n[ \"$TPC_DIR\" = \"$PWD\" ] && [ ! -e tpc ] || exit 125\nprintf %s \"$*\" > HELLO.EXE\n";
+    executable("compiler/tpc", native);
+    let beside = scratch.write("compiler/tpc.sha256", digest.as_bytes());
+    run_in("", "native", "");
+    run_in("", "native", "static");
+    run_in("", "override", "emu2");
+    // The variable replaces the runner beside the compiler.
+    run_in("empty", "fallback", "");
+    run_in("empty", "forced mismatch", "static");
+    fs::write(beside, "mismatch").unwrap();
+    run_in("", "fallback", "");
+    run_in("", "forced mismatch", "static");
+
+    let overriding = scratch.0.to_str().unwrap().to_owned();
+    let run = |case: &str, force: &str| run_in(&overriding, case, force);
     for version in ["55", "70", "701"] {
         fs::create_dir(scratch.0.join(version)).unwrap();
-        executable(&format!("{version}/tpc"),
-            b"#!/bin/sh\n[ \"$TPC_DIR\" = \"$PWD\" ] || exit 125\nprintf %s \"$*\" > HELLO.EXE\n");
+        executable(&format!("{version}/tpc"), native);
         let record = scratch.write(&format!("{version}/tpc.sha256"), digest.as_bytes());
         run("native", "");
         run("override", "emu2");
@@ -641,7 +656,7 @@ fn cli_clusters_and_prefixes_keep_the_single_file_encoding() {
     unit[67..74].copy_from_slice(b"\x06\xc9toile");
     let input = scratch.write("symbol.TPU", &unit);
     let run = |options: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_tpdecomp")).env("EMU2_DIR", &scratch.0).env("PATH", &scratch.0)
+        Command::new(env!("CARGO_BIN_EXE_tpdecomp")).env("EMU2_DIR", &scratch.0).env("TPDECOMP_STATIC_DIR", &scratch.0).env("PATH", &scratch.0)
             .arg(&input).args(options).output().unwrap()
     };
     assert_eq!(run(&["--det"]).stdout, run(&["-d"]).stdout);
@@ -661,7 +676,7 @@ fn exe_project_preserves_unicode_provenance_without_a_backend() {
     let input = scratch.write("\u{17b}aba.EXE", include_bytes!("fixtures/tp70/EMPTY.EXE"));
     let directory = scratch.0.join("project");
     let result = Command::new(env!("CARGO_BIN_EXE_tpdecomp"))
-        .env("EMU2_DIR", &scratch.0).env("PATH", &scratch.0).arg(&input).args(["-vn", "-p"]).arg(&directory).output().unwrap();
+        .env("EMU2_DIR", &scratch.0).env("TPDECOMP_STATIC_DIR", &scratch.0).env("PATH", &scratch.0).arg(&input).args(["-vn", "-p"]).arg(&directory).output().unwrap();
     let log = String::from_utf8_lossy(&result.stderr);
     assert!(result.status.success(), "{log}");
     assert!(log.contains("ledger skipped: no Turbo Pascal toolchain or compiler backend"), "{log}");
@@ -907,7 +922,7 @@ fn cli_project_dir_is_shorthand_for_tpu() {
         unit[offset] = 96;
     }
     let project = |input: &Path| {
-        tpu_cli(&scratch, input).env("EMU2_DIR", &scratch.0).env("PATH", &scratch.0).args(["-m", "--no-solve"]).output().unwrap()
+        tpu_cli(&scratch, input).env("EMU2_DIR", &scratch.0).env("TPDECOMP_STATIC_DIR", &scratch.0).env("PATH", &scratch.0).args(["-m", "--no-solve"]).output().unwrap()
     };
     for (filename, name) in [("1-test-long.TPU", "U1_test_"), ("123456789.TPU", "U1234567")] {
         let result = project(&scratch.write(filename, &unit));

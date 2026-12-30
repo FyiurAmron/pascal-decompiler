@@ -138,22 +138,22 @@ and `tools/fetch_tp55.sh` to set up the compilers. To use existing compiler
 directories, set `TP70_DIR`, `TP701_DIR`, `TP55_DIR` or `TP50_DIR`.
 The TP 5.0 compiler is in `tools/tp50`.
 
-To use native TPC runners built separately with `stado`, set
-`TPDECOMP_STATIC_DIR` to a trusted directory. Use subdirectories `50`, `55`,
-`70` and `701` for the versions you have. Each contains the executable
-`tpc` and a `tpc.sha256` file holding the SHA-256 of the original `TPC.EXE`
-used to generate that runner. For example, after building the 7.01 runner
-from the checkout's compiler:
+Native Linux builds of the compilers need no emulator. With GCC 15+ or
+Clang, build one for each compiler that you have:
 
 ```sh
-export TPDECOMP_STATIC_DIR="$HOME/.local/share/tpdecomp/runners"
-install -Dm755 /path/to/generated/tpc "$TPDECOMP_STATIC_DIR/701/tpc"
-sha256sum tools/tp701/TPC.EXE | cut -d' ' -f1 > "$TPDECOMP_STATIC_DIR/701/tpc.sha256"
+cargo fetch --locked --manifest-path tools/tpc-static/Cargo.toml
+for version in 5.0 5.5 7.0 7.01; do tools/tpc-static/build.sh $version; done
 ```
 
-The digest checks compiler compatibility. Only install runners you trust.
-Keep the original compiler and library available for staging. The CLI
-prefers a matching runner and otherwise tries these emulators in order:
+This puts the runner `tpc` and `tpc.sha256`, the SHA-256 of the translated
+`TPC.EXE`, beside that `TPC.EXE`. A runner is only used while the digest
+matches, so rebuild it after replacing the compiler. Set
+`TPDECOMP_STATIC_DIR` only to use other runners instead: it names a
+directory with the same two files in `50`, `55`, `70` and `701`.
+
+The CLI prefers a matching runner and otherwise tries these emulators in
+order:
 
 1. emu2: run `tools/fetch_emu2.sh` to build it into `tools/emu2`, put it on
    the PATH or set `EMU2_DIR`. It starts fastest.

@@ -5,7 +5,7 @@ Build one Linux x86-64 executable per local DOS Turbo Pascal compiler image
 `tools/tpc-aot`. That hybrid runner executes inside emu2 and can fall back to
 its CPU interpreter. Here the executable links only the generated C and the
 native runtime with the host C library. It has no runtime decoder, interpreter
-or JIT. Building it does not change tpdecomp's compiler selection.
+or JIT. tpdecomp prefers a runner installed beside its `TPC.EXE`.
 
 ## Build and run
 
@@ -14,9 +14,13 @@ enforced `musttail` support. `build.sh` tries Clang first and uses GCC if
 Clang is absent. Set `CC=gcc` to select GCC 15+ explicitly. The build probes
 tail-call support because ordinary calls could exhaust the host stack.
 
-From the repository root, supply your own `TPC.EXE` and matching `TURBO.TPL`.
+`build.sh VERSION` (5.0, 5.5, 7.0 or 7.01) builds the runner under
+`build/tmp/tpc-static` and installs it with its `tpc.sha256` beside the
+`TPC.EXE` in `tools/tp50`, `tools/tp55`, `tools/tp70` or `tools/tp701`, or
+in `TP50_DIR`, `TP55_DIR`, `TP70_DIR` or `TP701_DIR`. For a separate output,
+from the repository root, supply your own `TPC.EXE` and matching `TURBO.TPL`.
 Fetch dependencies once if needed; the build itself uses locked, offline
-Cargo. The command is `build.sh TPC.EXE OUTPUT`:
+Cargo. This form is `build.sh TPC.EXE OUTPUT` and installs nothing:
 
 ```sh
 tool=tools/tpc-static

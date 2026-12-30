@@ -224,30 +224,35 @@ enum Backend {
     Dosemu,
 }
 
-/// Only look in a runner directory explicitly trusted by the user. The
-/// sidecar identifies the input compiler, not the native executable.
-fn static_runner(compiler: &std::path::Path) -> Option<PathBuf> {
-    let root = PathBuf::from(std::env::var_os("TPDECOMP_STATIC_DIR").filter(|s| !s.is_empty())?);
-    let digest = crate::toolchain::file_sha_at(&compiler.join("TPC.EXE")).ok()?;
-    for version in ["50", "55", "70", "701"] {
-        let path = root.join(version).join("tpc");
-        let Ok(record) = std::fs::read_to_string(path.with_extension("sha256")) else { continue };
-        if record.trim().eq_ignore_ascii_case(&digest)
-            && path.metadata().is_ok_and(|m| m.is_file() && is_executable(&m))
-        {
-            return path.canonicalize().ok();
-        }
-    }
-    None
+/// Files of a native TPC runner beside its `TPC.EXE`. The record holds the
+/// SHA-256 of the compiler image that the runner was generated from.
+const RUNNER: &str = "tpc";
+const RUNNER_RECORD: &str = "tpc.sha256";
+
+/// Find the native runner of a compiler image. It lies in the compiler
+/// directory, or in a version directory of `TPDECOMP_STATIC_DIR` if set.
+fn static_runner(compiler: &std::path::Path, image: &std::path::Path) -> Option<PathBuf> {
+    let directories = match std::env::var_os("TPDECOMP_STATIC_DIR").filter(|dir| !dir.is_empty()) {
+        Some(root) => ["50", "55", "70", "701"].iter().map(|version| PathBuf::from(&root).join(version)).collect(),
+        None => vec![compiler.to_path_buf()],
+    };
+    let digest = crate::toolchain::file_sha_at(image).ok()?;
+    directories.into_iter().find_map(|directory| {
+        let record = std::fs::read_to_string(directory.join(RUNNER_RECORD)).ok()?;
+        let path = directory.join(RUNNER);
+        let usable = record.trim().eq_ignore_ascii_case(&digest)
+            && path.metadata().is_ok_and(|m| m.is_file() && is_executable(&m));
+        if usable { path.canonicalize().ok() } else { None }
+    })
 }
 
 /// Check the selected image before offering verification. Recheck the
 /// staged copy at dispatch so a changed image cannot use a stale runner.
 pub fn backend_available(compiler: &std::path::Path) -> Result<bool, CompileError> {
-    Ok(backend(compiler)?.is_some())
+    Ok(backend(compiler, &compiler.join("TPC.EXE"))?.is_some())
 }
 
-fn backend(compiler: &std::path::Path) -> Result<Option<Backend>, CompileError> {
+fn backend(compiler: &std::path::Path, image: &std::path::Path) -> Result<Option<Backend>, CompileError> {
     let force = std::env::var("TPDECOMP_EMU")
         .unwrap_or_default()
         .trim()
@@ -256,9 +261,9 @@ fn backend(compiler: &std::path::Path) -> Result<Option<Backend>, CompileError> 
     let dosbox = || dosbox_cmd().map(|_| Backend::Dosbox);
     let dosemu = || dosemu_cmd().map(|_| Backend::Dosemu);
     Ok(match force.as_str() {
-        "" => static_runner(compiler).map(Backend::Static).or_else(emu2).or_else(dosbox).or_else(dosemu),
-        "static" => Some(Backend::Static(static_runner(compiler)
-            .ok_or_else(|| missing("no static runner matches TPC.EXE in TPDECOMP_STATIC_DIR"))?)),
+        "" => static_runner(compiler, image).map(Backend::Static).or_else(emu2).or_else(dosbox).or_else(dosemu),
+        "static" => Some(Backend::Static(static_runner(compiler, image)
+            .ok_or_else(|| missing("no static runner matches TPC.EXE"))?)),
         "emu2" => emu2(),
         "dosbox" => dosbox(),
         "dosemu" => dosemu(),
@@ -514,11 +519,12 @@ fn run_direct(
 
 fn run_session(
     check_signals: &mut CheckSignals,
+    compiler: &std::path::Path,
     work: &std::path::Path,
     lines: &[String],
     timeout: Option<i64>,
 ) -> Result<(), CompileError> {
-    match backend(work)? {
+    match backend(compiler, &work.join("TPC.EXE"))? {
         Some(Backend::Static(path)) => run_direct(check_signals, work, lines, timeout, Some(path)),
         Some(Backend::Emu2) => run_direct(check_signals, work, lines, timeout, None),
         Some(Backend::Dosemu) => run_dosemu(check_signals, work, lines, timeout),
@@ -599,7 +605,8 @@ fn stage_inputs(
     for entry in std::fs::read_dir(tp)? {
         let from = entry?.path();
         if from.is_file() {
-            if let Some(name) = from.file_name() {
+            // The batch lines call `tpc`, which must stay the DOS program.
+            if let Some(name) = from.file_name().filter(|name| *name != RUNNER && *name != RUNNER_RECORD) {
                 std::fs::copy(&from, work.join(name))?;
             }
         }
@@ -676,7 +683,7 @@ fn compile_all_checked(
     check_signals: &mut CheckSignals,
 ) -> Result<IndexMap<String, Vec<u8>>, CompileError> {
     compile_all_using(build, extra_units, |work, commands, timeout| {
-        run_session(check_signals, work, commands, timeout)
+        run_session(check_signals, build.compiler, work, commands, timeout)
     })
 }
 
@@ -836,6 +843,7 @@ fn compile_make_checked(
     let gd = if build.objects.is_some() { " /GD" } else { "" };
     run_session(
         check_signals,
+        build.compiler,
         work,
         &[format!("tpc /M{} {}.PAS > {}.LOG", gd, main, main)],
         build.timeout,

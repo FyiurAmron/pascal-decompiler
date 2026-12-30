@@ -24,7 +24,7 @@ the Pascal and assembly lines of the main program and of the units
 `inline` cannot relocate them, whether the same TPC compiles the project as
 emitted, and whether the result equals the input. The sources are compiled
 here, so neither the ledger table nor its absence matters. The compiler
-runs in the static runner of `TPDECOMP_STATIC_DIR` or in emu2.
+runs in the static runner beside it (or of `TPDECOMP_STATIC_DIR`) or in emu2.
 """
 
 from concurrent.futures import ThreadPoolExecutor
@@ -208,7 +208,8 @@ def tpc_command(compiler, number):
     if not (compiler / "TPC.EXE").exists():
         raise FileNotFoundError(f"no TPC.EXE in {compiler}")
     environment = {name: value for name, value in os.environ.items() if not name.startswith("EMU2_")}
-    runner = Path(os.environ.get("TPDECOMP_STATIC_DIR") or "/nonexistent").resolve() / number / "tpc"
+    runners = os.environ.get("TPDECOMP_STATIC_DIR")
+    runner = (Path(runners) / number if runners else compiler).resolve() / "tpc"
     record = runner.with_suffix(".sha256")
     if record.exists() and record.read_text().strip() == hashlib.sha256((compiler / "TPC.EXE").read_bytes()).hexdigest():
         return [str(runner)], environment
