@@ -2027,8 +2027,7 @@ fn compiles_pascal() {
 fn recompiles_native_pre_entry_wrappers() {
     use std::path::Path;
     use tpdecomp_rs::emu::{compile_make, compiler_units_at, verified_compiler_at, CompilerBuild};
-    use tpdecomp_rs::exe::decode_main;
-    use tpdecomp_rs::main_text::{reconstruct_main_70, reconstruct_main_70_with_bundle, MainBundleSymbols};
+    use tpdecomp_rs::main_text::reconstruct_main_70;
     use tpdecomp_rs::mz::parse_mz_bytes;
 
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -2072,41 +2071,78 @@ fn recompiles_native_pre_entry_wrappers() {
         let rebuilt = compile_make(&CompilerBuild { sources: &sources, ..build }, "NATIVE").unwrap();
         assert_eq!(original["NATIVE.EXE"], rebuilt["NATIVE.EXE"]);
     }
+}
 
-    let checked = [("NATIVE".into(), concat!(
+/// A program with a stack check in its procedure, and names for its System calls.
+fn checked_wrapper(build: tpdecomp_rs::emu::CompilerBuild<'_>) -> (Vec<u8>, String) {
+    use tpdecomp_rs::emu::{compile_make, CompilerBuild};
+    use tpdecomp_rs::main_text::{reconstruct_main_70_with_bundle, MainBundleSymbols};
+
+    let sources = [("NATIVE".into(), concat!(
         "program Native;\nprocedure Bump;\nbegin\n",
         "  asm inc ax end;\nend;\nbegin\n  Bump;\nend.\n",
     ).into())].into_iter().collect();
-    let checked = compile_make(&CompilerBuild { sources: &checked, ..build }, "NATIVE").unwrap();
-    let raw = &checked["NATIVE.EXE"];
-    let image = parse_mz_bytes(raw).unwrap();
-    let main = decode_main(&image);
+    let output = compile_make(&CompilerBuild { sources: &sources, ..build }, "NATIVE").unwrap();
+    let raw = output["NATIVE.EXE"].clone();
+    let main = tpdecomp_rs::exe::decode_main(&tpdecomp_rs::mz::parse_mz_bytes(&raw).unwrap());
     assert!(!main.pre_entry_relocs.is_empty());
-    let system = main.system_segment.unwrap();
     let scope = MainBundleSymbols {
-        uses: vec!["SystemAlias".into()],
-        code_units: [(system, ("SystemAlias".into(), "SystemBase".into()))].into_iter().collect(),
+        uses: vec!["SysAlias".into()],
+        code_units: [(main.system_segment.unwrap(), ("SysAlias".into(), "SystemBase".into()))].into_iter().collect(),
         ..Default::default()
     };
-    let source = reconstruct_main_70_with_bundle(raw, Path::new("NATIVE.EXE"), false, None, &scope).unwrap();
-    if std::env::var_os("TPDECOMP_MAIN_PROCS_AS_UNITS").as_deref() == Some(std::ffi::OsStr::new("0")) {
-        assert!(source.contains("call SystemBase + "), "{source}");
+    let source = reconstruct_main_70_with_bundle(
+        &raw, std::path::Path::new("NATIVE.EXE"), false, None, &scope,
+    ).unwrap();
+    (raw, source)
+}
+
+fn with_compiler_70(run: impl FnOnce(tpdecomp_rs::emu::CompilerBuild<'_>)) {
+    use tpdecomp_rs::emu::{compiler_units_at, verified_compiler_at, CompilerBuild};
+
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let compiler = verified_compiler_at(root, "7.0").unwrap();
+    let units = compiler_units_at(&compiler);
+    run(CompilerBuild {
+        compiler: &compiler, units: units.as_deref(), work_root: &root.join("build/tmp"),
+        sources: &Default::default(), timeout: Some(30), objects: None, mtimes: &Default::default(),
+    });
+}
+
+#[test]
+#[ignore = "requires the installed Turbo Pascal compiler and a DOS emulator"]
+fn recompiles_checked_pre_entry_procedures() {
+    use tpdecomp_rs::emu::{compile_make, CompilerBuild};
+
+    // Whole procedures let TPC regenerate the stack check.
+    with_compiler_70(|build| {
+        let (raw, source) = checked_wrapper(build);
+        assert!(source.contains("procedure P0000;\nbegin"), "{source}");
+        let sources = [
+            ("NATIVE".into(), source),
+            // DOS cuts longer names to eight characters; emu2 does not.
+            ("SYSALIAS".into(), "unit SysAlias;\ninterface\nimplementation\nend.\n".into()),
+        ].into_iter().collect();
+        let rebuilt = compile_make(&CompilerBuild { sources: &sources, ..build }, "NATIVE").unwrap();
+        assert!(rebuilt.contains_key("NATIVE.EXE"), "{}", String::from_utf8_lossy(&rebuilt["NATIVE.LOG"]));
+        assert_eq!(rebuilt["NATIVE.EXE"], raw);
+    });
+}
+
+#[test]
+#[ignore = "requires the installed Turbo Pascal compiler and a DOS emulator"]
+fn raw_pre_entry_wrappers_name_system_calls() {
+    const MODE: &str = "TPDECOMP_MAIN_PROCS_AS_UNITS";
+    if std::env::var_os(MODE).is_some_and(|mode| mode == "0") {
+        with_compiler_70(|build| {
+            let (_, source) = checked_wrapper(build);
+            assert!(source.contains("call SystemBase + "), "{source}");
+        });
         return;
     }
-
-    // Whole procedures let TPC regenerate the stack check. Verify the
-    // checked image directly, then exercise the raw symbolic wrapper too.
-    assert!(source.contains("procedure P0000;\nbegin"), "{source}");
-    let sources = [
-        ("NATIVE".into(), source),
-        ("SYSTEMAL".into(), "unit SystemAlias;\ninterface\nimplementation\nend.\n".into()),
-    ].into_iter().collect();
-    let rebuilt = compile_make(&CompilerBuild { sources: &sources, ..build }, "NATIVE").unwrap();
-    assert!(rebuilt.contains_key("NATIVE.EXE"), "{}", String::from_utf8_lossy(&rebuilt["NATIVE.LOG"]));
-    assert_eq!(rebuilt["NATIVE.EXE"], *raw);
     let result = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--ignored", "--exact", "recompiles_native_pre_entry_wrappers"])
-        .env("TPDECOMP_MAIN_PROCS_AS_UNITS", "0").output().unwrap();
+        .args(["--ignored", "--exact", "raw_pre_entry_wrappers_name_system_calls"])
+        .env(MODE, "0").output().unwrap();
     let stdout = String::from_utf8_lossy(&result.stdout);
     assert!(result.status.success() && stdout.contains("1 passed"), "{stdout}");
 }

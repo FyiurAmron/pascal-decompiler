@@ -337,7 +337,8 @@ compiled_cases!(
             assert!(at > 4);
             let differences: Vec<_> = raw.iter().zip(fresh).enumerate()
                 .filter_map(|(index, (before, after))| (before != after).then_some(index)).collect();
-            assert_eq!(differences, (at - 4..at).collect::<Vec<_>>(), "{name}");
+            // A byte of the new stamp can equal the old one.
+            assert!(differences.iter().all(|index| (at - 4..at).contains(index)), "{name}: {differences:?}");
             let tables = |bytes| {
                 let tpu = read_tpu(bytes, TpuVersion::Tp70).unwrap();
                 decode_tpu_tables(&tpu, bytes).unwrap().1

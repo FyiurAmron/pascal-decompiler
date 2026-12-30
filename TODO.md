@@ -22,12 +22,6 @@ No explanations, finished items or narration shall be placed here.
 
 ### 2. General
 
-- Make `recompiles_native_pre_entry_wrappers` find
-  `SYSTEMALIAS.TPU`.
-- Fix the opt-in `otchlan_per_owner_13ed_links`: no `G5870: Integer` in the
-  host source.
-- Let `direct_tpu_rebuild_matches_modulo_build_stamp` accept a build stamp
-  that shares a byte with the original.
 - Remove the 4,781 assembly instructions left in the probe programs.
 - Check `tools/tpc-aot` synthetic link bytes and compare whole-sweep times
   for `tools/tpc-static`, `tools/tpc-aot` and stock emu2.

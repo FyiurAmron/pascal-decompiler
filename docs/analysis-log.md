@@ -13829,6 +13829,20 @@ at (8, 0) and (25, 0) throughout and are omitted.
   The builds before and after the removal gave the same detection and the
   same unlinked project for all 524 EXE and TPU files of `corpus/` and
   `tests/fixtures/`.
+- 2026-12-30 Removed the Rust code that only served the Python bindings: argument-shape
+  checks, probe wrappers, a shared decode cache, the object IDs in `ProbeCtx`
+  and six matchers that only their tests called, with their fixture rows.
+  A check with the library made private to the binary lists the remaining
+  unused items; those are entry points and fields that the tests read.
+  Comments no longer describe functions as twins of Python ones. All 524
+  EXE, TPU and TPL inputs under `corpus` and `tests/fixtures` decompile as
+  before.
+- 2026-12-30 Three opt-in tests were wrong, not the output. `G5870` of
+  OTCHLAN.EXE is Word, since it goes to a `var` parameter of type Word in
+  P63F9. TPC under emu2 looks for `SYSTEMALIAS.TPU`, while DOSBox-X and
+  DOSEMU2 cut the name to eight characters, so the test unit is `SysAlias`
+  now. Its nested run without main procedures as units is a separate test.
+  A new build stamp may share bytes with the old one. All opt-in tests pass.
 - 2026-12-27 Squashed history: entries of this date for DIGIWARR.EXE
   and BUBBLE.EXE name the squashed commit that contains each measured change.
   Their figures were measured on the original commits, so a checkout of
@@ -16542,12 +16556,3 @@ at (8, 0) and (25, 0) throughout and are omitted.
   1,068 core tests, both differential suites, and eight DOSBox checks
   passed. DIGIWARR retained the exact link and cyan System comment;
   BOMBKI output matched in 2.62 s wall.
-
-- Removed the Rust code that only served the Python bindings: argument-shape
-  checks, probe wrappers, a shared decode cache, the object IDs in `ProbeCtx`
-  and six matchers that only their tests called, with their fixture rows.
-  A check with the library made private to the binary lists the remaining
-  unused items; those are entry points and fields that the tests read.
-  Comments no longer describe functions as twins of Python ones. All 524
-  EXE, TPU and TPL inputs under `corpus` and `tests/fixtures` decompile as
-  before.

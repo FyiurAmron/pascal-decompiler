@@ -308,7 +308,8 @@ mod crt {
         assert!(host.contains("function P6877(A0: string; A1: string): Word;"));
         assert!(host.contains("G16E2: array[1..50] of T16E2; { ds:16E2h }"));
         assert!(!host.contains("G174A: string[100]; { ds:174Ah }"));
-        assert!(host.contains("G5870: Integer; { ds:5870h }"));
+        // Both are arguments for `var` parameters of type Word in P63F9.
+        assert!(host.contains("G5870: Word; { ds:5870h }"));
         assert!(host.contains("G586E: Word; { ds:586Eh }"));
         assert!(host.contains("RandSeed := ") && !host.contains("absolute System.RandSeed"));
 
