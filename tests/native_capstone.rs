@@ -35,7 +35,7 @@ fn s6_ids_match_known_values() {
         assert_eq!((instructions[0].mnemonic.as_str(), instructions[0].id), (name, id));
         assert_eq!(pinned[name], id);
     }
-    for dead in ["db", "cbw", "cwd", "pusha", "rep", "repne", "retn", "lret", "iretd"] {
+    for dead in ["db", "cbw", "cwd", "pusha", "rep", "repne", "retn", "lret"] {
         assert!(!pinned.contains_key(dead), "{dead}");
     }
 }
@@ -166,6 +166,19 @@ fn s6_map_matches_live_capstone() {
         assert_eq!(pinned.get(name.as_str()), ids.first(), "{name}");
     }
     for (raw, name, id) in [
+        (b"\xf2\x74\xf3".as_slice(), "bnd je", 260),
+        (b"\xdf\x33".as_slice(), "fbstp", 174),
+        (b"\xda\xd7".as_slice(), "fcmovbe", 84),
+        (b"\xda\x37".as_slice(), "fidiv", 157),
+        (b"\xde\x61\xdf".as_slice(), "fisub", 724),
+        (b"\xdd\x25".as_slice(), "frstor", 203),
+        (b"\x66\xcf".as_slice(), "iretd", 249),
+        (b"\x0f\xe3\x0e\x1c\x0e".as_slice(), "pavgw", 400),
+        (b"\x0f\x0f\x0e\x0e\x0e\x0d".as_slice(), "pi2fd", 557),
+        (b"\x66\x60".as_slice(), "pushal", 611),
+        (b"\x66\xf3\xa5".as_slice(), "rep movsd", 486),
+        (b"\x66\xf3\xab".as_slice(), "rep stosd", 709),
+        (b"\x66\xab".as_slice(), "stosd", 709),
         (b"\x0f\xb2\x06\x00\x10".as_slice(), "lss", 354),
         (b"\x0f\x90\xc0".as_slice(), "seto", 670),
     ] {

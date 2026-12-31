@@ -10,6 +10,7 @@
 27	andnps
 29	andps
 30	arpl
+260	bnd je
 633	bnd ret
 49	bndldx
 53	bound
@@ -62,6 +63,8 @@
 166	enter
 15	fadd
 173	fbld
+174	fbstp
+84	fcmovbe
 87	fcmove
 95	fcmovne
 98	fcmovnu
@@ -74,12 +77,14 @@
 16	fiadd
 182	ficom
 183	ficomp
+157	fidiv
 152	fidivr
 227	fild
 505	fimul
 252	fist
 253	fistp
 251	fisttp
+724	fisub
 719	fisubr
 331	fld
 185	fldcw
@@ -88,6 +93,7 @@
 195	fnstcw
 208	fnstenv
 196	fnstsw
+203	frstor
 713	fst
 714	fstp
 723	fsub
@@ -110,6 +116,7 @@
 241	into
 242	invd
 248	iret
+249	iretd
 255	ja
 254	jae
 257	jb
@@ -192,12 +199,14 @@
 398	pand
 397	pandn
 399	pavgb
+400	pavgw
 401	pcmpeqb
 402	pcmpeqd
 403	pcmpeqw
 404	pcmpgtb
 405	pcmpgtd
 406	pcmpgtw
+557	pi2fd
 414	pinsrw
 417	pmaxsw
 418	pmaxub
@@ -239,6 +248,7 @@
 454	punpckldq
 455	punpcklwd
 609	push
+611	pushal
 610	pushaw
 612	pushf
 456	pxor
@@ -251,8 +261,10 @@
 233	rep insb
 344	rep lodsb
 485	rep movsb
+486	rep movsd
 491	rep movsw
 708	rep stosb
+709	rep stosd
 711	rep stosw
 108	repe cmpsb
 112	repe cmpsw
@@ -299,6 +311,7 @@
 704	std
 706	sti
 708	stosb
+709	stosd
 711	stosw
 715	sub
 717	subps

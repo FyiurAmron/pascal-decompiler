@@ -13919,6 +13919,10 @@ at (8, 0) and (25, 0) throughout and are omitted.
   the linked sources. The compiler test checks the actual selection.
   P020, P021, P109 and P268 still use binary application units. P317
   has no inline instructions but differs in Graph and System.
+- 2026-12-31 The live Capstone scan of the local JAZZ.EXE exposed 13
+  missing mnemonic IDs. Standalone byte samples check the mappings,
+  including `66 CF` for `iretd`. The scan includes data and does not
+  establish that the program executes these instructions.
 - 2026-12-27 Squashed history: entries of this date for DIGIWARR.EXE
   and BUBBLE.EXE name the squashed commit that contains each measured change.
   Their figures were measured on the original commits, so a checkout of
