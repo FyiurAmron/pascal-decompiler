@@ -958,6 +958,14 @@ impl Engine {
     }
 
     fn word_test(&mut self, scan: &mut Scan, insn: &MInsn) -> Option<Test> {
+        if self.ctx.protected_mode && self.system_routine(insn) == Some("str_eq") {
+            let [Slot::Address(left), Slot::Address(right)] = scan.stack.as_slice() else { return None };
+            let left = self.compose_text(left)?;
+            let right = self.compose_text(right)?;
+            scan.stack.clear();
+            scan.whole = true;
+            return Some(Test::Compare(Value::atom(left, "string"), Value::atom(right, "string")));
+        }
         if self.ctx.protected_mode && !insn.reloc && insn.raw.first() == Some(&0x26) {
             return self.far_test(scan, insn);
         }
@@ -1375,7 +1383,14 @@ impl Engine {
                     scan.address = None;
                     return Some(None);
                 }
-                let value = self.word_operand(scan, &insn.raw[1..], wide)?;
+                let value = self.word_operand(scan, &insn.raw[1..], wide).or_else(|| {
+                    // A word local can also supply just AL for a Byte argument.
+                    if !self.ctx.protected_mode || wide || !matches!(modrm, 0x46 | 0x86) {
+                        return None;
+                    }
+                    let cell = self.word_operand(scan, &insn.raw[1..], true)?;
+                    Some(Value::atom(format!("Byte({})", cell.text), "byte"))
+                })?;
                 match (modrm >> 3) & 7 {
                     0 => {
                         scan.ax = Some(value);
@@ -1431,6 +1446,9 @@ impl Engine {
                 (format!("Random({})", limit.text), "word")
             }
             "ioresult" => ("IOResult".to_owned(), "integer"),
+            name @ ("move" | "fill_char") if self.ctx.protected_mode => {
+                return self.buffer_call(scan, name).map(Some);
+            }
             name if self.ctx.protected_mode && name.starts_with("file_") => {
                 return self.file_call(scan,name).map(Some);
             }
@@ -1580,6 +1598,28 @@ mod tests {
         let stop = e.word_statement(0, false)?;
         assert_eq!(stop as usize, e.insns.len());
         Some(e.found.flats[0].1.join("\n").trim().to_owned())
+    }
+
+    #[test]
+    fn protected_buffers_preserve_argument_order_and_byte_width() {
+        let run = |code: &[u8], name: &str, pops| {
+            let mut e = engine(code, CompilerProfile::TP55);
+            e.ctx.protected_mode = true;
+            e.ctx.g_plus = true;
+            e.ctx.system_seg = Some(3);
+            e.ctx.helpers.insert(1, crate::model::HelperMirror {
+                name: name.into(), pops, framed: false, note: String::new(),
+            });
+            e.insns.last_mut()?.far_call = Some((3, 1));
+            let stop = e.word_statement(0, false)?;
+            assert_eq!(stop as usize, e.insns.len());
+            Some(e.found.flats[0].1.join("\n"))
+        };
+        let copy = b"\xbf\x00\x01\x1e\x57\xbf\x02\x01\x1e\x57\x6a\x02\x9a\x01\0\x03\0";
+        assert_eq!(run(copy, "move", 10).as_deref(), Some("  Move(G0100, G0102, 2);"));
+        let fill = b"\xbf\x00\x01\x1e\x57\x6a\x02\x6a\xff\x9a\x01\0\x03\0";
+        assert_eq!(run(fill, "fill_char", 8).as_deref(), Some("  FillChar(G0100, 2, 255);"));
+        assert_eq!(run(fill, "move", 10), None);
     }
 
     #[test]

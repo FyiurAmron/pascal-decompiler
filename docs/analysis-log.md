@@ -14080,6 +14080,20 @@ at (8, 0) and (25, 0) throughout and are omitted.
   offsets 5226, 4441 and 4201 respectively. Release tests: 2765 default
   and 170 serial opt-in passed. Synthetic --link and --tp5 unchanged.
   BOMBKI main smoke 1.505 s wall.
+- 2026-12-31 JAZZ `LIFT.TSV`: 94658 of 178172 routine-body bytes
+  (53.1%), up 2618 bytes in 45 routines. None of the 463 routines lost
+  Pascal bytes. Reading a word local through AL recovered calls with Byte
+  arguments, including 595 bytes gained at 0005:4081. At 0004:0EC4 the
+  last argument supplies both a length byte and indexed characters. A
+  caller passes a CS string literal, supporting `const A3: string`.
+  Assembly calls in the segment listings fell from 31 to 2 for 0EC4,
+  36 to 9 for `Move` and 26 to 2 for `FillChar`.
+- `tests/de.sh JAZZ.EXE -v`: 251 matching blocks, 180381 compiled bytes
+  and 6008 fragment bytes. The ledger reports 18129 Pascal and 41056
+  assembly lines (30.6%), 58 provable and 34795 unknown instructions.
+  The standalone build reproduced all 226304 bytes. The three edits to
+  `Inc`, `PortW` and `mov dx` still changed only offsets 5226, 4441 and
+  4201 respectively. BOMBKI main smoke 0.802 s wall.
 - 2026-12-27 Squashed history: entries of this date for DIGIWARR.EXE
   and BUBBLE.EXE name the squashed commit that contains each measured change.
   Their figures were measured on the original commits, so a checkout of

@@ -12,6 +12,9 @@ No explanations, finished items or narration shall be placed here.
 
 ### Borland Pascal protected mode
 
+- Raise JAZZ Pascal body coverage to 133629 bytes (75%). Trace the
+  remaining nine `Move` and two `FillChar` assembly calls, starting with
+  far buffers loaded from the stack frame.
 - Recover the remaining indexed record accesses in JAZZ 0008:2958 and
   0009:1555, including pointer reloads after conditional branches.
 - Trace the nine remaining assembly calls to 0006:3B08, the 24 to 0009:0002

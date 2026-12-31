@@ -178,6 +178,26 @@ fn interfaces(
         unit.slots = crate::exe::recover_linked_body_parameters(
             &unit.layout, &unit.bodies, &maps, &callers, &ctx.variables);
         super::parameters::recover(unit, &maps, &callers);
+        let mut literals = std::collections::BTreeSet::new();
+        for w in unit.bodies.procedures.iter().flat_map(|b| b.instructions.windows(4)) {
+            if w[3].raw.first() != Some(&0xe8) { continue; }
+            let Some(target) = w[3].branch_target else { continue };
+            if crate::const_strings::literal_at(w, 0)
+                .is_some_and(|at| unit.layout.records.iter().any(|r| r.offset == at))
+            {
+                literals.insert(target);
+            }
+        }
+        for b in &unit.bodies.procedures {
+            if !literals.contains(&b.start) || unit.layout.entries.contains_key(&b.start) { continue; }
+            let Some(slot) = unit.slots.get_mut(&b.start).and_then(|s| s.last_mut()) else { continue };
+            if slot.offset == 4 && slot.is_var && slot.size == 4 && slot.typename == "Byte"
+                && crate::const_strings::indexed_string(&b.instructions, slot.offset)
+            {
+                slot.is_var = false;
+                slot.typename = crate::const_strings::CONST_STRING.into();
+            }
+        }
         crate::exe::sign_compared_parameters(&unit.bodies, &mut unit.slots);
         for body in &mut unit.bodies.procedures {
             let key = (id, body.start);

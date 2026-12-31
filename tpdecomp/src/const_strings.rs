@@ -35,8 +35,30 @@ fn reads_length_only(body: &[MInsn], offset: i64) -> bool {
     loads > 0
 }
 
+/// A read-only short string accessed both at index zero and through
+/// an index in AX. Require a caller to pass a known string from CS.
+pub(crate) fn indexed_string(body: &[MInsn], offset: i64) -> bool {
+    let (mut length, mut indexed) = (false, false);
+    for (i, insn) in body.iter().enumerate() {
+        let operands = crate::param_recovery::parameter_operands(insn);
+        if !operands.iter().any(|&(at, _)| (offset..offset + 4).contains(&at)) {
+            continue;
+        }
+        if insn.mnemonic != "les" || operands != [(offset, 4)] { return false; }
+        let read = |j| body.get(j).is_some_and(|v: &MInsn| v.raw == [0x26, 0x8a, 0x05] && !v.reloc);
+        if read(i + 1) {
+            length = true;
+        } else if body.get(i + 1).is_some_and(|v| v.raw == [3, 0xf8]) && read(i + 2) {
+            indexed = true;
+        } else {
+            return false;
+        }
+    }
+    length && indexed
+}
+
 /// The code offset of a literal pushed as a far pointer at `pos`.
-fn literal_at(stream: &[MInsn], pos: usize) -> Option<i64> {
+pub(crate) fn literal_at(stream: &[MInsn], pos: usize) -> Option<i64> {
     let [load, segment, offset, ..] = stream.get(pos..)? else { return None };
     let &[0xbf, low, high] = load.raw.as_slice() else { return None };
     (segment.raw == [0x0e] && offset.raw == [0x57] && !load.reloc)
@@ -90,6 +112,16 @@ pub fn retype(
 #[cfg(test)]
 mod native_tests {
     use super::*;
+
+    #[test]
+    fn indexed_reader_needs_a_length_and_character_load() {
+        let code = b"\xc4\x7e\x04\x26\x8a\x05\xc4\x7e\x04\x03\xf8\x26\x8a\x05";
+        let mut body = crate::s6::disassemble_rs(code, 0, &Default::default());
+        assert!(indexed_string(&body, 4));
+        assert!(!indexed_string(&body[2..], 4));
+        body[4].raw[1] = 0x88;
+        assert!(!indexed_string(&body, 4));
+    }
 
     #[test]
     fn literal_argument_makes_a_length_read_a_const_string() {

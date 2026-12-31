@@ -87,6 +87,32 @@ impl Engine {
         direct.or_else(|| self.reference_view(scan, &address, kind))
     }
 
+    // Move and FillChar use the same untyped buffers as BlockRead.
+    pub(super) fn buffer_call(&self, scan: &mut Scan, name: &str) -> Option<String> {
+        let line = match name {
+            "move" => {
+                let size = count(scan)?;
+                let dest = self.file_actual(scan, "")?;
+                let source = self.file_actual(scan, "")?;
+                format!("  Move({source}, {dest}, {size});")
+            }
+            "fill_char" => {
+                let Slot::Word(value) = scan.stack.pop()? else { return None };
+                let byte = match value.kind.as_str() {
+                    "number" => (value.text.parse::<i64>().ok()? as u8).to_string(),
+                    "byte" | "char" => value.text,
+                    "word" | "integer" | "shortint" => format!("Byte({})", value.text),
+                    _ => return None,
+                };
+                let size = count(scan)?;
+                let dest = self.file_actual(scan, "")?;
+                format!("  FillChar({dest}, {size}, {byte});")
+            }
+            _ => return None,
+        };
+        scan.stack.is_empty().then_some(line)
+    }
+
     pub(super) fn file_call(&self, scan: &mut Scan, name: &str) -> Option<String> {
         if !self.ctx.protected_mode || !self.ctx.io_bare { return None; }
         let (routine, tail) = match name {
