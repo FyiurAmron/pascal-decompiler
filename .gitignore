@@ -6,6 +6,8 @@ build/
 *.egg-info/
 tools/tp701/
 tools/bp70/
+tools/bp701/
+tools/nasm/
 tools/tp50/tpc
 tools/tp50/tpc.sha256
 .venv/

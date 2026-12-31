@@ -27,8 +27,8 @@ build/target/release/tpdecomp --detect corpus/BOMBKI/BOMBKI.EXE
 build/target/release/tpdecomp corpus/BOMBKI/BOMBKI.EXE -m -v -o build/BOMBKI.PAS
 ```
 
-For Borland protected-mode NE executables importing RTM, `-m` lists the
-main block of direct internal far calls. `-p` also follows calls and
+For Borland protected-mode DOS NE executables, `-m` lists the
+main program. `-p` also follows calls and
 callback addresses into the code segments and runs the linked-unit
 lifter on the procedures it finds. A `TPDxxxx.PAS` groups routines by
 NE segment; several original units can share one segment. The program
@@ -40,8 +40,38 @@ pools from unassigned ranges. Body counts exclude declarations, main
 and System. The byte percentage measures how much of the detected
 routine bodies lies outside assembly, excluding compiler frames. The
 spans column counts successful conversions, which can include assembly.
-A declined body is listed in assembly. These are partial listings
-without link verification.
+A declined body is listed in assembly. The span and statement counts
+refer to the Pascal listings, even when NASM verifies the executable.
+
+### Protected-mode rebuilds
+
+Run `tools/extract_bp.sh` to install BPC 7.0 and 7.01, the matching
+`TPP.TPL`, protected units, RTM and DPMI host from the reference disks.
+The script checks `tools/bp.sha256`. Install DOSBox-X or DOSEMU2 and
+NASM (`tools/setup_ubuntu.sh --verify` includes them).
+
+Project mode tries `BPC /CP` in the configured 7.x toolchain order.
+The compiler requires DPMI, so it runs under DOSBox-X or DOSEMU2.
+An exact Pascal project includes `BUILD.BAT` with the compiler version
+and command. Put that version's compiler directory on the DOS PATH.
+The resident NE module name determines the main source filename.
+
+If BPC cannot reproduce the input, the project includes a standalone
+NASM rebuild. Run this from the output directory:
+
+```sh
+nasm -f bin REBUILD.ASM -o RESULT.EXE
+```
+
+The verifier looks for `tools/nasm/nasm` first, then `nasm` on PATH.
+`REBUILD.ASM` defines the NE tables and fixups, `SEGxxxx.INC` contains
+the segment instructions and data, and `LOADER.BIN` preserves the DOS
+stub. The build needs no original EXE. Edit the assembly to change this
+build; the companion Pascal listings are independent. Segment-relative
+constants and retained raw instructions can depend on the layout.
+The CLI identifies the verified route and writes `byte-perfect.txt`
+only after comparing the entire file. `--no-ledger` emits the assembly
+project without invoking either compiler or assembler.
 
 TP 5.0 and 5.5 executables use the same options and the same pipeline.
 `-p` writes the main program and one `TPDxxxx.PAS` for each of its own

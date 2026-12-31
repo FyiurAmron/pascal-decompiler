@@ -1,7 +1,12 @@
 //! Borland protected-mode programs. NE segment numbers serve as logical
 //! addresses, never MZ paragraphs or runtime selectors.
+mod directory;
+mod encoding;
 mod image;
+mod linked;
 mod parameters;
+mod program;
+mod rebuild;
 mod routines;
 mod selectors;
 mod units;
@@ -13,15 +18,19 @@ use std::path::Path;
 use crate::bundle_render::BundleFiles;
 use image::Image;
 pub use image::is_protected;
+pub use rebuild::rebuild;
 
 struct Main {
     range: Range<i64>,
     system: i64,
     startup: Vec<(i64, i64)>,
     body: Vec<crate::s6::MInsn>,
+    stack_check: bool,
+    g_plus: bool,
 }
 
 fn main_block(image: &Image) -> Result<Main, String> {
+    if let Some(reason) = image.assembly_only { return Err(reason.into()); }
     let segment = image.segments.get(&image.cs).filter(|s| !s.data).ok_or("missing NE entry segment")?;
     let code = segment.code.get(image.ip as usize..).ok_or("invalid NE entry offset")?;
     let mut insns = crate::s6::disassemble_rs(code, image.ip, &segment.relocs);
@@ -39,7 +48,8 @@ fn main_block(image: &Image) -> Result<Main, String> {
         if i.far_call?.0 != system || n < 2 || insns[n - 1].text() != "xor ax, ax" { return None; }
         Some((i.end(), crate::exe::split_main(&insns[..=n], true)?))
     }).ok_or("unrecognized NE main frame")?;
-    Ok(Main { range: image.ip..end, system, startup, body: insns[split.body].to_vec() })
+    Ok(Main { range: image.ip..end, system, startup, body: insns[split.body].to_vec(),
+        stack_check: split.stack_check, g_plus: split.g_plus })
 }
 
 fn procedure(seg: i64, off: i64) -> String {
@@ -54,7 +64,7 @@ fn listing(main: &Main, path: &Path, uses: &[String]) -> Result<String, String> 
         entries.entry(seg).or_default().insert(off, procedure(seg, off));
     }
     let name = crate::artifact::pascal_identifier(path, 'P', "Prog");
-    let mut text = format!("{{ Partial NE listing; no rebuild. }}\nprogram {name};\n");
+    let mut text = format!("{{ Protected-mode NE listing. }}\nprogram {name};\n");
     if !uses.is_empty() {
         text.push_str(&format!("uses {};\n", uses.join(", ")));
         text.push_str("{ Startup entries after System, in call order: }\n");
@@ -73,20 +83,46 @@ fn listing(main: &Main, path: &Path, uses: &[String]) -> Result<String, String> 
 }
 
 pub fn reconstruct_main(raw: &[u8], path: &Path) -> Result<String, String> {
-    listing(&main_block(&image::parse(raw)?)?, path, &[])
+    let image = image::parse(raw)?;
+    let main = main_block(&image)?;
+    main_source(&image, &main, path, &[])
+}
+
+fn main_source(image: &Image, main: &Main, path: &Path, uses: &[String]) -> Result<String, String> {
+    if let Some(source) = program::program(image, main, path) { return Ok(source); }
+    if let Ok(source) = listing(main, path, uses) { return Ok(source); }
+    let name = crate::artifact::pascal_identifier(path, 'P', "Prog");
+    let mut source = format!("{{ Protected-mode NE listing. }}\nprogram {name};\n");
+    if !uses.is_empty() { source.push_str(&format!("uses {};\n", uses.join(", "))); }
+    source.push_str("begin\n  asm\n");
+    for i in &main.body {
+        let bytes = i.encoded().iter().map(|b| format!("${b:02X}")).collect::<Vec<_>>().join(", ");
+        source.push_str(&format!("    db {bytes} {{ {} }}\n", i.text()));
+    }
+    source.push_str("  end;\nend.\n");
+    Ok(source)
 }
 
 pub fn reconstruct_project(
     raw: &[u8], path: &Path, progress: &mut dyn FnMut(&str),
 ) -> Result<(BundleFiles, String), String> {
     let image = image::parse(raw)?;
-    let main = main_block(&image)?;
+    let main = match main_block(&image) {
+        Ok(main) if main.system != image.cs => main,
+        result => {
+            // Protected tools and alternate startup libraries can use
+            // the same loader without a separate Pascal System segment.
+            let why = result.err().unwrap_or_else(|| "shared System and entry segment".into());
+            return Ok((BundleFiles::default(), format!("  NE assembly only: {why}")));
+        }
+    };
     progress(&format!("NE: {} segments, entry {:04X}:{:04X}, System {:04X}, DS {:04X}",
         image.segments.len(), image.cs, image.ip, main.system, image.ds));
     let (mut files, report) = units::recover(&image, &main, progress)?;
     let uses = files.sources.keys().filter_map(|file| file.strip_suffix(".PAS").map(str::to_owned)).collect::<Vec<_>>();
-    let name = crate::exe_bundle::main_program_file(path);
-    if files.sources.insert(name, listing(&main, path, &uses)?).is_some() {
+    let name = image.module_name.as_ref().map(|n| format!("{n}.PAS"))
+        .unwrap_or_else(|| crate::exe_bundle::main_program_file(path));
+    if files.sources.insert(name, main_source(&image, &main, path, &uses)?).is_some() {
         return Err("NE program and segment names collide".into());
     }
     Ok((files, report))

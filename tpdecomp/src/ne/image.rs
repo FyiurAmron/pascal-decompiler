@@ -2,6 +2,10 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 pub(super) struct Image {
+    pub assembly_only: Option<&'static str>,
+    pub module_name: Option<String>,
+    pub description: Option<String>,
+    pub stack: i64,
     pub cs: i64,
     pub ip: i64,
     pub ds: i64,
@@ -10,6 +14,7 @@ pub(super) struct Image {
 }
 
 pub(super) struct Segment {
+    pub flags: usize,
     pub code: Vec<u8>,
     pub data: bool,
     pub mem: i64,
@@ -21,7 +26,7 @@ fn word(bytes: &[u8], at: usize) -> Option<usize> {
     Some(u16::from_le_bytes(bytes.get(at..at + 2)?.try_into().ok()?) as usize)
 }
 
-fn header(raw: &[u8]) -> Option<&[u8]> {
+pub(super) fn header(raw: &[u8]) -> Option<&[u8]> {
     if !raw.starts_with(b"MZ") || word(raw, 0x18)? < 0x40 {
         return None;
     }
@@ -39,7 +44,12 @@ fn module(h: &[u8], index: usize) -> Option<&[u8]> {
 
 pub fn is_protected(raw: &[u8]) -> bool {
     header(raw).is_some_and(|h| {
-        (1..=word(h, 30).unwrap_or(0))
+        // The stock BPC /CP loader names RTM in the stub even when
+        // the program imports only KERNEL. Do not select Windows NE.
+        let stub = &raw[..raw.len() - h.len()];
+        (h.get(54) == Some(&1) && stub.windows(8).any(|s| s == b"PM STUB\0")
+            && module(h, 1).is_some_and(|s| s.eq_ignore_ascii_case(b"KERNEL")))
+        || (1..=word(h, 30).unwrap_or(0))
             .any(|i| module(h, i).is_some_and(|name| name.eq_ignore_ascii_case(b"RTM")))
     })
 }
@@ -50,7 +60,18 @@ fn size(n: usize) -> usize {
 
 pub(super) fn parse(raw: &[u8]) -> Result<Image, String> {
     let h = header(raw).filter(|h| h.len() >= 64).ok_or("missing NE header")?;
+    let name = |bytes: &[u8], at: usize| {
+        let len = *bytes.get(at)? as usize;
+        let text = bytes.get(at + 1..at + 1 + len)?;
+        (len != 0 && text.iter().all(|b| b.is_ascii_graphic() || *b == b' '))
+            .then(|| String::from_utf8_lossy(text).into_owned())
+    };
+    let description = u32::from_le_bytes(h[44..48].try_into().unwrap()) as usize;
     let mut image = Image {
+        assembly_only: None,
+        module_name: name(h, word(h, 38).unwrap()).filter(|s| s.len() <= 8 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')),
+        description: (word(h, 32).unwrap() > 0).then(|| name(raw, description)).flatten(),
+        stack: word(h, 26).unwrap() as i64,
         cs: word(h, 22).unwrap() as i64,
         ip: word(h, 20).unwrap() as i64,
         ds: word(h, 14).unwrap() as i64,
@@ -85,7 +106,7 @@ pub(super) fn parse(raw: &[u8]) -> Result<Image, String> {
         }
         let code = raw.get(base..end).ok_or("short NE segment")?.to_vec();
         image.segments.insert(id, Segment {
-            code, data: flags & 1 != 0, mem: mem as i64,
+            flags, code, data: flags & 1 != 0, mem: mem as i64,
             relocs: HashSet::new(), targets: BTreeSet::new(),
         });
         if flags & 0x100 != 0 {
@@ -102,7 +123,19 @@ pub(super) fn parse(raw: &[u8]) -> Result<Image, String> {
         for r in records.chunks_exact(8) {
             let target = word(r, 4).unwrap();
             let off = word(r, 6).unwrap() as i64;
-            let seg = match r[1] {
+            let additive = r[1] & 4 != 0;
+            let seg = match r[1] & !4 {
+                // A loader can supply a selector that has no file segment.
+                // Preserve it in the relocation table, never as a made-up
+                // procedure address in the Pascal model.
+                0 if r[0] == 2 && target == count + 1 => {
+                    image.assembly_only = Some("loader-provided selector");
+                    target
+                }
+                0 if target == 0xff => {
+                    image.assembly_only = Some("movable entry reference");
+                    target
+                }
                 0 if target != 0xff => {
                     // For a procedure address Borland also records the
                     // offset in a selector fixup. Confirm the companion
@@ -112,7 +145,7 @@ pub(super) fn parse(raw: &[u8]) -> Result<Image, String> {
                         .is_some_and(|b| matches!(b, [0xb8, _, _, 0xba] | [0xbf, _, _, 0xb8])
                             && b[1..3] == r[6..8]);
                     let dest = image.segments.get_mut(&(target as i64)).ok_or("invalid NE target")?;
-                    if r[0] != 2 || paired && !dest.data {
+                    if !additive && (r[0] != 2 || paired && !dest.data) {
                         if off >= dest.mem {
                             return Err("NE target outside segment".into());
                         }
@@ -130,6 +163,10 @@ pub(super) fn parse(raw: &[u8]) -> Result<Image, String> {
                         format!("Imp_{label}_{target}_{off}")
                     });
                     seg
+                }
+                2 if module(h, target).is_some() => {
+                    image.assembly_only = Some("named NE import");
+                    target
                 }
                 _ => return Err(format!("unsupported NE fixup flags {:#x}", r[1])),
             };
@@ -150,14 +187,18 @@ pub(super) fn parse(raw: &[u8]) -> Result<Image, String> {
                 span.fill(true);
                 let next = word(&src.code, at).unwrap();
                 if r[0] != 2 {
-                    src.code[at..at + 2].copy_from_slice(&r[6..]);
+                    let value = (off as u16).wrapping_add(if additive { next as u16 } else { 0 });
+                    src.code[at..at + 2].copy_from_slice(&value.to_le_bytes());
                 }
                 if r[0] != 5 {
                     let pos = at + width - 2;
+                    if additive && word(&src.code, pos) != Some(0) {
+                        image.assembly_only = Some("nonzero NE selector addend");
+                    }
                     src.code[pos..pos + 2].copy_from_slice(&(seg as u16).to_le_bytes());
                     src.relocs.insert(pos as i64);
                 }
-                if next == 0xffff {
+                if additive || next == 0xffff {
                     break;
                 }
                 at = next;

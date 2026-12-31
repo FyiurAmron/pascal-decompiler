@@ -248,9 +248,12 @@ pub(super) fn recover(
             }
         }
         let mut audit = UnitAudit::default();
+        let aliases: BTreeMap<_, _> = unit.slots.values().flatten()
+            .filter_map(|s| s.capacity).map(|size| (size, format!("TStr{size}"))).collect();
+        let declarations: Vec<_> = aliases.iter().map(|(size, name)| format!("  {name} = string[{size}];")).collect();
         let rendered = crate::unit_text::render_linked_procedures_with_relay(
             &unit.layout, unit.bodies, context, LinkedProcedureOptions {
-                data_paragraph: image.ds, slots: &unit.slots, string_aliases: &Default::default(),
+                data_paragraph: image.ds, slots: &unit.slots, string_aliases: &aliases,
                 recorded_lines: &Default::default(), line_tables: &Default::default(),
                 renames: &Default::default(), comments: crate::config::active().comments,
                 assembly: &Default::default(),
@@ -267,7 +270,7 @@ pub(super) fn recover(
         for proc in &rendered.procedures { coverage.observe(&proc.statements); }
         let mut source = rendered.render(UnitPreamble {
             unit_name: name, source: None, directives: Default::default(), interface_uses: &[],
-            aliases: &[], types: &[], fields: &[], declares_block: false, comments: false,
+            aliases: &declarations, types: &[], fields: &[], declares_block: false, comments: false,
         }, UnitDeclarations {
             procedures: &[], publics: &Default::default(), near_forwards: &Default::default(),
             special: &Default::default(), implementation_uses: &uses, absolute_tables: &Default::default(),
@@ -298,7 +301,7 @@ pub(super) fn recover(
         "  NE code segments excluding System: {} bytes ({} headers, {} main, {} routines, {} pools, {} unassigned)\n  \
          Routine bodies: {} Pascal, {} mixed, {} assembly, {} empty; {} declined by lifter\n  \
          Body bytes outside assembly: {} / {} ({percent:.1}%, excluding frames)\n  \
-         Body lines: {} Pascal, {} assembly. Partial NE listing; no rebuild.",
+         Body lines: {} Pascal, {} assembly.",
         c.bytes, c.headers, entry, c.routines, c.pools, remaining, c.pure, c.mixed, c.assembly, c.empty,
         declined, c.lifted, c.bodies, c.pascal_lines, c.asm_lines);
     Ok((files, report))

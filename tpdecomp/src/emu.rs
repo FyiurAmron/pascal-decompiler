@@ -378,9 +378,10 @@ fn run_dosbox(
     stdin_null: bool,
     timeout: Option<i64>,
 ) -> Result<(), CompileError> {
+    let mount = work.to_string_lossy();
     let conf = format!(
         "[sdl]\noutput=surface\n[cpu]\ncycles=max\n[autoexec]\nmount c {}\nc:\n{}\nexit\n",
-        work.to_string_lossy(),
+        if mount.contains(' ') { format!("\"{mount}\"") } else { mount.into_owned() },
         lines.join("\n")
     );
     std::fs::write(work.join("run.conf"), conf)?;
@@ -648,6 +649,84 @@ fn stage_inputs(
         }
     }
     Ok(())
+}
+
+/// BPC itself uses DPMI. Neither the real-mode static runner nor emu2
+/// provides that service. Never run the resulting application here.
+pub fn compile_protected(
+    root: &std::path::Path, version: &str, main: &str, sources: &IndexMap<String, String>,
+) -> Result<Vec<u8>, CompileError> {
+    let dir = match version {
+        "7.0" => "bp70", "7.01" => "bp701", _ => return Err(missing("unsupported BPC version")),
+    };
+    let compiler = root.join("tools").join(dir);
+    for file in ["BPC.EXE", "TPP.TPL", "RTM.EXE", "DPMI16BI.OVL"] {
+        let path = compiler.join(file);
+        if !path.is_file() { return Err(missing("missing BPC toolchain; run tools/extract_bp.sh")); }
+        check_recorded_at(root, &path)?;
+    }
+    let valid = |s: &str| (1..=8).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+    if !valid(main) || !sources.contains_key(main) || sources.keys().any(|name| !valid(name)) {
+        return Err(missing("invalid BPC source name"));
+    }
+    let base = root.join("build/tmp");
+    std::fs::create_dir_all(&base)?;
+    let temp = TempWork::create(&base)?;
+    let work = &temp.path;
+    // Keep compiler executables out of the output directory: a program
+    // named BPC or RTM must not pick up a stale EXE on a failed build.
+    let bin = work.join("BIN");
+    std::fs::create_dir(&bin)?;
+    for entry in std::fs::read_dir(&compiler)? {
+        let path = entry?.path();
+        if path.is_file() && matches!(path.extension().and_then(|e| e.to_str()), Some("EXE" | "OVL" | "TPL" | "TPP")) {
+            check_recorded_at(root, &path)?;
+            std::fs::copy(&path, bin.join(path.file_name().unwrap()))?;
+        }
+    }
+    for (name, source) in sources {
+        std::fs::write(work.join(format!("{name}.PAS")), latin1(&source.replace('\n', "\r\n"))?)?;
+    }
+    // DOSEMU's -K directory need not be the root of drive C.
+    let lines = ["set path=bin;%PATH%".into(), format!("bin\\bpc /cp /m /ubin {main}.pas > BPC.LOG")];
+    match std::env::var("TPDECOMP_EMU").unwrap_or_default().trim() {
+        "dosemu" => run_dosemu(&mut || Ok(()), work, &lines, Some(60))?,
+        "" if dosbox_cmd().is_none() => run_dosemu(&mut || Ok(()), work, &lines, Some(60))?,
+        "" | "dosbox" => run_dosbox(&mut || Ok(()), work, &lines, true, Some(60))?,
+        _ => return Err(missing("BPC requires DOSBox-X or DOSEMU2")),
+    }
+    let Some(exe) = find_file(work, main, ".EXE")? else {
+        let log = std::fs::read(work.join("BPC.LOG")).unwrap_or_default();
+        let text = String::from_utf8_lossy(&log);
+        let detail = text.split(['\r', '\n']).find(|l| l.contains("Error ")).unwrap_or("no output EXE");
+        return Err(std::io::Error::other(format!("BPC: {detail}")).into());
+    };
+    Ok(std::fs::read(exe)?)
+}
+
+/// Assemble only the generated sources, in isolation from any previous
+/// output directory or stale EXE. The flat image has no external linker.
+pub(crate) fn assemble_ne(
+    root: &std::path::Path, files: &IndexMap<String, Vec<u8>>,
+) -> Result<Vec<u8>, CompileError> {
+    let local = root.join("tools/nasm/nasm");
+    let nasm = if local.is_file() { local.canonicalize()? } else { PathBuf::from("nasm") };
+    let base = root.join("build/tmp");
+    std::fs::create_dir_all(&base)?;
+    let temp = TempWork::create(&base)?;
+    for (name, bytes) in files {
+        std::fs::write(temp.path.join(name), bytes)?;
+    }
+    let mut cmd = std::process::Command::new(nasm);
+    cmd.current_dir(&temp.path).env_remove("NASMENV")
+        .args(["-f", "bin", "REBUILD.ASM", "-o", "RESULT.EXE"])
+        .stderr(std::fs::File::create(temp.path.join("errors"))?);
+    let status = run_command(&mut || Ok(()), cmd, &["nasm".into()], Some(std::time::Duration::from_secs(60)), 60)?;
+    if !status.success() {
+        let log = std::fs::read_to_string(temp.path.join("errors"))?;
+        return Err(std::io::Error::other(log.lines().take(6).collect::<Vec<_>>().join("\n")).into());
+    }
+    Ok(std::fs::read(temp.path.join("RESULT.EXE"))?)
 }
 
 fn log_suffix(name: &str) -> bool {

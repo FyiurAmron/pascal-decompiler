@@ -4,18 +4,26 @@ Entries that name `tpdecomp/*.py` or `tests/*.py` describe the former Python
 decompiler, where the feature first landed (see the tag `last-python`). The `probes/py/*` scripts are in the git history
 before `a81f41d00`. Files named under `build/tmp/` were temporary.
 
-## Protected-mode NE entry
+## Protected-mode NE programs
 
-- For NE programs importing RTM, read the segment table, automatic data
-  allocation, internal fixups and ordinal imports. Resolve non-additive
-  chains using logical segment numbers. The main splitter identifies
+- Detect the Borland PM stub with KERNEL imports as well as NE programs
+  importing RTM. Read the segment table, automatic data allocation,
+  internal fixups and ordinal imports. Resolve non-additive chains using
+  logical segment numbers. The main splitter identifies
   startup and shutdown. Project mode follows near calls and relocated
   procedure addresses, recognizes interrupt frames and case vectors,
   and follows contiguous branches past early near returns. It resolves
   stored callback pointers and uses caller pushes, 32-bit loads and
   nested frame accesses to recover parameter slots before linked-unit
-  rendering. The listing reports unassigned ranges and
-  assembly fallbacks. There is no protected-mode rebuild.
+  rendering. The listing reports unassigned ranges and assembly fallbacks.
+- Recover program stack and code switches, module names and descriptions.
+  Split packed parameterless units at their initialization routines and
+  check the proposed unit order by compiling with BPC 7.0 or 7.01 `/CP`.
+  The compiler runs in an isolated DOSBox-X or DOSEMU2 directory.
+- For layouts without an exact Pascal link, emit a separate NASM project
+  with a preserved DOS loader, symbolic NE tables, fixed-width branches,
+  segment includes and relocation chains. Verify the assembled file against
+  the entire input. NASM verification does not certify the Pascal listings.
 
 ## EXE pre-entry data listing
 

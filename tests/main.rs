@@ -120,6 +120,7 @@ mod native_matrix_call;
 mod native_membership;
 mod native_mixed_field_store;
 mod native_monstram;
+mod native_ne_rebuild;
 mod native_near_string_until;
 mod native_near_word_for;
 mod native_nested_flag_threshold;

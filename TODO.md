@@ -12,6 +12,8 @@ No explanations, finished items or narration shall be placed here.
 
 ### Borland Pascal protected mode
 
+- Extend direct BPC linking to units with shared initialized data and
+  System references, starting with the remaining SysEntry calls in JAZZ.
 - Follow tail jumps and shared entries in JAZZ segments 0007 and 0009,
   starting with 0009:3B01, 3EB6 and 3EBD.
 - Trace callback addresses stored with CS and registered with DPMI in

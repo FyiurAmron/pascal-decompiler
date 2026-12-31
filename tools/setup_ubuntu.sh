@@ -21,7 +21,7 @@ elif rustc --version >/dev/null 2>&1 &&
     exit 1
 fi
 if $verify; then
-    packages+=(unzip dosbox-x xvfb xauth)
+    packages+=(unzip dosbox-x xvfb xauth nasm)
 fi
 sudo apt-get update
 sudo apt-get install --no-install-recommends "${packages[@]}"
@@ -36,6 +36,7 @@ if $verify; then
     mkdir -p build/tmp
     export TMPDIR="$PWD/build/tmp"
     [[ -x tools/emu2/emu2 ]] || tools/fetch_emu2.sh
+    tools/extract_bp.sh
     for version in 55 70 701; do
         dir=tools/tp$version
         if [[ ! -e $dir/TPC.EXE && ! -e $dir/TURBO.TPL ]]; then

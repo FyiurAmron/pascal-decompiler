@@ -13966,6 +13966,20 @@ at (8, 0) and (25, 0) throughout and are omitted.
   assembly bodies. Outside assembly: 50599/178172 body bytes (28.4%),
   excluding frame shells. No protected-mode rebuild. Synthetic --link
   and --tp5 unchanged. BOMBKI main 0.832 s.
+- 2026-12-31 Protected DOS NE rebuilds: BPC 7.0 and 7.01 /CP reproduced
+  the empty, WriteLn and local procedure probes. The source filename
+  sets the resident name. BPC 7.01 also reproduced the two-unit probe
+  after splitting the code at initialization routines and restoring
+  startup order. DOSBox-X and DOSEMU2 each ran BPC on HELLO.
+- 2026-12-31 `tests/de.sh JAZZ.EXE -v` and a separate NASM invocation
+  reproduced all 226304 bytes, including the customized DOS stub.
+  The assembly project retains distinct KERNEL module references and
+  the original relocation chains. The Pascal listing still has an
+  unresolved SysEntry in TPD0009. It converted 463/463 spans with
+  50599/178172 body bytes outside assembly and 49498 unknown instructions.
+  BPC.EXE from bp701 also reassembled exactly. Release tests passed
+  (2750 default, 169 serial opt-in), synthetic --link and --tp5 unchanged.
+  BOMBKI main 1.536 s.
 - 2026-12-27 Squashed history: entries of this date for DIGIWARR.EXE
   and BUBBLE.EXE name the squashed commit that contains each measured change.
   Their figures were measured on the original commits, so a checkout of

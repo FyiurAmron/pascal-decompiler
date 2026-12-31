@@ -431,11 +431,33 @@ fn run_args(args: &[OsString]) -> Result<(), String> {
         let mut progress = Progress::new(path, verbose);
         if tpdecomp_rs::ne::is_protected(&data) {
             if let Some(directory) = project {
-                let (files, coverage) = tpdecomp_rs::ne::reconstruct_project(&data, path,
+                let (mut files, coverage) = tpdecomp_rs::ne::reconstruct_project(&data, path,
                     &mut |message| progress.log(message))?;
+                let result = tpdecomp_rs::ne::rebuild(&root, &data, &mut files, !no_ledger,
+                    &mut |message| progress.log(message));
+                let assembly = files.binaries.contains_key("REBUILD.ASM");
                 write_bundle_files(&directory, &files, &mut progress)?;
-                eprint!("{}", report::bundle_table(&files.ledger_files(), &[], &files.span_counts, progress.color));
+                if !files.sources.is_empty() {
+                    eprint!("{}", report::bundle_table(&files.ledger_files(), &[], &files.span_counts, progress.color));
+                }
                 eprintln!("{coverage}");
+                if assembly {
+                    eprintln!("  NE assembly project: nasm -f bin REBUILD.ASM -o RESULT.EXE (Pascal listing separate)");
+                }
+                match result {
+                    Ok(Some(bytes)) if bytes == data => {
+                        eprintln!("  Verified {} rebuild.", if assembly { "NASM" } else { "BPC /CP" });
+                        eprint!("{}", report::byte_perfect(&data, &bytes, Some(&directory), progress.color, "EXE")
+                            .map_err(|e| e.to_string())?);
+                    }
+                    Ok(Some(bytes)) => {
+                        let at = bytes.iter().zip(&data).position(|(a, b)| a != b).unwrap_or(bytes.len().min(data.len()));
+                        return Err(format!("NE rebuild differs at 0x{at:X} ({} vs {} bytes)", bytes.len(), data.len()));
+                    }
+                    Err(error) => return Err(error),
+                    Ok(None) if !no_ledger => eprintln!("  NE verification skipped: install NASM to assemble REBUILD.ASM"),
+                    Ok(None) => {}
+                }
                 return Ok(());
             }
             let source = tpdecomp_rs::ne::reconstruct_main(&data, path)?;
