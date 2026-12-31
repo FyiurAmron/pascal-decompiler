@@ -5,6 +5,9 @@
 //! reconstructed sources is an entry of `tests/data` and needs no code.
 
 mod executable;
+mod ne_parameters;
+mod ne_selectors;
+mod ne_shapes;
 mod synthetic;
 
 /// A file that is not listed above would be skipped without a notice.

@@ -53,6 +53,13 @@ fn string_copy(
     let mut capacity = None;
     let mut saw_length = false;
     for insn in &body[position + 1..] {
+        // A later copy from a different SI cannot establish that the
+        // byte previously read through this pointer was a string length.
+        if incoming && matches!(insn.mnemonic.as_str(), "mov" | "lea" | "lds" | "les" | "pop")
+            && insn.op_str.split(',').next() == Some("si")
+        {
+            return None;
+        }
         saw_length |= insn.id == X86_INS_LODSB && !has_pfx(&insn.raw, b"\xf2\xf3");
         let repeated = matches!(insn.id, X86_INS_MOVSB | X86_INS_MOVSW | X86_INS_STOSB |
             X86_INS_STOSW | X86_INS_LODSB | X86_INS_LODSW | X86_INS_INSB | X86_INS_INSW |

@@ -10,8 +10,11 @@ before `a81f41d00`. Files named under `build/tmp/` were temporary.
   allocation, internal fixups and ordinal imports. Resolve non-additive
   chains using logical segment numbers. The main splitter identifies
   startup and shutdown. Project mode follows near calls and relocated
-  procedure addresses, recognizes frames and case vectors, and feeds
-  the linked-unit renderer. The listing reports unassigned ranges and
+  procedure addresses, recognizes interrupt frames and case vectors,
+  and follows contiguous branches past early near returns. It resolves
+  stored callback pointers and uses caller pushes, 32-bit loads and
+  nested frame accesses to recover parameter slots before linked-unit
+  rendering. The listing reports unassigned ranges and
   assembly fallbacks. There is no protected-mode rebuild.
 
 ## EXE pre-entry data listing

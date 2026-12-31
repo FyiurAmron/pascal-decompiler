@@ -1,6 +1,21 @@
 use std::path::Path;
 use tpdecomp_rs::ne::{is_protected, reconstruct_main, reconstruct_project};
 
+#[test]
+fn protected_local_jazz_converts_every_detected_span() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("corpus/JAZZ.EXE");
+    if !path.exists() { return; }
+    let raw = std::fs::read(&path).unwrap();
+    let (files, report) = reconstruct_project(&raw, &path, &mut |_| {}).unwrap();
+    let minimum = [25, 71, 22, 58, 48, 92, 51, 18, 78];
+    for (i, count) in minimum.into_iter().enumerate() {
+        let name = format!("TPD{:04X}.PAS", i + 1);
+        let spans = &files.span_counts[&name];
+        assert!(spans.total >= count, "{name}: {report}");
+        assert_eq!(spans.converted, spans.total, "{name}: {report}");
+    }
+}
+
 // Two startup calls, two calls sharing a fixup chain, shutdown and the
 // beginning of the next procedure. The DOS entry is deliberately empty.
 fn protected_image() -> Vec<u8> {
@@ -52,7 +67,7 @@ fn malformed_protected_fixups_fail_cleanly() {
 
 // Extend the far call target at 0021h. Keep a second code segment and
 // the auto-data segment separate from the entry segment.
-fn project_image(body: &[u8], extra: &[[u8; 8]]) -> Vec<u8> {
+pub(super) fn project_image(body: &[u8], extra: &[[u8; 8]]) -> Vec<u8> {
     let mut raw = protected_image();
     let h = &mut raw[64..];
     h[14] = 3;
@@ -115,4 +130,35 @@ fn protected_case_vector_is_data_and_bad_arm_declines() {
     assert!(units.sources["TPD0001.PAS"].contains("db $2D, $00"));
     raw[256 + 0x2b] = 0xff;
     assert_eq!(project(&raw).span_counts["TPD0001.PAS"].total, 0);
+}
+
+#[test]
+fn protected_near_helper_can_branch_past_a_return_and_rejoin() {
+    let raw = project_image(b"\xe8\x01\0\xcb\x09\xc0\x75\x01\xc3\x48\xeb\xf8", &[]);
+    let (files, report) = reconstruct_project(&raw, Path::new("sample.exe"), &mut |_| {}).unwrap();
+    let unit = &files.sources["TPD0001.PAS"];
+    assert_eq!(files.span_counts["TPD0001.PAS"].converted, 2, "{unit}");
+    assert!(report.contains("0 unassigned"), "{report}");
+    assert!(unit.contains("dec ax"), "{unit}");
+}
+
+#[test]
+fn protected_copy_after_si_replacement_does_not_type_the_input_as_string() {
+    let code = tpdecomp_rs::s6::disassemble_rs(
+        b"\xc5\x76\x06\xac\xee\xbe\x06\0\xb9\x80\x01\xf3\xa5", 0, &Default::default());
+    let (slot, _) = tpdecomp_rs::param_recovery::far_slot(&code, 6, &Default::default()).unwrap();
+    assert_eq!(slot.typename, "Pointer");
+}
+
+#[test]
+fn protected_interrupt_with_locals_keeps_the_call_and_lifts_the_store() {
+    let raw = project_image(b"\x50\x53\x51\x52\x56\x57\x1e\x06\xc8\x02\0\0\
+        \xb8\xff\xff\x8e\xd8\xc7\x06\x60\0\x07\0\x9a\xff\xff\0\0\
+        \xc9\x07\x1f\x5f\x5e\x5a\x59\x5b\x58\xcf",
+        &[[2, 0, 46, 0, 3, 0, 0, 0], [3, 0, 57, 0, 2, 0, 11, 0]]);
+    let (files, _) = reconstruct_project(&raw, Path::new("sample.exe"), &mut |_| {}).unwrap();
+    let source = &files.sources["TPD0001.PAS"];
+    assert_eq!(files.span_counts["TPD0001.PAS"].converted, 1, "{source}");
+    assert!(source.contains("P0001_0021; interrupt;"), "{source}");
+    assert!(source.contains("G0060 := 7;") && source.contains("call SysEntry + 000Bh"), "{source}");
 }

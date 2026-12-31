@@ -79,9 +79,14 @@ fn prepare(
         // disqualify the literal pools of the rest of the segment.
         let mut refs = PoolReferences::default();
         refs.collect(&r.instructions, main.system);
-        let pool = refs.pointers.iter().chain(&refs.bounds).any(|at| (low..r.start).contains(at))
-            .then(|| Pool::tile(&segment.code, low, r.start, &segment.relocs, &refs)).flatten();
-        if let Some(pool) = pool {
+        // A table may precede the first referenced literal. Accept only
+        // a suffix that tiles exactly up to the next procedure.
+        let first = refs.pointers.iter().chain(&refs.bounds).copied()
+            .filter(|at| (low..r.start).contains(at)).min();
+        let tile = |at| Pool::tile(&segment.code, at, r.start, &segment.relocs, &refs).map(|p| (at, p));
+        if let Some((start, pool)) = first.and_then(|at| tile(low).or_else(|| tile(at))) {
+            if low < start { gaps.push((low, start)); }
+            low = start;
             coverage.pools += r.start - low;
             plan.records.extend(pool.strings.into_iter().map(|(offset, bytes)| LinkedString {
                 offset, bytes, kind: "code-referenced Pascal short string", run: low,
@@ -172,6 +177,7 @@ fn interfaces(
         maps.helper_pops = unit.layout.helpers.iter().map(|(&off, h)| (off, h.pops)).collect();
         unit.slots = crate::exe::recover_linked_body_parameters(
             &unit.layout, &unit.bodies, &maps, &callers, &ctx.variables);
+        super::parameters::recover(unit, &maps, &callers);
         crate::exe::sign_compared_parameters(&unit.bodies, &mut unit.slots);
         for body in &unit.bodies.procedures {
             let key = (id, body.start);
@@ -218,6 +224,7 @@ pub(super) fn recover(
     drop(code);
     progress(&format!("NE: {} System helper matches, {} variable names", helpers.len(), ctx.variables.len()));
     let symbols = interfaces(&mut units, image, main, &mut ctx);
+    super::selectors::resolve(image, &mut units, &ctx);
     let mut files = BundleFiles::default();
     let mut declined = 0;
     for (id, unit) in units {
@@ -250,6 +257,9 @@ pub(super) fn recover(
             }, crate::span_text::SpanOrigin::LinkedUnit, None, Some(&mut audit), None,
         ).map_err(|(at, why)| format!("NE {id:04X}:{at:04X}: {why}"))?;
         let total = unit.layout.starts.len();
+        if !rendered.procedures.iter().map(|p| p.start).eq(unit.layout.starts.iter().copied()) {
+            return Err(format!("NE {id:04X}: rendered procedures disagree with detected spans"));
+        }
         let converted = total - audit.declined.len();
         declined += audit.declined.len();
         coverage.lifted += audit.lifted_bytes;

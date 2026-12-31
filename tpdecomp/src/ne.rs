@@ -1,7 +1,9 @@
 //! Borland protected-mode programs. NE segment numbers serve as logical
 //! addresses, never MZ paragraphs or runtime selectors.
 mod image;
+mod parameters;
 mod routines;
+mod selectors;
 mod units;
 
 use std::collections::HashMap;

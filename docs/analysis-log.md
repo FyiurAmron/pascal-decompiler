@@ -13950,6 +13950,22 @@ at (8, 0) and (25, 0) throughout and are omitted.
   for-books, 1 far-call and 1 array. These figures measure the listing;
   no NE rebuild was attempted. Release tests passed (2737 default, 164
   opt-in), synthetic --link and --tp5 unchanged. BOMBKI main 1.257 s.
+- 2026-12-31 `tests/de.sh JAZZ.EXE -v` converted 463/463 spans in
+  11.2 s. Comparing implementation addresses with the previous listing
+  found all 462 originals plus 0009:3600. Branches past RET at 3621
+  reach two backedges. The empty string at 0003:0387 tiles separately
+  from the preceding five bytes. 1804 bytes remain unassigned, including
+  tail jumps and callback code in segment 0009.
+- 2026-12-31 The 17 JAZZ parameter declines used 32-bit frame loads,
+  complete caller evidence or child accesses via the owner's BP.
+  The four relocation declines contained 18 DX:AX callback stores and
+  four DS loads. The other seven needed an interrupt frame with locals,
+  explicit saved loop limits, a pointer whose SI was overwritten, two
+  branches into frame stores and the empty string above. No new Pascal
+  statement patterns. The listing has 23 Pascal, 318 mixed and 122
+  assembly bodies. Outside assembly: 50599/178172 body bytes (28.4%),
+  excluding frame shells. No protected-mode rebuild. Synthetic --link
+  and --tp5 unchanged. BOMBKI main 0.832 s.
 - 2026-12-27 Squashed history: entries of this date for DIGIWARR.EXE
   and BUBBLE.EXE name the squashed commit that contains each measured change.
   Their figures were measured on the original commits, so a checkout of

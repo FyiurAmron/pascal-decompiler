@@ -154,6 +154,8 @@ pub struct SpanCtx {
     pub results: Shared<IndexMap<i64, String>>,
     pub g_plus: bool,
     pub allow_for: bool,
+    /// Keep a live saved limit in the frame after a failed layout check.
+    pub explicit_saved_bounds: bool,
     pub allow_temps: bool,
     pub allow_near_long_else: bool,
     pub main_body: bool,

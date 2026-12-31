@@ -26,10 +26,12 @@ fn decode(code: &[u8], start: i64, limit: i64, relocs: &HashSet<i64>) -> Option<
     let mut at = start;
     let mut insns = Vec::new();
     let mut targets = Vec::new();
+    let mut early_return = false;
     loop {
         let bytes = code.get(at as usize..limit as usize)?;
         let end = sweep_until(bytes, at, |_, _, raw| {
             matches!(raw, [0xc2 | 0xca, _, _] | [0xc3 | 0xcb | 0xcf] | [0x2e, 0xff, 0xa7, _, _])
+                || early_return && matches!(raw, [0xeb, _] | [0xe9, _, _])
         })?;
         let block = disassemble_rs(&bytes[..(end - at) as usize], at, relocs);
         for i in &block {
@@ -47,10 +49,21 @@ fn decode(code: &[u8], start: i64, limit: i64, relocs: &HashSet<i64>) -> Option<
             }
         }
         insns.extend(block);
-        let [0x2e, 0xff, 0xa7, lo, hi] = insns.last()?.raw.as_slice() else {
-            break;
+        // A branch to the instruction immediately after a near return
+        // establishes another contiguous arm. It can rejoin earlier code
+        // with a backward jump. Do not sweep across gaps to find an exit.
+        let (lo, hi) = match insns.last()?.raw.as_slice() {
+            [0x2e, 0xff, 0xa7, lo, hi] => (*lo, *hi),
+            [0xc3] | [0xeb, _] | [0xe9, _, _] => {
+                if !targets.contains(&end) { break; }
+                early_return = true;
+                at = end;
+                continue;
+            }
+            _ if early_return => return None,
+            _ => break,
         };
-        if u16::from_le_bytes([*lo, *hi]) as i64 != end {
+        if u16::from_le_bytes([lo, hi]) as i64 != end {
             return None;
         }
         at = case_table(code, end, limit, &mut targets)?;
@@ -76,9 +89,17 @@ fn routine(insns: &[MInsn], ds: i64) -> Option<LinkedProcedureBody> {
         start, end, body_start: start, body_end: ret.addr, instructions: vec![], sub_sp: 0,
         return_bytes: 0, far: false, stack_check: false, needs_recovery: false, special: None,
     };
+    if matches!(ret.raw.as_slice(), [0xeb, _] | [0xe9, _, _])
+        && insns.iter().any(|i| i.raw == [0xc3])
+        && !insns.iter().any(|i| matches!(i.mnemonic.as_str(), "enter" | "leave"))
+    {
+        // The RET and the final backedge are both part of the body.
+        routine.body_end = end;
+        return Some(routine);
+    }
     if ret.raw == [0xcf] {
         // The interrupt frame with locals has ENTER in place of PUSH BP
-        // and MOV BP,SP. Keep that variant's register saves in the listing.
+        // and MOV BP,SP. Strip the same register saves and DS setup.
         if let Some((kind, range)) = crate::exe::special_span_shell(insns, start, end, ds) {
             routine.special = Some(kind);
             routine.body_start = insns.get(range.start)?.addr;
@@ -93,8 +114,18 @@ fn routine(insns: &[MInsn], ds: i64) -> Option<LinkedProcedureBody> {
             {
                 return None;
             }
-            routine.special = Some("assembler");
-            routine.body_end = end;
+            let [_, lo, hi, _] = insns[8].raw.as_slice() else { return None };
+            routine.special = Some("interrupt");
+            routine.sub_sp = i64::from(u16::from_le_bytes([*lo, *hi]));
+            routine.body_start = insns[8].end();
+            routine.body_end = insns[insns.len() - 10].addr;
+            if let [0xb8, lo, hi] = insns[9].raw.as_slice() {
+                if insns[9].reloc && i64::from(u16::from_le_bytes([*lo, *hi])) == ds
+                    && insns[10].raw == [0x8e, 0xd8] && !insns[10].reloc
+                {
+                    routine.body_start = insns[10].end();
+                }
+            }
         }
         return Some(routine);
     }

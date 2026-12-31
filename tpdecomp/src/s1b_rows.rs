@@ -5683,7 +5683,7 @@ impl Engine {
         }
         let first = crate::span::at(&self.insns, pos);
         let second = crate::span::at(&self.insns, pos + 1);
-        if first.reloc || second.reloc {
+        if first.reloc || second.reloc || self.label_addrs.contains(&second.addr) {
             return RowVerdict::Next;
         }
         if first.id != X86_INS_MOV || second.id != X86_INS_MOV {

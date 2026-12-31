@@ -12,8 +12,10 @@ No explanations, finished items or narration shall be placed here.
 
 ### Borland Pascal protected mode
 
-- Resolve shared entry points and unassigned code in the NE listings,
-  starting with JAZZ segments 0007 and 0009.
+- Follow tail jumps and shared entries in JAZZ segments 0007 and 0009,
+  starting with 0009:3B01, 3EB6 and 3EBD.
+- Trace callback addresses stored with CS and registered with DPMI in
+  segment 0009, keeping code separate from the MASI data.
 - Distinguish references to initialized data from uninitialized globals
   in the NE automatic data segment.
 

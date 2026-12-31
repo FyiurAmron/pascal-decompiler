@@ -148,6 +148,8 @@ impl Engine {
         let (head, limit, depth) = match bound {
             Bound::Constant(value) => (entry, value.to_string(), None),
             Bound::Saved(_, depth) => {
+                // A frame retry must leave the saved limit explicit.
+                if self.ctx.explicit_saved_bounds { return None; }
                 let (&head, (_, lines)) = self.found.flats.iter().find(|(_, (stop, _))| *stop == entry)?;
                 let (name, _) = self.ctx.frame_locals.get(&depth)?;
                 (head, lines.join("").strip_prefix(&format!("  {name} := "))?.strip_suffix(';')?.to_owned(), Some(depth))

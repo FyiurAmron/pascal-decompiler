@@ -334,7 +334,12 @@ pub(crate) fn render_linked_procedures_with_relay(
             paragraph: ctx.paragraph, data_paragraph: options.data_paragraph, data_symbol,
             code_symbol, code_names: &code_names,
         }).unwrap_or(body.instructions);
-        if let Some(kind) = body.special {
+        // An interrupt with a local frame needs ordinary local recovery
+        // and call resolution. Retain the interrupt calling convention.
+        let framed_interrupt = body.special == Some("interrupt") && body.sub_sp != 0;
+        if framed_interrupt {
+            special.insert(start, "interrupt".to_owned());
+        } else if let Some(kind) = body.special {
             let mut statements = match render_special_body(&instructions, &ctx, options.comments) {
                 Ok(lines) => lines,
                 Err(reason) => {
@@ -386,15 +391,26 @@ pub(crate) fn render_linked_procedures_with_relay(
         let slots = slots.unwrap_or_default();
         let cached = cache.as_deref_mut()
             .map(|cache| (cache, Inputs::snapshot(&instructions, &ctx, &slots)));
-        let convert = || convert_span(
-            instructions.clone(), ctx.clone(), &returns, slots.clone(), options.comments, origin,
-        ).and_then(|span| {
+        let convert = || {
+            let attempt = |ctx| convert_span(
+                instructions.clone(), ctx, &returns, slots.clone(), options.comments, origin,
+            );
+            let span = match attempt(ctx.clone()) {
+                // A saved loop limit can overlap a live local. Retry with
+                // explicit loop bookkeeping, keeping the complete frame.
+                Err("for-books") if origin == SpanOrigin::LinkedUnit => {
+                    ctx.allow_for = false;
+                    ctx.explicit_saved_bounds = true;
+                    attempt(ctx.clone())?
+                }
+                result => result?,
+            };
             if chain_temps_land(&span.engine.ctx) {
-                return Ok(span);
+                return Ok(UnitSpan::from(span));
             }
             ctx.allow_temps = false;
-            convert_span(instructions.clone(), ctx, &returns, slots, options.comments, origin)
-        }).map(UnitSpan::from);
+            attempt(ctx).map(UnitSpan::from)
+        };
         let conversion = match cached {
             Some((cache, inputs)) => cache.convert(start, inputs, convert),
             None => convert(),
@@ -796,6 +812,9 @@ fn assemble_scopes(
             lines.push(format!("procedure {name}; {kind};"));
             if kind == "interrupt" {
                 emit_locals(&mut lines, &procedure.locals);
+                if !procedure.labels.is_empty() {
+                    lines.extend(label_declaration(&procedure.labels));
+                }
                 lines.push("begin".into());
             }
             lines.extend(procedure.statements.iter().cloned());
