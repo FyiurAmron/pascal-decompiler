@@ -430,8 +430,10 @@ fn run_args(args: &[OsString]) -> Result<(), String> {
                 std::fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
                 output = Some(directory.join(tpdecomp_rs::exe_bundle::main_program_file(path)));
             }
+            write_source(&source, output.as_deref())?;
+            progress.summary(source.lines().count(), "PAS lines", output.as_deref());
             eprintln!("tpdecomp: partial protected-mode NE main only; no rebuild");
-            return write_source(&source, output.as_deref());
+            return Ok(());
         }
         if let Some(directory) = project.as_deref() {
             let Some(known @ ("5.0" | "5.5" | "7.0")) = info.version.as_deref() else {

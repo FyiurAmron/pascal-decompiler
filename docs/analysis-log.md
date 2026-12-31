@@ -13929,6 +13929,8 @@ at (8, 0) and (25, 0) throughout and are omitted.
   0002:6063 before shutdown at 000A:028F. The CLI's main and project
   outputs were identical. They omit the callees and cannot be linked.
   Release tests passed (2733 default, 164 opt-in); BOMBKI main 0.824 s.
+- 2026-12-31 `tests/de.sh JAZZ.EXE` reports the seven-line output path
+  before the partial-main warning. The file matches the earlier listing.
 - 2026-12-27 Squashed history: entries of this date for DIGIWARR.EXE
   and BUBBLE.EXE name the squashed commit that contains each measured change.
   Their figures were measured on the original commits, so a checkout of
