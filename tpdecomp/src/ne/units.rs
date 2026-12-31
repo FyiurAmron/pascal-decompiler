@@ -179,11 +179,21 @@ fn interfaces(
             &unit.layout, &unit.bodies, &maps, &callers, &ctx.variables);
         super::parameters::recover(unit, &maps, &callers);
         crate::exe::sign_compared_parameters(&unit.bodies, &mut unit.slots);
-        for body in &unit.bodies.procedures {
+        for body in &mut unit.bodies.procedures {
             let key = (id, body.start);
             if !unit.layout.entries.contains_key(&body.start) { continue; }
             let Some(slots) = unit.slots.get(&body.start) else { continue };
-            let result = crate::exe::unit_result_type(&body.instructions, slots);
+            let result = if slots.iter().all(|s| !s.is_result && !s.is_link)
+                && super::parameters::boolean_result(body, id, &callers)
+            {
+                body.special = Some("assembler");
+                Some("Boolean")
+            } else if super::parameters::product_result(body,id,&callers) {
+                body.special = Some("assembler");
+                Some("Integer")
+            } else {
+                crate::exe::unit_result_type(&body.instructions, slots)
+            };
             symbols.procedure_interfaces.insert(key, (slots.clone(), result));
         }
     }
@@ -213,6 +223,7 @@ pub(super) fn recover(
     }
     let flags = crate::config::active().layout_flags();
     let mut ctx = SpanCtx {
+        protected_mode: true,
         rtl_safe: true, bundle_rows: flags.runtime_evidence, pointer_pool: flags.runtime_evidence,
         far_names: std::sync::Arc::new(helpers.iter().map(|(&at, h)| (at, h.name.clone())).collect()),
         standard_files: Some(HashSet::new()), ..Default::default()
@@ -236,7 +247,12 @@ pub(super) fn recover(
         let mut uses = vec![];
         if data.is_some() { uses.push(format!("TPD{:04X}", image.ds)); }
         for (&(seg, off), (slots, result)) in &symbols.procedure_interfaces {
-            if seg == id { continue; }
+            if seg == id {
+                if let Some(kind) = result {
+                    context.results.insert(off, (*kind).into());
+                }
+                continue;
+            }
             let other = &symbols.code_units[&seg].0;
             crate::main_text::bind_cross_call(&mut context, (seg, off), other,
                 &symbols.entries[&seg][&off], slots, *result);

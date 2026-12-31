@@ -1756,6 +1756,23 @@ impl Engine {
                 }
                 self.compose_text(&source)
             }
+            // An untyped var formal takes the address of the actual storage
+            // regardless of the declaration chosen for that cell.
+            Slot::Address(source) if slot.size == 4 && slot.is_var && kind.is_empty() => {
+                match source {
+                    Address::Element(text, _) => Some(text),
+                    Address::Data(offset) => {
+                        let entry = self.ctx.variables.get(&offset)?;
+                        Some(s1b_help::var_text(&self.ctx, offset, entry))
+                    }
+                    Address::Frame(depth) => Some(self.ctx.frame_locals.get(&depth)?.0.clone()),
+                    Address::Param(offset) => {
+                        let index = self.ctx.slots.iter().position(|s| s.offset == offset && s.is_var && s.size == 4)?;
+                        Some(s1b_help::param_slot_name(index as i64))
+                    }
+                    _ => None,
+                }
+            }
             Slot::Address(source) if slot.size == 4 && slot.is_var => {
                 let kinds: &[&str] = &[kind.as_str()];
                 let direct = match source {

@@ -7,6 +7,8 @@ use crate::s1b::{Engine, STATEMENT_CAP};
 mod captured_byte;
 #[path = "captured_field.rs"]
 mod captured_field;
+#[path = "local_far_fields.rs"]
+mod local_far_fields;
 
 // Only the canonical DI-only ModR/M forms, with register field zero.
 fn field(base: &str, operand: &[u8], word: bool) -> Option<String> {

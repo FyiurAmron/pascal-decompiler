@@ -78,6 +78,14 @@ before `a81f41d00`. Files named under `build/tmp/` were temporary.
   contextual notes. Reports count provable, likely and unknown
   instructions separately. Mixed files with zero unknown instructions
   have a yellow Pascal percentage in the ledger.
+- The ledger separates the `Total` row from the file list. Its percentage
+  uses the combined Pascal and assembly line counts. A mismatch in a file
+  stays red even if another file offsets the difference in the total.
+- The protected-mode word scanner follows scaled indices, saved far pointers,
+  byte and word fields, comparisons, and sums widened through DX:AX. It uses
+  the file helper's argument order to distinguish a file, an untyped buffer
+  and a `LongInt` position. A direct assembler result can feed a Pascal
+  expression when the routine and its callers establish its type.
 - Code-classified gaps are emitted as disassembled BASM instructions, not as hex
   dumps. Near branch targets that land on a decoded instruction start inside any
   code gap become shared `@Lxxxx:` labels across gaps. Instructions that cannot

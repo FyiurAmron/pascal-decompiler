@@ -28,10 +28,14 @@ mod flag_word_exit;
 mod segment_memory;
 #[path = "port_io.rs"]
 mod port_io;
+#[path = "word_port.rs"]
+mod word_port;
+#[path = "frame_step.rs"]
+mod frame_step;
 #[path = "command_line.rs"]
 mod command_line;
 #[path = "frame_scale.rs"]
-mod frame_scale;
+pub(crate) mod frame_scale;
 #[path = "frame_string_literal.rs"]
 pub(crate) mod frame_string_literal;
 #[path = "field_remainder.rs"]
@@ -4476,7 +4480,7 @@ impl Engine {
 
     pub fn attempt_far_store(&mut self, pos: i64) -> RowVerdict {
         if self.ctx.g_plus {
-            if let Some(stop) = self.far_record_moves(pos) {
+            if let Some(stop) = self.far_record_moves(pos).or_else(|| self.local_far_fields(pos)) {
                 return RowVerdict::Commit(stop);
             }
         }
@@ -6128,7 +6132,7 @@ impl Engine {
     }
 
     pub fn attempt_ptr_store(&mut self, pos: i64) -> RowVerdict {
-        if let Some(stop) = self.segment_memory(pos).or_else(|| self.port_io(pos)) {
+        if let Some(stop) = self.segment_memory(pos).or_else(|| self.port_io(pos)).or_else(|| self.word_port(pos)) {
             return RowVerdict::Commit(stop);
         }
         let got = std::panic::catch_unwind(|| {
@@ -6366,6 +6370,9 @@ impl Engine {
 
     pub fn attempt_word_arith(&mut self, pos: i64) -> RowVerdict {
         if self.ctx.g_plus {
+            if let Some(stop) = self.frame_step(pos) {
+                return RowVerdict::Commit(stop);
+            }
             if let Some((stop, line)) = self.frame_scale(pos) {
                 self.commit_flat(pos, stop, line);
                 return RowVerdict::Commit(stop);

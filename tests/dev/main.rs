@@ -9,6 +9,7 @@ mod ne_parameters;
 mod ne_selectors;
 mod ne_shapes;
 mod synthetic;
+mod word_transfers;
 
 /// A file that is not listed above would be skipped without a notice.
 #[test]

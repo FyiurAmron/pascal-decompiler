@@ -75,7 +75,10 @@ The project needs no original EXE, application OBJ files or prebuilt units.
 If the build stops after installing the library,
 remove the generated `TPP.TPL` before retrying.
 
-`BPCMAP.TSV` compares compiled procedures with the input before fixups.
+`BPCMAP.TSV` compares compiled blocks with the input before fixups.
+This includes assembler procedures that hold indexed CS tables. The
+placement plan can select matching parts of an instruction, for example
+the opcode of a branch whose displacement changed.
 `LinkFragments` in each affected unit supplies unmatched encodings and
 literal data as inline assembly. `PMBIND.PAS` places the freshly compiled
 code, entry points and linker references within each `.TPP` according to

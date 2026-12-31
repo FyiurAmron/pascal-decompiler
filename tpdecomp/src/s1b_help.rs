@@ -913,6 +913,7 @@ pub fn var_want(typename: &str) -> Option<&'static str> {
         "Word" => Some("word"),
         "Integer" => Some("integer"),
         "Text" => Some("text"),
+        "file" => Some("file"),
         "string" => Some("string"),
         "Pointer" => Some("pointer"),
         _ => None,
@@ -1391,7 +1392,7 @@ pub fn param_arg_text(
                 entry = &owned;
             }
             if slot.is_var {
-                if var_want(&slot.typename).as_deref() != Some(entry.1.as_str()) {
+                if !slot.typename.is_empty() && var_want(&slot.typename).as_deref() != Some(entry.1.as_str()) {
                     // TPC passes Word(I) by address for an Integer local:
                     // the cast keeps the same SS:DI pair without a temporary.
                     if slot.typename == "Word" && entry.1 == "integer"
@@ -1440,7 +1441,7 @@ pub fn param_arg_text(
             let entry = variables.get(&value)?;
             if slot.is_var {
                 let need = var_want(&slot.typename);
-                if need.as_deref() != Some(entry.1.as_str()) {
+                if !slot.typename.is_empty() && need.as_deref() != Some(entry.1.as_str()) {
                     if let (Some(votes), Some(need)) = (vsink, need) {
                         if (need == "byte"
                             || need == "word"

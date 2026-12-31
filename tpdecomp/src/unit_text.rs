@@ -224,6 +224,9 @@ pub(crate) fn render_linked_procedures_with_relay(
     // The procedures of a program may already know that a word is signed.
     let signed = std::mem::take(&mut context.results);
     context.results = bodies.procedures.iter().filter(|body| !options.assembly.contains(&body.start)).filter_map(|body| {
+        if body.special == Some("assembler") && signed.contains_key(&body.start) {
+            return Some((body.start, signed.get(&body.start)?.clone()));
+        }
         let slots = options.slots.get(&body.start).map(Vec::as_slice).unwrap_or_default();
         let kind = result_type(&body.instructions, slots)?;
         let integer = kind == "Word" && signed.get(&body.start).is_some_and(|kind| kind == "Integer");
@@ -280,7 +283,7 @@ pub(crate) fn render_linked_procedures_with_relay(
     let mut procedures: Vec<ProcedureText> = Vec::with_capacity(bodies.procedures.len());
     let mut special = BTreeMap::new();
     let mut near = HashSet::new();
-    let mut io_minus = false;
+    let mut io_minus = context.protected_mode && context.io_bare;
     let mut var_relaxed = false;
     let mut votes = Vec::new();
     // Unit children precede their owners. Convert owners first so the same
@@ -357,8 +360,12 @@ pub(crate) fn render_linked_procedures_with_relay(
                     locals = views;
                 }
             }
+            let (header, result) = if kind == "assembler" && signed.contains_key(&start) {
+                let slots = ctx.params.get(&start).map(Vec::as_slice).unwrap_or_default();
+                (parameter_declarations(slots, false, options.string_aliases), context.results.get(&start).cloned())
+            } else { (String::new(), None) };
             procedures.push(ProcedureText {
-                start, name, header: String::new(), result: None, locals,
+                start, name, header, result, locals,
                 statements, labels: BTreeMap::new(), stack_check: false, recorded_line,
             });
             special.insert(start, kind.to_owned());
@@ -396,6 +403,10 @@ pub(crate) fn render_linked_procedures_with_relay(
                 instructions.clone(), ctx, &returns, slots.clone(), options.comments, origin,
             );
             let span = match attempt(ctx.clone()) {
+                Err("trimmed array anchor") if ctx.protected_mode => {
+                    ctx.allow_temps = false;
+                    attempt(ctx.clone())?
+                }
                 // A saved loop limit can overlap a live local. Retry with
                 // explicit loop bookkeeping, keeping the complete frame.
                 Err("for-books") if origin == SpanOrigin::LinkedUnit => {
@@ -607,6 +618,10 @@ pub fn parameter_declarations(
         if slot.is_link || slot.is_result {
             continue;
         }
+        if slot.is_var && slot.typename.is_empty() {
+            declarations.push(format!("var {}", crate::s1b_help::param_slot_name(index as i64)));
+            continue;
+        }
         if slot.typename == crate::const_strings::CONST_STRING {
             declarations.push(format!("const {}: string", crate::s1b_help::param_slot_name(index as i64)));
             continue;
@@ -656,7 +671,7 @@ pub fn unit_declarations(unit: UnitDeclarations<'_>) -> Vec<String> {
         if !unit.publics.contains(start) || unit.near_forwards.contains(start) {
             continue;
         }
-        if let Some(kind) = unit.special.get(start) {
+        if let Some(kind) = unit.special.get(start).filter(|_| result.is_none()) {
             lines.push(format!("procedure {name}; {kind};"));
         } else {
             lines.push(format!("{};", procedure_heading(name, header, result.as_deref())));
@@ -812,7 +827,8 @@ fn assemble_scopes(
             continue;
         }
         if let Some(kind) = special.get(&start) {
-            lines.push(format!("procedure {name}; {kind};"));
+            let head = procedure_heading(name, &procedure.header, procedure.result.as_deref());
+            lines.push(format!("{head}; {kind};"));
             if kind == "interrupt" {
                 emit_locals(&mut lines, &procedure.locals);
                 if !procedure.labels.is_empty() {

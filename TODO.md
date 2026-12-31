@@ -12,12 +12,13 @@ No explanations, finished items or narration shall be placed here.
 
 ### Borland Pascal protected mode
 
-- Recover typed far-pointer fields and comparisons in JAZZ 0008:2958
-  and 0009:1555 through the shared record and branch lifters.
-- Trace unlifted `var` arguments at calls to 0006:3B08, results of
-  0009:0002 and `Random` expressions at System:1941.
+- Recover the remaining indexed record accesses in JAZZ 0008:2958 and
+  0009:1555, including pointer reloads after conditional branches.
+- Trace the nine remaining assembly calls to 0006:3B08, the 24 to 0009:0002
+  and the 32 `Random` calls at System:1941 in the JAZZ segment listings.
 - Compare BPC frame and branch choices in partial `BPCMAP.TSV` blocks,
-  starting with 0005:6B6A. Reduce the inline data in `LinkFragments`.
+  starting with 0008:2958 and 0005:6B6A. Reduce the inline data in
+  `LinkFragments`.
 - Follow tail jumps and shared entries in JAZZ segments 0007 and 0009,
   starting with 0009:3B01, 3EB6 and 3EBD.
 - Trace callback addresses stored with CS and registered with DPMI in

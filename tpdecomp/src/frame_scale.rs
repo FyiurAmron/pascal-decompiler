@@ -20,7 +20,7 @@ pub(super) fn frame_operand(ins: &MInsn, opcode: u8) -> Option<i64> {
 // A following Jcc, ADC, PUSHF etc. can still observe an arithmetic update
 // across register loads or argument setup. Stop at a new flag producer
 // or the procedure boundary; do not follow unknown control flow.
-pub(super) fn update_flags_dead(rest: &[MInsn], writes_carry: bool) -> bool {
+pub(crate) fn update_flags_dead(rest: &[MInsn], writes_carry: bool) -> bool {
     for ins in rest {
         match ins.mnemonic.as_str() {
             "mov" | "lea" | "les" | "lds" | "push" | "pop" | "xchg" | "cbw" | "cwd"

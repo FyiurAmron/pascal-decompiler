@@ -10,6 +10,9 @@ use crate::s1b::{Engine, STATEMENT_CAP};
 use crate::s1b_help;
 use crate::s6::MInsn;
 
+mod protected;
+mod files;
+
 pub(super) const ATOM: u8 = 0;
 pub(super) const PRODUCT: u8 = 1;
 pub(super) const SUM: u8 = 2;
@@ -108,6 +111,9 @@ fn element(kind: &str) -> Option<(i64, &'static str, &str, &'static str)> {
 
 #[derive(Default)]
 pub(super) struct Scan {
+    far: Option<String>,
+    far_index: Option<String>,
+    pending_pointer: bool,
     pub(super) ax: Option<Value>,
     pub(super) bx: Option<Value>,
     pub(super) cx: Option<Value>,
@@ -153,7 +159,7 @@ impl Scan {
     /// Whether the code has used every value that it loaded. TPC loads no
     /// other, so what is left belongs to code that the scan does not know.
     fn used_up(&self) -> bool {
-        (self.spare || self.ax.is_none() && self.dx.is_none()) && self.bx.is_none() && self.cx.is_none()
+        !self.pending_pointer && (self.spare || self.ax.is_none() && self.dx.is_none()) && self.bx.is_none() && self.cx.is_none()
             && self.di.is_none() && self.si.is_none()
     }
 }
@@ -408,6 +414,29 @@ impl Engine {
                 return Some(stop);
             }
             let insn = self.insns[at as usize].clone();
+            if self.ctx.protected_mode && !scan.low {
+                if let Some(count) = self.extended_sum(&mut scan, at) {
+                    at += count;
+                    continue;
+                }
+            }
+            if self.ctx.protected_mode && matches!(insn.raw.first(), Some(0x81 | 0x89)) {
+                if let Some((line, stop)) = self.saved_pointer(&mut scan, at) {
+                    return self.word_line(scan, line, pos, stop, nested);
+                }
+            }
+            if self.ctx.protected_mode && insn.raw.first() == Some(&0xc4) && self.select_pointer(&mut scan, at).is_some() {
+                at += 1;
+                continue;
+            }
+            if self.ctx.protected_mode && insn.raw.first() == Some(&0x26)
+                && scan.far.is_none() && scan.far_index.is_none() && scan.di.is_none()
+            {
+                if let Some(view) = self.retained_local_view(pos, at) {
+                    scan.far = Some(view.0.clone());
+                    scan.views.push(view);
+                }
+            }
             // TPC 5.x negates in place, TPC 7.0 uses the sign word.
             if let (Some([sign, skip, negate]), false) = (self.insns.get(at as usize..at as usize + 3), scan.low) {
                 if matches!(sign.raw.as_slice(), [0x09 | 0x0b, 0xc0]) && skip.raw == [0x79, 2] && negate.raw == [0xf7, 0xd8] {
@@ -435,6 +464,20 @@ impl Engine {
             let test = self.word_test(&mut scan, &insn);
             if let Some(test) = test {
                 let jump = self.insns.get(at as usize + 1)?;
+                if self.ctx.protected_mode && jump.raw == [0xb0,0] {
+                    let [skip, inc] = self.insns.get(at as usize+2..at as usize+4)? else { return None };
+                    if skip.branch_target != Some(inc.end()) || inc.raw != [0x40]
+                        || self.jumpers.get(&inc.end())?.as_slice() != [skip.addr]
+                        || (at+1..=at+3).any(|p| self.consumed.contains(&p)
+                            || self.label_addrs.contains(&self.insns[p as usize].addr))
+                    { return None; }
+                    let text = test.text(skip.raw[0], true)?;
+                    scan.ax = Some(Value { level: RELATION, ..Value::atom(text, "boolean") });
+                    (scan.low, scan.whole) = (true,true);
+                    scan.inner = inc.end()+1;
+                    at += 4;
+                    continue;
+                }
                 if self.consumed.contains(&(at + 1)) || self.label_addrs.contains(&jump.addr) {
                     return None;
                 }
@@ -572,12 +615,15 @@ impl Engine {
             };
             terms.push(term);
         }
-        let text = loop {
+        let mut text = loop {
             if let Some(text) = joined(&terms) {
                 break text;
             }
             terms.pop().filter(|_| !terms.is_empty())?;
         };
+        if self.ctx.protected_mode && text.len() > 104 {
+            text = wrapped(format!("  {text}"))?.join("\n").trim_start().to_owned();
+        }
         let Term { target, stop, end, .. } = *terms.last()?;
         // The head of a `for` stores the value that it has compared.
         if self.insns.get(stop as usize).is_some_and(|next| match next.raw.as_slice() {
@@ -619,10 +665,21 @@ impl Engine {
                 let leaves = self.by_addr.get(&target).is_some_and(|&at| {
                     self.insns[at as usize - 1].branch_target == Some(self.ctx.body_end)
                 });
-                if leaves && !self.ctx.profile.scan_before_rows {
+                if leaves && !self.ctx.profile.scan_before_rows && !self.ctx.protected_mode {
                     return None;
                 }
-                self.commit_cond_else(pos, &header, &text)?;
+                if self.commit_cond_else(pos, &header, &text).is_none() {
+                    if !self.ctx.protected_mode || terms.len() != 1 || target > self.ctx.body_end
+                        || self.cond_crossed(start, target) { return None; }
+                    let term = &terms[0];
+                    let taken = term.test.clone().text(term.opcode,false)?;
+                    let action = if target == self.ctx.body_end { "Exit".into() }
+                        else if self.by_addr.contains_key(&target) { format!("goto L{target:04X}") }
+                        else { return None };
+                    let line = wrapped(format!("  if {taken} then {action};"))?.join("\n");
+                    self.consumed.extend(pos..stop);
+                    self.found.gotos.insert(start,(target,line,end));
+                }
             }
         }
         self.settle(scan);
@@ -901,6 +958,9 @@ impl Engine {
     }
 
     fn word_test(&mut self, scan: &mut Scan, insn: &MInsn) -> Option<Test> {
+        if self.ctx.protected_mode && !insn.reloc && insn.raw.first() == Some(&0x26) {
+            return self.far_test(scan, insn);
+        }
         if self.system_routine(insn) == Some("set_member") {
             return self.set_test(scan);
         }
@@ -948,6 +1008,9 @@ impl Engine {
     fn word_step(&mut self, scan: &mut Scan, at: i64) -> Option<Option<String>> {
         let insn = self.insns[at as usize].clone();
         if let Some(key) = insn.far_call {
+            if scan.pending_pointer { return None; }
+            scan.far = None;
+            scan.far_index = None;
             return self.scanned_call(scan, at, Some(key));
         }
         if insn.reloc {
@@ -981,6 +1044,110 @@ impl Engine {
         };
         if loads && scan.ax.is_some() {
             return None;
+        }
+        if self.ctx.protected_mode && self.ctx.g_plus {
+            match insn.raw.as_slice() {
+                [0x31 | 0x33,0xff] if scan.di.is_none() => {
+                    scan.di = Some(vec![("0".into(),1)]);
+                    return Some(None);
+                }
+                [0x07] if self.insns.get(at as usize+1)?.raw == [0x06]
+                    && self.insns.get(at as usize+2)?.raw == [0x57] => {
+                    let Slot::Word(seg) = scan.stack.pop()? else { return None };
+                    let offset = if let Some(Address::Data(n)) = scan.address.take() {
+                        n.to_string()
+                    } else {
+                        let [(index,1)] = scan.di.as_deref()? else { return None };
+                        index.clone()
+                    };
+                    scan.di = None;
+                    scan.stack.push(Slot::Address(Address::Element(format!("Mem[{}:{offset}]",seg.text),1)));
+                    return Some(None);
+                }
+                [0x06] if at > 0 && self.insns[at as usize-1].raw == [0x07]
+                    && matches!(scan.stack.last(),Some(Slot::Address(Address::Element(_,1)))) => return Some(None),
+                [0x57] if at >= 2 && self.insns[at as usize-2].raw == [0x07]
+                    && matches!(scan.stack.last(),Some(Slot::Address(Address::Element(_,1)))) => return Some(None),
+                [0x69 | 0x6b, ..] => {
+                    self.scaled_operand(scan, &insn)?;
+                    return Some(None);
+                }
+                [0x80, arg @ .., step @ 2..=127] if matches!(arg.first()? & 0x38, 0 | 0x28) => {
+                    if !crate::s1b_rows::frame_scale::update_flags_dead(&self.insns[at as usize+1..], true) {
+                        return None;
+                    }
+                    let dest = self.word_operand(scan,arg,false)?;
+                    if dest.kind != "byte" || dest.text.starts_with("Length(") { return None; }
+                    let verb = if arg[0] & 0x38 == 0 { "Inc" } else { "Dec" };
+                    return Some(Some(format!("  {verb}({}, {step});", dest.text)));
+                }
+                [op @ (0x00 | 0x01 | 0x28 | 0x29), arg @ ..] if arg.first()? & 0x38 == 0 && !scan.wide => {
+                    let wide = op & 1 != 0;
+                    if wide && scan.low || !crate::s1b_rows::frame_scale::update_flags_dead(&self.insns[at as usize+1..], true) {
+                        return None;
+                    }
+                    let dest = self.word_operand(scan,arg,wide)?;
+                    let value = scan.ax.take()?.plain();
+                    if dest.text.starts_with("Length(") || [&dest,&value].iter().any(|v|
+                        !matches!(v.kind.as_str(), "byte" | "shortint" | "integer" | "word" | "number"))
+                    { return None; }
+                    let verb = if *op < 2 { "Inc" } else { "Dec" };
+                    return Some(Some(format!("  {verb}({}, {});", dest.text, value.text)));
+                }
+                [0x26, ..] => return self.far_step(scan, &insn),
+                [0x03,0xf8] if scan.far.is_some() && scan.di.is_none() && !scan.low && !scan.wide => {
+                    if scan.far_index.is_some() { return None; }
+                    scan.far_index = Some(scan.ax.take()?.plain().text);
+                    return Some(None);
+                }
+                [0x98] if scan.low && scan.ax.as_ref()?.kind == "byte" => {
+                    let value = scan.ax.take()?;
+                    scan.ax = Some(Value::atom(format!("ShortInt({})",value.text),"shortint"));
+                    scan.low = false;
+                    return Some(None);
+                }
+                [0x8a, 0xd0] if scan.low && scan.dx.is_none() && scan.ax.as_ref()?.kind == "boolean" => {
+                    scan.dx = scan.ax.take();
+                    scan.low = false;
+                    return Some(None);
+                }
+                [op @ (0x22 | 0x0a), 0xc2] if scan.low => {
+                    let (left,right) = (scan.dx.take()?,scan.ax.take()?);
+                    if left.kind != "boolean" || right.kind != "boolean" { return None; }
+                    let op = if *op == 0x22 { "and" } else { "or" };
+                    let text = format!("({}) {op} ({})",left.text,right.text);
+                    scan.ax = Some(Value { level: RELATION, ..Value::atom(text,"boolean") });
+                    return Some(None);
+                }
+                [0x6a, _] | [0x68, _, _] => {
+                    let value = match insn.raw.as_slice() {
+                        [_, lo, hi] => i16::from_le_bytes([*lo, *hi]),
+                        _ => i16::from(insn.raw[1] as i8),
+                    };
+                    scan.narrow.remove(&scan.stack.len());
+                    scan.stack.push(Slot::Word(Scalar { text: value.to_string(), kind: "number".into() }));
+                    return Some(None);
+                }
+                [0xc1, 0xe7, count @ 1..=14] => {
+                    for (_, scale) in scan.di.as_mut()? { *scale = scale.checked_mul(1 << count)?; }
+                    return Some(None);
+                }
+                [0xc1, 0xe0, count @ 1..=14] if !scan.low => {
+                    let value = scan.ax.as_mut()?;
+                    value.scale = value.scale.checked_mul(1 << count)?;
+                    return Some(None);
+                }
+                [0xc1, 0xe8, count @ 1..=15] if !scan.low => {
+                    scan.ax = Some(binary(scan.ax.take()?, "shr", Value::number(i64::from(*count)), PRODUCT)?);
+                    return Some(None);
+                }
+                [op @ (0x25 | 0x0d | 0x35), lo, hi] if !scan.low => {
+                    let (op, level) = match op { 0x25 => ("and", PRODUCT), 0x0d => ("or", SUM), _ => ("xor", SUM) };
+                    scan.ax = Some(binary(scan.ax.take()?, op, Value::number(word(*lo, *hi)), level)?);
+                    return Some(None);
+                }
+                _ => {}
+            }
         }
         match insn.raw.as_slice() {
             [0xb8, low, high] => {
@@ -1246,7 +1413,11 @@ impl Engine {
                 let name = if modrm & 0x38 == 0 { "Inc" } else { "Dec" };
                 return Some(Some(format!("  {name}({});", target.text)));
             }
-            [0xe8, ..] => return self.scanned_call(scan, at, None),
+            [0xe8, ..] => {
+                scan.far = None;
+                scan.far_index = None;
+                return self.scanned_call(scan, at, None);
+            }
             _ => return None,
         }
         Some(None)
@@ -1260,6 +1431,9 @@ impl Engine {
                 (format!("Random({})", limit.text), "word")
             }
             "ioresult" => ("IOResult".to_owned(), "integer"),
+            name if self.ctx.protected_mode && name.starts_with("file_") => {
+                return self.file_call(scan,name).map(Some);
+            }
             name => {
                 let name = name.to_owned();
                 return self.data_call(scan, &name);
@@ -1269,6 +1443,44 @@ impl Engine {
         scan.ax = Some(Value::atom(text, kind));
         (scan.bx, scan.cx, scan.dx, scan.di, scan.si) = (None, None, None, None, None);
         Some(None)
+    }
+
+    // The inferred scalar type of a var parameter can differ from the
+    // caller's storage type. An absolute view preserves the actual address
+    // and lets BPC check the formal type without allocating another local.
+    fn reference_view(&self, scan: &mut Scan, address: &Address, ty: &str) -> Option<String> {
+        let ty = if ty.is_empty() { "Byte" } else { ty };
+        let kind = ty.to_ascii_lowercase();
+        let size = match kind.as_str() {
+            "longint" | "pointer" => 4,
+            "file" => 128,
+            _ => super::kind_size(&kind)?,
+        };
+        let (view, anchor, pad) = match *address {
+            Address::Data(at) => {
+                let base = self.ctx.variables.iter().map(|(&a, (n,_))| (a,n.clone()))
+                    .chain(self.ctx.arrays.iter().map(|(&a,(n,_))| (a,n.clone())))
+                    .chain(self.ctx.program_gaps.keys().map(|&a| (a,format!("F{a:04X}"))))
+                    .filter(|(a,n)| *a <= at && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+                    .max_by_key(|(a,_)| *a)?;
+                (format!("Ref{ty}{at:04X}"), base.1, at-base.0)
+            }
+            Address::Frame(depth) if depth >= size && depth <= self.ctx.sub_sp => {
+                let (start, name) = self.ctx.frame_locals.iter().map(|(&a,(n,_))| (a,n))
+                    .chain(self.ctx.frame_buffers.iter().map(|(&a,(n,_))| (a,n)))
+                    .filter(|(a,n)| *a >= depth && n.starts_with(['L','P']))
+                    .min_by_key(|(a,_)| *a)?;
+                (format!("Ref{ty}L{depth}"), name.clone(), start-depth)
+            }
+            _ => return None,
+        };
+        let (name, decl) = if pad == 0 {
+            (view.clone(), format!("{ty} absolute {anchor}"))
+        } else {
+            (format!("{view}.V"), format!("packed record P: array[1..{pad}] of Byte; V: {ty} end absolute {anchor}"))
+        };
+        scan.views.push((view, decl));
+        Some(name)
     }
 
     /// A call of a program or unit procedure with the arguments on the stack.
@@ -1303,7 +1515,7 @@ impl Engine {
         }
         let mut arguments = Vec::new();
         for slot in slots.iter().rev() {
-            let mut value = scan.stack.pop()?;
+            let mut value = self.long_argument(scan,slot)?;
             if let Slot::Word(word) = &mut value {
                 // TPC extends a byte for a parameter of two bytes.
                 if matches!(slot.typename.as_str(), "Word" | "Integer") && scan.narrow.contains(&scan.stack.len()) {
@@ -1312,13 +1524,21 @@ impl Engine {
                 if slot.typename == "Word" && word.kind == "number" {
                     word.text = (word.text.parse::<i64>().ok()? & 0xffff).to_string();
                 }
+                if self.ctx.protected_mode && slot.typename == "Byte" && word.kind == "number" {
+                    word.text = (word.text.parse::<i64>().ok()? & 0xff).to_string();
+                }
             }
             if let (Slot::Pointer(name), true) = (&value, slot.is_var && slot.typename.is_empty()) {
                 arguments.push(format!("{name}^"));
                 continue;
             }
             let mut aliased = false;
-            arguments.push(self.compose_argument(value, slot, &mut aliased)?);
+            let argument = self.compose_argument(value.clone(), slot, &mut aliased).or_else(|| {
+                if !self.ctx.protected_mode || !slot.is_var || slot.size != 4 { return None; }
+                let Slot::Address(address) = &value else { return None };
+                self.reference_view(scan, address, &slot.typename)
+            })?;
+            arguments.push(argument);
         }
         arguments.reverse();
         let text = s1b_help::call_text(&name, &arguments);
@@ -1360,6 +1580,34 @@ mod tests {
         let stop = e.word_statement(0, false)?;
         assert_eq!(stop as usize, e.insns.len());
         Some(e.found.flats[0].1.join("\n").trim().to_owned())
+    }
+
+    #[test]
+    fn protected_sum_needs_the_matching_carry() {
+        let mut code = [0x8b, 0x46, 0xfe, 0x99, 0x8b, 0xc8, 0x8b, 0xda,
+            0xa1, 2, 1, 0x31, 0xd2, 0x03, 0xc1, 0x13, 0xd3, 0xa3, 2, 1];
+        let scan = |bytes: &[u8]| {
+            let mut e = engine(bytes, CompilerProfile::TP55);
+            e.ctx.protected_mode = true;
+            e.ctx.g_plus = true;
+            e.word_statement(0, false)?;
+            Some(e.found.flats[0].1.join("\n"))
+        };
+        assert_eq!(scan(&code).as_deref(), Some("  G0102 := Word(G0102 + L2);"));
+        code[15] = 0x1b;
+        assert_eq!(scan(&code), None);
+    }
+
+    #[test]
+    fn protected_pointer_index_applies_to_the_selected_field() {
+        let code = [0xa1, 2, 1, 0xc1, 0xe0, 6, 0xc4, 0x3e, 0, 2, 0x03, 0xf8,
+            0x26, 0x8a, 0x45, 7, 0x30, 0xe4, 0xa3, 2, 1];
+        let mut e = engine(&code, CompilerProfile::TP55);
+        e.ctx.protected_mode = true;
+        e.ctx.g_plus = true;
+        assert_eq!(e.word_statement(0, false), Some(7));
+        assert_eq!(e.found.flats[0].1, ["  G0102 := Ord(Ptr0200[G0102 * 64 + 7]);"]);
+        assert_eq!(e.ctx.index_views["Ptr0200"], "PChar absolute G0200");
     }
 
     #[test]

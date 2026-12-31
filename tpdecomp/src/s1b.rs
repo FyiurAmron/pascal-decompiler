@@ -85,6 +85,8 @@ pub enum VsinkVote {
 /// `table_layouts`, `param_temps`, and `variables` in definition order.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SpanCtx {
+    /// BPC /CP addresses code by logical NE segment.
+    pub protected_mode: bool,
     pub profile: crate::compiler_profile::CompilerProfile,
     /// Words that the code does not treat as unsigned are Integers.
     pub prefer_integers: bool,

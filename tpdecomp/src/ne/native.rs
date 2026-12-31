@@ -27,7 +27,7 @@ impl Part {
     fn contains(&self, off: usize) -> bool { (self.start..self.end).contains(&off) }
 }
 
-fn declaration(line: &str) -> Option<usize> {
+pub(super) fn declaration(line: &str) -> Option<usize> {
     let tail = line.strip_prefix("procedure P").or_else(|| line.strip_prefix("function P"))?;
     let name = tail.split(['(', ';', ':']).next()?.rsplit('_').next()?;
     if name.len() != 4 { return None; }

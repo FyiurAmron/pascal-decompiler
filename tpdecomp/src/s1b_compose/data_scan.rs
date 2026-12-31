@@ -1,10 +1,10 @@
-//! Strings, sets, pointers and typed files of the TPC 5.x statement scan.
+//! Strings, sets, pointers and typed files of the word statement scan.
 //!
 //! These values are addresses on the stack. System routines take them and
 //! leave a word, the address of a string temporary, or nothing.
 
 use super::word_scan::{Scan, Test, Value, SUM};
-use super::{word, Address, Slot};
+use super::{displacement, word, Address, Machine, Slot, Step};
 use crate::pool_constants::PoolConstant;
 use crate::s1b::Engine;
 use crate::s1b_help;
@@ -55,6 +55,9 @@ impl Engine {
     /// Follow a form of several instructions at `at`. The result is like that
     /// of `real_step`.
     pub(super) fn data_step(&mut self, scan: &mut Scan, at: i64) -> Option<(i64, Option<String>)> {
+        if self.ctx.protected_mode {
+            if let Some(step) = self.file_step(scan, at) { return Some(step); }
+        }
         let code: Vec<_> = self.insns.iter().skip(at as usize).take(3).cloned().collect();
         let insn = code.first()?;
         if insn.far_call.is_some() {
@@ -97,6 +100,13 @@ impl Engine {
                 let (text, view, _) = self.word_element(&index, displacement, "pointer")?;
                 scan.views.push(view);
                 Some((2, Some(format!("  {text} := {};", scan.pointer.take()?))))
+            }
+            [0xc4, 0x7e | 0xbe, ..] if pushed && self.ctx.protected_mode => {
+                let offset = displacement(&insn.raw, 2)?;
+                s1b_help::far_string_param(&self.ctx, offset, false)?;
+                scan.stack.push(Slot::Address(Address::Param(offset)));
+                (scan.di, scan.address) = (None, None);
+                Some((3, None))
             }
             &[0xc4, 0x3e, low, high] if pushed => {
                 let pointer = self.compose_cell(word(low, high), &["pointer"])?;
@@ -157,6 +167,96 @@ impl Engine {
         Some((3, Some(format!("  {name}({file}, {value});"))))
     }
 
+    /// Capacity supplied to a direct DS assignment in this procedure.
+    fn assigned_capacity(&self, at: i64) -> Option<i64> {
+        let [lo, hi] = (at as u16).to_le_bytes();
+        self.insns.windows(5).find_map(|code| {
+            if code[0].raw != [0xbf, lo, hi] || code[0].reloc
+                || code[1].raw != [0x1e] || code[2].raw != [0x57]
+                || self.system_routine(&code[4]) != Some("str_insert")
+            {
+                return None;
+            }
+            s1b_help::push_immediate(&code[3])
+        })
+    }
+
+    /// The word scan can supply computed operands to the same string
+    /// helpers as the stack composer. Keep the temporary depths until
+    /// the enclosing assignment or call commits the entire expression.
+    fn string_expression(&mut self, scan: &mut Scan, name: &str) -> Option<Option<String>> {
+        if !self.ctx.allow_temps {
+            return None;
+        }
+        // A length byte can sit at the end of one gap with the first
+        // character named separately. Use the same view as its assignment.
+        if matches!(name, "str_copy" | "str_append") {
+            if let Some(Slot::Address(Address::Data(at))) = scan.stack.last().cloned() {
+                if self.compose_text(&Address::Data(at)).is_none() {
+                    let capacity = self.assigned_capacity(at)?;
+                    let view = self.string_target(scan, &Address::Data(at), capacity)?;
+                    *scan.stack.last_mut()? = Slot::Address(Address::Element(view, capacity));
+                }
+            }
+        }
+        let mut machine = Machine {
+            stack: std::mem::take(&mut scan.stack),
+            temps: std::mem::take(&mut scan.temps),
+            ..Machine::default()
+        };
+        let step = if name == "param_str" {
+            let Slot::Word(index) = machine.stack.pop()? else { return None };
+            if !super::sum_kind(&index.kind) {
+                return None;
+            }
+            self.compose_fill(&mut machine, format!("ParamStr({})", index.text))?
+        } else {
+            self.compose_runtime(&mut machine, name)?
+        };
+        let Step::More = step else { return None };
+        if machine.temps.iter().any(|&depth| !(256..=self.ctx.sub_sp).contains(&depth)) {
+            return None;
+        }
+        scan.stack = machine.stack;
+        scan.temps = machine.temps;
+        scan.whole = true;
+        Some(None)
+    }
+
+    /// An assignment's clamp gives the capacity even when DS recovery
+    /// left a byte array or a different string type at the destination.
+    fn string_target(&mut self, scan: &mut Scan, target: &Address, capacity: i64) -> Option<String> {
+        if let Some(text) = self.compose_target(target, capacity) {
+            return Some(text);
+        }
+        let Address::Data(at) = target else { return None };
+        if !self.ctx.protected_mode || !(1..=255).contains(&capacity) || *at + capacity >= 0x10000
+            || *at < self.ctx.undeclared_end
+        {
+            return None;
+        }
+        let (anchor, pad) = if let Some((&start, _)) = self.ctx.program_gaps.iter()
+            .find(|&(&start, &size)| (start..start + size).contains(at))
+        {
+            (format!("F{start:04X}"), *at - start)
+        } else {
+            let entry = self.ctx.variables.get(at)?;
+            if entry.1 != "string" || entry.0.contains(['[', '(', '^']) {
+                return None;
+            }
+            (s1b_help::var_text(&self.ctx, *at, entry), 0)
+        };
+        let view = format!("Str{capacity}At{at:04X}");
+        if pad == 0 {
+            scan.views.push((view.clone(), format!("string[{capacity}] absolute {anchor}")));
+            Some(view)
+        } else {
+            let ty = format!("packed record P: array[1..{pad}] of Byte; V: string[{capacity}] end absolute {anchor}");
+            scan.views.push((view.clone(), ty));
+            Some(format!("{view}.V"))
+        }
+    }
+
     /// A System routine that takes strings, sets or pointers.
     pub(super) fn data_call(&mut self, scan: &mut Scan, name: &str) -> Option<Option<String>> {
         let number = |slot: Slot| match slot {
@@ -171,13 +271,15 @@ impl Engine {
                 let routine = if name == "heap_getmem_var" { "GetMem" } else { "FreeMem" };
                 Some(Some(format!("  {routine}({pointer}, {});", size.text)))
             }
-            // TPC 5.x stores every string with this routine.
+            "str_copy" | "str_copy_fn" | "str_append" | "str_of_char" | "param_str" if self.ctx.protected_mode => {
+                self.string_expression(scan, name)
+            }
             "str_insert" => {
                 let capacity = number(scan.stack.pop()?)?;
                 let Slot::Address(target) = scan.stack.pop()? else { return None };
                 let Slot::Address(source) = scan.stack.pop()? else { return None };
                 let source = self.compose_text(&source)?;
-                Some(Some(format!("  {} := {source};", self.compose_target(&target, capacity)?)))
+                Some(Some(format!("  {} := {source};", self.string_target(scan, &target, capacity)?)))
             }
             "str_of_char" => {
                 let Slot::Word(value) = scan.stack.pop()? else { return None };

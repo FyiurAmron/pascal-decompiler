@@ -5,43 +5,108 @@ use std::fmt::Write;
 
 pub(super) type Blocks = BTreeMap<(i64, usize), usize>;
 
-// A change of branch width or frame can displace an otherwise identical
-// run. Resume only on an unambiguous sequence of complete instructions in
-// the same procedure. Every selected byte must come from BPC unchanged.
+// An indexed CS load can address a table embedded between two procedures.
+// The near RET after the last element is emitted by the assembler procedure.
+fn code_tables(
+    segment: &super::image::Segment, routines: &[crate::exe::LinkedProcedureBody],
+) -> BTreeMap<usize, usize> {
+    let mut tables = BTreeMap::new();
+    for pair in routines.windows(2) {
+        let (lo, hi) = (pair[0].end, pair[1].start);
+        if hi <= lo + 4 || (hi-lo-1) % 4 != 0 || segment.code[hi as usize-1] != 0xc3
+            || segment.targets.range(lo..hi).next().is_some()
+            || segment.relocs.iter().any(|at| (lo..hi).contains(at)) { continue; }
+        let indexed = pair[1].instructions.iter().any(|ins| {
+            matches!(ins.encoded(), [0x66,0x2e,0x8b,m,l,h] | [0x2e,0x66,0x8b,m,l,h]
+                if m & 0xc0 == 0x80 && i64::from(u16::from_le_bytes([*l,*h])) == lo)
+        });
+        if indexed { tables.insert(lo as usize,hi as usize); }
+    }
+    tables
+}
+
+// Align instructions within one procedure. Frame changes and jumps over
+// changed statements move the surrounding code, often by different amounts
+// in the same block. Keep the matching opcode and operand bytes of each
+// aligned pair. BPC resolves references separately.
 fn matching_runs(original: &[u8], compiled: &[u8], keep: &[bool]) -> Vec<(usize, usize)> {
     let decode = |code| crate::s6::disassemble_rs(code, 0, &Default::default());
     let (a,b) = (decode(original),decode(compiled));
-    let equal = |i: usize, j: usize| {
-        let (Some(x),Some(y)) = (a.get(i),b.get(j)) else { return false };
-        let start = y.addr as usize;
-        x.id != 0 && x.id == y.id && x.encoded().len() == y.encoded().len()
-            && x.encoded().iter().zip(y.encoded()).enumerate()
-                .all(|(k,(v,w))| !keep[start+k] || v == w)
-    };
-    let (mut i,mut j) = (0,0);
+    let rows = |code: &[crate::s6::MInsn]| code.iter()
+        .map(|x| (x.id,x.addr as usize,x.encoded().len())).collect::<Vec<_>>();
+    let (a,b) = (rows(&a),rows(&b));
+    // Banded weighted common subsequence. Store one direction byte per
+    // candidate and keep only the current row of scores. Give a complete
+    // instruction priority over the same number of scattered bytes.
+    let width = b.len().min(512);
+    let mut path = vec![0u8; a.len() * (2*width+1)];
+    let mut score = vec![0usize; b.len()+1];
     let mut result = Vec::new();
-    while i < a.len() && j < b.len() {
-        if equal(i,j) {
-            for k in 0..a[i].encoded().len() {
-                result.push((a[i].addr as usize+k,b[j].addr as usize+k));
+    for (i,&(id,x,n)) in a.iter().enumerate() {
+        let lo = i.saturating_sub(width).min(b.len());
+        let mut prev = score[lo];
+        score[lo] = 0;
+        for j in lo..b.len().min(i+width+1) {
+            let (other,y,m) = b[j];
+            let old = score[j+1];
+            let (mut best,mut step) = if old > score[j] { (old,1) } else { (score[j],2) };
+            if id != 0 && id == other && n != 0 && n == m && original[x] == compiled[y] {
+                let matched = (0..n).filter(|&k| !keep[y+k] || original[x+k] == compiled[y+k]).count();
+                let cost = prev + matched + usize::from(matched == n);
+                if cost >= best { best = cost; step = 3; }
             }
-            i += 1;
-            j += 1;
-            continue;
+            score[j+1] = best;
+            path[i*(2*width+1)+j-lo] = step;
+            prev = old;
         }
-        let mut next = None;
-        for distance in 1..=16 {
-            let mut candidates = (0..=distance).map(|d| (i+d,j+distance-d))
-                .filter(|&(x,y)| (0..4).all(|k| equal(x+k,y+k)));
-            if let Some(pair) = candidates.next() {
-                if candidates.next().is_none() { next = Some(pair); }
-                break;
-            }
-        }
-        let Some(pair) = next else { break };
-        (i,j) = pair;
     }
+    let (mut i,mut j) = (a.len(),b.len().min(a.len()+width));
+    while i != 0 && j != 0 {
+        let lo = (i-1).saturating_sub(width);
+        if j <= lo { i -= 1; continue; }
+        if j > i+width { j -= 1; continue; }
+        match path[(i-1)*(2*width+1)+j-1-lo] {
+            1 => i -= 1,
+            2 => j -= 1,
+            _ => {
+                i -= 1;
+                j -= 1;
+                let (_,x,n) = a[i];
+                let (_,y,_) = b[j];
+                for k in 0..n {
+                    if !keep[y+k] || original[x+k] == compiled[y+k] { result.push((x+k,y+k)); }
+                }
+            }
+        }
+    }
+    result.sort_unstable();
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn alignment_keeps_changed_branch_operands_out_of_the_plan() {
+        let original = [0x74, 3, 0xb8, 4, 0, 0xc3];
+        let compiled = [0x74, 4, 0x90, 0xb8, 4, 0, 0xc3];
+        assert_eq!(matching_runs(&original, &compiled, &[true; 7]),
+            [(0,0), (2,3), (3,4), (4,5), (5,6)]);
+    }
+
+    #[test]
+    fn table_needs_an_indexed_cs_read_and_an_unentered_gap() {
+        let mut segment = super::super::image::Segment {
+            code: vec![0x90,0xc3, 1,2,3,4,0xc3, 0x66,0x2e,0x8b,0x87,2,0,0xc3],
+            data: false, mem: 14, flags: 0, targets: [0,7].into_iter().collect(),
+            relocs: Default::default(), fixups: Default::default(),
+        };
+        let routines = super::super::routines::discover(&segment.code,&segment.targets,&segment.relocs,0..0,3);
+        assert_eq!(code_tables(&segment,&routines), BTreeMap::from([(2,7)]));
+        segment.targets.insert(3);
+        assert!(code_tables(&segment,&routines).is_empty());
+    }
 }
 
 /// Pair a BPC code block with its recovered procedure. Return the recovered
@@ -57,7 +122,8 @@ pub(super) fn collect(
     let code = &segment.code;
     let skip = if id == image.cs { main.range.clone() } else { 0..0 };
     let routines = super::routines::discover(code, &segment.targets, &segment.relocs, skip, image.ds);
-    let ends: BTreeMap<_,_> = routines.iter().map(|r| (r.start as usize, r.end as usize)).collect();
+    let mut ends: BTreeMap<_,_> = routines.iter().map(|r| (r.start as usize, r.end as usize)).collect();
+    ends.extend(code_tables(segment,&routines));
     let blocks = read_code_blocks(tpp, &layout).ok()?;
     // BPC emits nested procedures before their enclosing body. The unit
     // renderer leaves each body opener at column zero, even for children.
@@ -71,7 +137,11 @@ pub(super) fn collect(
         if line.contains("forward;") { continue; }
         let key = name.split(['(', ';', ':']).next()?;
         let hex = key.rsplit('_').next()?;
-        if hex.len() == 4 { pending.push(usize::from_str_radix(hex,16).ok()?); }
+        if hex.len() == 4 {
+            let entry = usize::from_str_radix(hex,16).ok()?;
+            if line.ends_with("; assembler;") { entries.push(entry); }
+            else { pending.push(entry); }
+        }
     }
     if !pending.is_empty() || entries.len() != blocks.len() { return None; }
     let mut base = 0;
@@ -136,6 +206,37 @@ pub(super) fn prepare(image: &Image, text: &str, data: &str) -> Option<String> {
     let entries = image.imports.iter().filter(|(_, name)| body.contains(name.as_str()))
         .map(|(key, _)| *key).collect();
     out.push_str(&imports(image, &entries)?);
+    let mut complete = BTreeSet::new();
+    if let Some(id) = interface.lines().find_map(|line| {
+        i64::from_str_radix(line.strip_prefix("unit TPD")?.strip_suffix(';')?,16).ok()
+    }) {
+        let segment = image.segments.get(&id)?;
+        let routines = super::routines::discover(&segment.code,&segment.targets,&segment.relocs,0..0,image.ds);
+        for r in &routines {
+            // Both predicates are evaluated into registers. With complete
+            // evaluation BPC can reorder a nullary function past another
+            // call, so do not switch modes around these tests.
+            if r.instructions.iter().any(|i| matches!(i.raw.as_slice(), [0x22 | 0x0a,0xc2]))
+                && !r.instructions.windows(3).any(|w| w[0].far_call.is_some()
+                    && matches!(w[1].raw.as_slice(), [0x09 | 0x0b,0xc0]) && w[2].raw == [0xb0,0])
+            {
+                complete.insert(r.start as usize);
+            }
+        }
+        for (start,end) in code_tables(segment,&routines) {
+            if id == image.cs { continue; }
+            out = out.replace(&format!("{{ Unassigned {start:04X}..{:04X} ({} bytes) }}\n",
+                end-1,end-start), &format!("{{ Indexed CS table at {start:04X} }}\n"));
+            writeln!(out,"procedure P{start:04X}; assembler;\nasm").unwrap();
+            for row in segment.code[start..end-1].chunks(16) {
+                let values = row.chunks_exact(4).map(|d| {
+                    format!("${:08X}",u32::from_le_bytes(d.try_into().unwrap()))
+                }).collect::<Vec<_>>();
+                writeln!(out,"    dd {}",values.join(", ")).unwrap();
+            }
+            writeln!(out,"end;").unwrap();
+        }
+    }
     let signed: BTreeSet<_> = data.lines().filter_map(|s| s.trim().strip_suffix(": ShortInt;")).collect();
     let mut locals = std::collections::BTreeMap::new();
     let mut lines = Vec::<String>::new();
@@ -168,6 +269,16 @@ pub(super) fn prepare(image: &Image, text: &str, data: &str) -> Option<String> {
         }
         lines.push(line);
     }
-    for line in lines { writeln!(out, "{line}").unwrap(); }
+    let mut mode = false;
+    for line in lines {
+        if let Some(at) = super::native::declaration(&line) {
+            let next = complete.contains(&at);
+            if next != mode {
+                writeln!(out,"{{$B{}}}",if next { '+' } else { '-' }).unwrap();
+                mode = next;
+            }
+        }
+        writeln!(out, "{line}").unwrap();
+    }
     Some(out)
 }

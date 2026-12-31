@@ -85,8 +85,14 @@ begin
     if (I mod 8192 >= H[19] div 8) or (D < 0) or (D + 2 > Size) then Halt(5);
     R := Fixups^[I mod 8192];
     R.Site := D;
-    { The shared variable view is indexed from DS:0. }
-    if I >= 8192 then begin
+    if I >= 16384 then begin
+      { Retain the compiler's displacement within the relocated pool. }
+      if R.Kind <> $50 then Halt(6);
+      ReadLn(Plan, S);
+      R.Addend := S + R.Addend;
+      Move(R.Addend, Code^[D], 2)
+    end else if I >= 8192 then begin
+      { The shared variable view is indexed from DS:0. }
       if R.Kind <> $90 then Halt(6);
       Move(R.Addend, Code^[D], 2)
     end else begin

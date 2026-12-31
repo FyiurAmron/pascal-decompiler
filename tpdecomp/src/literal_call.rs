@@ -20,7 +20,7 @@ impl Engine {
             if push_immediate(ins).is_some() {
                 args.push(("immediate", 1, tail));
                 tail += 1;
-            } else if let Some(("cs" | "ds", _, 3)) = crate::s1a::string_ptr_arm(&self.insns, tail) {
+            } else if let Some(("cs" | "ds" | "ss", _, 3)) = crate::s1a::string_ptr_arm(&self.insns, tail) {
                 args.push(("far", 2, tail));
                 tail += 3;
             } else if !ins.reloc && matches!(ins.raw.as_slice(), [0xc4, 0x3e, _, _]) {
@@ -64,8 +64,12 @@ impl Engine {
             || self.ctx.far_funcs.contains_key(&key)
             || slots.len() != args.len()
             || slots.iter().zip(&args).any(|(s, &(kind, pushes, _))| {
-                s.is_link || s.is_result || s.is_var || s.size != 2 * pushes
-                    || (kind == "far" && s.typename != "string")
+                s.is_link || s.is_result || s.size != 2 * pushes
+                    || if s.is_var {
+                        kind != "far" || !matches!(s.typename.as_str(), "file" | "")
+                    } else {
+                        kind == "far" && s.typename != "string"
+                    }
             })
         {
             return None;

@@ -14046,6 +14046,40 @@ at (8, 0) and (25, 0) throughout and are omitted.
   changed only file offset 5226. Changing the first `mov dx, 3CEh` to
   `mov dx, 3CFh` in TPD0001.PAS changed only offset 4201. BOMBKI main
   smoke 2.059 s wall.
+- 2026-12-31 JAZZ `LIFT.TSV`: Pascal rose from 50599 to 92040 of
+  178172 routine-body bytes (51.7%). The comparison by segment and entry
+  found no decrease among the 463 routines. Of these, 37 are Pascal,
+  318 mixed and 108 assembly. No span declined. Segment 0008 gained
+  11735 bytes, including 5912 at 2958. The word scanner follows saved
+  ES:DI fields, scaled indices, materialized comparisons and mixed-width
+  arithmetic. A high multiply result in AX and a Boolean returned in AL
+  can feed an expression without a stack result slot.
+- In the protected-mode file probe, `Reset` followed by `IOResult`
+  compiled with a call to System:05AF in place of System:05A8 at the
+  0009:24A6 fixup. Preserving `{$I-}` in units without an I/O check
+  restored the call. The `Total` row sums displayed source counts, so its
+  percentage has a different denominator from the routine byte report.
+- The initial JAZZ probe selected 173682 compiled bytes, below the 180000
+  minimum. Aligning instructions within each block retained matching
+  operands across frame and branch changes. BPC's $50 fixups give the
+  displacement in the original code block's literal pool. Binding these
+  at the pool's new address kept the references in compiled code.
+  `Mem[segment:offset]` recovered the segment push and pop at buffer
+  calls. The indexed CS load at 0003:39C2 addresses 106 doublewords at
+  37CE followed by a near RET. Its assembler procedure accounts for the
+  extra block in the packed ledger (464 blocks, 463 routine bodies).
+- `tests/de.sh JAZZ.EXE -v`: BPC 7.01 /CP matched 252 blocks before
+  fixups, down from 328. Of 186389 application unit bytes, 180439 came
+  from compiled routines and pools. `LinkFragments` now supplies 5950
+  bytes in 20 units, up from 3200. The ledger reports 17983 Pascal and
+  42257 assembly lines (29.9% Pascal), with 58 provable, zero likely and
+  35826 unknown instructions. A standalone DOSBox-X build from PAS, BAT,
+  PMBIND.TXT and PMRTL.LIB matched all 226304 bytes. In separate builds
+  changing `Inc(GD6FA)` to `Dec(GD6FA)`, the `PortW[$03D4]` value from
+  `$2A13` to `$2A14`, and `mov dx, 3CEh` to `mov dx, 3CFh` changed only
+  offsets 5226, 4441 and 4201 respectively. Release tests: 2765 default
+  and 170 serial opt-in passed. Synthetic --link and --tp5 unchanged.
+  BOMBKI main smoke 1.505 s wall.
 - 2026-12-27 Squashed history: entries of this date for DIGIWARR.EXE
   and BUBBLE.EXE name the squashed commit that contains each measured change.
   Their figures were measured on the original commits, so a checkout of

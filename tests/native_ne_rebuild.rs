@@ -95,6 +95,15 @@ fn protected_corpus_round_trip() {
         }
     }
     assert!(routine_bytes >= 180000, "{routine_bytes} bytes from recovered routines");
+    let listing = std::str::from_utf8(&files.binaries["LIFT.TSV"]).unwrap();
+    let mut lifted = 0;
+    let mut body = 0;
+    for row in listing.lines().skip(1) {
+        let fields = row.split('\t').collect::<Vec<_>>();
+        body += fields[2].parse::<usize>().unwrap();
+        lifted += fields[3].parse::<usize>().unwrap();
+    }
+    assert!(body >= 178172 && lifted * 2 >= body, "{lifted} Pascal bytes in {body} body bytes");
     for name in ["LIFT.TSV", "BPCMAP.TSV"] {
         assert!(std::str::from_utf8(&files.binaries[name]).unwrap().lines().count() >= 464, "{name}");
     }

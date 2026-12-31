@@ -58,6 +58,88 @@ fn scalar(offset: i64, size: i64, kind: &str) -> ParamSlotMirror {
     }
 }
 
+// An assembler function can return AL directly, without a Pascal result
+// slot. Require both a 0/1 selection at the sole exit and a caller test.
+pub(super) fn boolean_result(body: &LinkedProcedureBody, segment: i64, callers: &[(String, Vec<MInsn>)]) -> bool {
+    let [prefix @ .., one, skip, zero] = body.instructions.as_slice() else { return false };
+    if body.special.is_some() || !body.far || body.sub_sp != 0 || one.raw != [0xb0, 1]
+        || !matches!(skip.raw.as_slice(), [0x70..=0x7f, 2])
+        || !matches!(zero.raw.as_slice(), [0x30 | 0x32, 0xc0] | [0xb0, 0])
+        || zero.end() != body.body_end || body.instructions.iter().any(|i| i.reloc)
+        || prefix.iter().any(|i| s3::is_flow_op(i.id, &i.raw))
+    {
+        return false;
+    }
+    callers.iter().any(|(_, code)| code.windows(3).any(|w| {
+        w[0].far_call == Some((segment, body.start))
+            && matches!(w[1].raw.as_slice(), [0x08 | 0x0a | 0x84, 0xc0])
+            && matches!(w[2].raw.as_slice(), [0x74 | 0x75, _])
+    }))
+}
+
+// The signed high half of a multiply is returned directly in AX by
+// assembler routines, with no stack result slot.
+pub(super) fn product_result(body: &LinkedProcedureBody, segment: i64, callers: &[(String, Vec<MInsn>)]) -> bool {
+    let [.., multiply, high] = body.instructions.as_slice() else { return false };
+    body.special.is_none() && body.far && body.sub_sp == 0 && high.end() == body.body_end
+        && matches!(multiply.raw.as_slice(), [0xf7, 0xe8..=0xef])
+        && matches!(high.raw.as_slice(), [0x8b, 0xc2] | [0x89, 0xd0])
+        && body.instructions.iter().all(|i| !i.reloc && !s3::is_flow_op(i.id,&i.raw))
+        && callers.iter().any(|(_,code)| code.windows(2).any(|w| {
+            w[0].far_call == Some((segment,body.start))
+                && matches!(w[1].raw.as_slice(), [0x05 | 0x2d | 0xa3,_,_] | [0x89,0x46 | 0x86,..] | [0x99])
+        }))
+}
+
+// BlockRead/BlockWrite take a file, an untyped buffer, a word count and
+// a result address. Follow the two forwarded ES:DI arguments independently
+// of the wrapper's formal order.
+fn file_parameters(code: &[MInsn], slots: &mut Vec<ParamSlotMirror>, system: i64, helpers: &HelperNames) {
+    seek_parameters(code, slots, system, helpers);
+    for (at, file) in code.iter().enumerate() {
+        let [_, seg, off, rest @ ..] = &code[at..] else { break };
+        if !matches!(file.raw.as_slice(), [0xc4, 0x7e | 0xbe, ..]) || seg.raw != [6] || off.raw != [0x57]
+            || file.reloc || seg.reloc || off.reloc { continue; }
+        let call = match rest {
+            [size, call, ..] if crate::s1b_help::push_immediate(size).is_some() => (call, true),
+            [call, ..] => (call, false),
+            _ => continue,
+        };
+        let Some((seg, target)) = call.0.far_call else { continue };
+        if seg != system || !matches!((helpers.get(&target).map(String::as_str), call.1),
+            (Some("file_open_reset_untyped" | "file_open_rewrite_untyped"), true)
+            | (Some("file_size" | "file_close_untyped" | "file_truncate"), false))
+        { continue; }
+        let Some(&(offset, _)) = params::parameter_operands(file).first() else { continue };
+        if let Some(slot) = slots.iter_mut().find(|s| s.offset == offset && s.is_var && s.size == 4) {
+            slot.typename = "file".into();
+        }
+    }
+    for arm in code.windows(11) {
+        let [file, es, di, buffer, es2, di2, count, got, ss, out, call] = arm else { continue };
+        if !call.far_call.is_some_and(|(seg, off)| seg == system && helpers.get(&off)
+            .is_some_and(|n| matches!(n.as_str(), "file_block_read" | "file_block_write")))
+            || arm[..10].iter().any(|i| i.reloc)
+            || es.raw != [6] || di.raw != [0x57] || es2.raw != [6] || di2.raw != [0x57]
+            || count.mnemonic != "push"
+            || !(matches!(got.raw.as_slice(), [0x8d, 0x7e | 0xbe, ..]) && ss.raw == [0x16] && out.raw == [0x57]
+                || matches!(got.raw.as_slice(), [0x31 | 0x33, 0xc0]) && ss.raw == [0x50] && out.raw == [0x50])
+        {
+            continue;
+        }
+        let forwarded = |i: &MInsn| {
+            if !matches!(i.raw.as_slice(), [0xc4, 0x7e | 0xbe, ..]) { return None; }
+            let (off, _) = *params::parameter_operands(i).first()?;
+            slots.iter().position(|s| s.offset == off && s.is_var && s.size == 4)
+        };
+        let (Some(f), Some(b)) = (forwarded(file), forwarded(buffer)) else { continue };
+        if f != b && matches!(slots[f].typename.as_str(), "Word" | "file") && slots[b].typename == "Word" {
+            slots[f].typename = "file".into();
+            slots[b].typename.clear();
+        }
+    }
+}
+
 // Seek(var F: file; Pos: LongInt) forwards the two position words
 // high first. The ordinary pair test alone cannot distinguish this
 // from passing two independent word arguments.
@@ -114,11 +196,10 @@ fn frame(
     // Reuse the normal classifiers (including value strings and hidden
     // results) when only the caller walk was incomplete.
     if full.len() < calls.len() {
-        if let Ok((mut slots, _)) = params::recover_parameters(code, body.return_bytes, body.far,
+        if let Ok((slots, _)) = params::recover_parameters(code, body.return_bytes, body.far,
             &pushes, &Default::default(), helpers, &[])
         {
             if slots.iter().all(|s| touched.contains_key(&s.offset)) {
-                seek_parameters(code, &mut slots, maps.system_seg, helpers);
                 return Some(slots);
             }
         }
@@ -168,9 +249,14 @@ pub(super) fn recover(
     unit: &mut PreparedUnitRoutines, maps: &PopsMaps, callers: &[(String, Vec<MInsn>)],
 ) {
     let bodies = &unit.bodies.procedures;
+    let helpers = unit.layout.helpers.iter().map(|(&at, h)| (at, h.name.clone())).collect();
+    for body in bodies {
+        if let Some(slots) = unit.slots.get_mut(&body.start) {
+            file_parameters(&body.instructions, slots, maps.system_seg, &helpers);
+        }
+    }
     if bodies.iter().all(|b| unit.slots.contains_key(&b.start)) { return; }
     let owners = crate::nested::owners(bodies, &[]);
-    let helpers = unit.layout.helpers.iter().map(|(&at, h)| (at, h.name.clone())).collect();
     let mut incoming = HashMap::<i64, Vec<Call<'_>>>::new();
     for (kind, code) in bodies.iter().map(|b| ("unit", b.instructions.as_slice()))
         .chain(callers.iter().map(|(k, v)| (k.as_str(), v.as_slice())))
@@ -197,7 +283,8 @@ pub(super) fn recover(
             captures(child, &mut captured);
         }
         let calls = incoming.get(&body.start).map(Vec::as_slice).unwrap_or_default();
-        if let Some(slots) = frame(body, &captured, calls, maps, &helpers) {
+        if let Some(mut slots) = frame(body, &captured, calls, maps, &helpers) {
+            file_parameters(&body.instructions, &mut slots, maps.system_seg, &helpers);
             unit.slots.insert(body.start, slots);
         }
     }

@@ -119,7 +119,7 @@ impl Engine {
         Some(Test { start, stop, target, left, right, skip, key })
     }
 
-    fn row_branch(&self, branch: i64) -> Option<(i64, i64, &'static str, bool)> {
+    pub(crate) fn row_branch(&self, branch: i64) -> Option<(i64, i64, &'static str, bool)> {
         let code = &self.insns;
         let jump = code.get(branch as usize)?;
         let (mut skip, sign) = jcc_skip(jump.id, &jump.raw)?;

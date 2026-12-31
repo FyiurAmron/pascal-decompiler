@@ -246,6 +246,9 @@ pub fn trim_local_declarations(
         Some((row.4, row.5, row.6?))
     }).collect();
     let referenced = |name: &str| {
+        if ctx.index_views.values().any(|ty| ty.ends_with(&format!(" absolute {name}"))) {
+            return true;
+        }
         // A constant array subscript ends in ']', not a word character.
         let name = name.split_once('[').map_or(name, |(base, _)| base);
         let pattern = format!(r"\b{}\b", regex::escape(name));
