@@ -227,6 +227,8 @@ impl TableRow {
             }
         } else if let Some(source) = source {
             let CodeCounts { pascal, asm, provable, likely, unknown } = code_counts(source);
+            totals.pascal += pascal;
+            totals.asm += asm;
             totals.provable += provable;
             totals.likely += likely;
             totals.unknown += unknown;
@@ -320,26 +322,56 @@ pub fn bundle_table(
         (name, by_name.get(name).copied(), spans)
     }).collect();
     let mut pair_widths = [[0; 2]; 3];
+    let mut total = LedgerRow {
+        filename: "Total".into(), orig_size: None, linked_size: None, linked_para: None,
+        content_diffs: None, orig_relocs: None, new_relocs: None,
+    };
+    let mut span_sum = None;
     for &(_, row, spans) in &entries {
         if let Some(r) = row {
-            for (widths, values) in pair_widths[..2].iter_mut().zip([
-                [r.orig_size, r.linked_size], [r.orig_relocs, r.new_relocs],
-            ]) {
-                for (width, number) in widths.iter_mut().zip(values) {
-                    *width = (*width).max(value(number).len());
-                }
+            for (sum, n) in [
+                (&mut total.orig_size, r.orig_size), (&mut total.linked_size, r.linked_size),
+                (&mut total.content_diffs, r.content_diffs), (&mut total.orig_relocs, r.orig_relocs),
+                (&mut total.new_relocs, r.new_relocs),
+            ] {
+                if let Some(n) = n { *sum.get_or_insert(0) += n; }
             }
         }
         if let Some(hit) = spans {
-            for (width, count) in pair_widths[2].iter_mut().zip([hit.converted, hit.total]) {
-                *width = (*width).max(count.to_string().len());
-            }
+            let sum = span_sum.get_or_insert(SpanCount { converted: 0, total: 0, blocked: false });
+            sum.converted += hit.converted;
+            sum.total += hit.total;
+            sum.blocked |= hit.blocked;
         }
     }
+    // Sizes and counts are nonnegative, so the sums set the widths of
+    // both sides of each slash, including when a sum gains a digit.
+    pair_widths[0] = [total.orig_size, total.linked_size].map(|n| value(n).len());
+    pair_widths[1] = [total.orig_relocs, total.new_relocs].map(|n| value(n).len());
+    if let Some(hit) = span_sum {
+        pair_widths[2] = [hit.converted, hit.total].map(|n| n.to_string().len());
+    }
     let mut totals = CodeCounts::default();
-    let rows: Vec<_> = entries.into_iter().map(|(name, row, spans)| {
+    let mut rows: Vec<_> = entries.into_iter().map(|(name, row, spans)| {
         TableRow::new(files, name, row, spans, pair_widths, &mut totals)
     }).collect();
+    if !rows.is_empty() {
+        let link = total.orig_size.is_some() || total.linked_size.is_some()
+            || total.orig_relocs.is_some() || total.new_relocs.is_some() || total.content_diffs.is_some();
+        let mut sum = TableRow::new(files, "Total", link.then_some(&total), span_sum.as_ref(),
+            pair_widths, &mut CodeCounts::default());
+        sum.cells[1] = totals.pascal.to_string();
+        sum.cells[2] = totals.asm.to_string();
+        sum.cells[3] = ratio(totals.pascal, totals.asm);
+        sum.full = totals.pascal > 0 && totals.asm == 0;
+        if sum.full { sum.grades[1..4].fill(Some(GREEN)); }
+        else if totals.unknown != 0 || totals.pascal == 0 { sum.grades[3] = Some(RED); }
+        // Opposite size or relocation differences can cancel numerically.
+        for i in [4, 6, 7, 8] {
+            if rows.iter().any(|r| r.grades[i] == Some(RED)) { sum.grades[i] = Some(RED); }
+        }
+        rows.push(sum);
+    }
     let mut widths = HEADERS.map(str::len);
     for row in &rows {
         for (width, cell) in widths.iter_mut().zip(&row.cells) {
@@ -347,7 +379,8 @@ pub fn bundle_table(
         }
     }
     let mut output = line(HEADERS, widths, [None; 9]) + "\n";
-    for row in &rows {
+    for (i, row) in rows.iter().enumerate() {
+        if i + 1 == rows.len() { output.push('\n'); }
         let (colors, marker_color) = row.colors(color);
         output.push_str(&line(std::array::from_fn(|i| row.cells[i].as_str()), widths, colors));
         if !row.marker.is_empty() {

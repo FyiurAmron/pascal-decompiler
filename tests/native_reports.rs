@@ -39,13 +39,34 @@ fn table_case(name: &str) {
                     blocked,
                 })
             }).collect();
-        assert_eq!(report::bundle_table(&files, &rows, &census, color), expected, "{name} input {count}");
+        let table = report::bundle_table(&files, &rows, &census, color);
+        assert_eq!(table, expected, "{name} input {count}");
         count += 1;
     }
     assert_eq!(count, match name {
         "bundle_table_cells_and_markers" | "bundle_table_blocked_spans_show_red" => 2,
         _ => 1,
     });
+}
+
+#[test]
+fn weighted_total_preserves_cancelled_mismatches() {
+    let files = [
+        ("A.PAS".into(), LedgerFile::Source("begin\nend.".into())),
+        ("B.PAS".into(), LedgerFile::Source("begin\nasm\nnop\nend;\nend.".into())),
+    ].into_iter().collect();
+    let rows = [("A.PAS", 10, 12), ("B.PAS", 12, 10)].map(|(name, a, b)| LedgerRow {
+        filename: name.into(), orig_size: Some(a), linked_size: Some(b), linked_para: None,
+        content_diffs: Some(1), orig_relocs: Some(2), new_relocs: Some(2),
+    });
+    let census = ["A.PAS", "B.PAS"].map(|name| (name.into(),
+        SpanCount { converted: 3, total: 4, blocked: false })).into_iter().collect();
+    let table = report::bundle_table(&files, &rows, &census, false);
+    let total = table.split_once("\n\n").unwrap().1.lines().next().unwrap();
+    assert_eq!(total.split_whitespace().collect::<Vec<_>>(),
+        ["Total", "4", "3", "57.1", "22", "/", "22", "-", "2", "4", "/", "4", "6", "/", "8"]);
+    let color = report::bundle_table(&files, &rows, &census, true);
+    assert!(color.contains("\x1b[38;2;255;0;0m       22 / 22\x1b[0m"));
 }
 
 #[test]

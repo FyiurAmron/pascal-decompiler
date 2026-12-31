@@ -249,8 +249,11 @@ toolchain and backend are available. Read the results at three levels:
    comments also hides their evidence from this count.
 2. **Ledger:** Compare original and linked segment sizes, linked paragraphs,
    relocation counts and differing bytes after masking relocations. A dash
-   indicates an unavailable measurement. Zero measured differences alone
-   do not establish whole-file identity.
+   indicates an unavailable measurement. The `Total` row sums the available
+   counts in each column and computes `%pas` from the combined source lines.
+   Paragraphs are addresses, so the total shows a dash in that column.
+   Opposite discrepancies still show red when their sums agree. Zero
+   measured differences alone do not establish whole-file identity.
 3. **Whole file:** An exact rebuild prints `Decompiled byte-perfect.` and
    writes the original and rebuilt SHA-256 digests to `byte-perfect.txt`
    in the output directory. If only the file differs, for example in how
