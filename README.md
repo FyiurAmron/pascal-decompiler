@@ -27,10 +27,21 @@ build/target/release/tpdecomp --detect corpus/BOMBKI/BOMBKI.EXE
 build/target/release/tpdecomp corpus/BOMBKI/BOMBKI.EXE -m -v -o build/BOMBKI.PAS
 ```
 
-For Borland protected-mode NE executables importing RTM, `-m` and `-p`
-can recover a main block consisting of direct internal far calls. Names
-encode the NE segment and offset. This partial listing omits procedure
-bodies and unit initialization and cannot be rebuilt.
+For Borland protected-mode NE executables importing RTM, `-m` lists the
+main block of direct internal far calls. `-p` also follows calls and
+callback addresses into the code segments and runs the linked-unit
+lifter on the procedures it finds. A `TPDxxxx.PAS` groups routines by
+NE segment; several original units can share one segment. The program
+lists startup addresses in call order. The automatic data segment gets
+its own file when the variable layout can be recovered.
+
+The NE report separates bytes assigned to routines, main and literal
+pools from unassigned ranges. Body counts exclude declarations, main
+and System. The byte percentage measures how much of the detected
+routine bodies lies outside assembly, excluding compiler frames. The
+spans column counts successful conversions, which can include assembly.
+A declined body is listed in assembly. These are partial listings
+without link verification.
 
 TP 5.0 and 5.5 executables use the same options and the same pipeline.
 `-p` writes the main program and one `TPDxxxx.PAS` for each of its own

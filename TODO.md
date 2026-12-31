@@ -12,8 +12,10 @@ No explanations, finished items or narration shall be placed here.
 
 ### Borland Pascal protected mode
 
-- Follow the NE main calls into their target procedures and recover their
-  bodies using the segment fixups.
+- Resolve shared entry points and unassigned code in the NE listings,
+  starting with JAZZ segments 0007 and 0009.
+- Distinguish references to initialized data from uninitialized globals
+  in the NE automatic data segment.
 
 ### General
 

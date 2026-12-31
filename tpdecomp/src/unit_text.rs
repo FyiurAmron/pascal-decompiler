@@ -415,6 +415,7 @@ pub(crate) fn render_linked_procedures_with_relay(
         }
         votes.append(&mut span.votes);
         if let Some(audit) = audit.as_deref_mut() {
+            audit.lifted_bytes += body.body_end - body.body_start - span.assembly_bytes;
             audit.crossed.extend(span.crossed.drain());
         }
         if !options.renames.is_empty() {

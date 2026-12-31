@@ -79,6 +79,8 @@ pub fn prepare_unit_routines(
 
 #[derive(Default)]
 pub(crate) struct UnitAudit {
+    /// Bytes outside assembly in converted bodies, excluding frame shells.
+    pub lifted_bytes: i64,
     pub declined: crate::exe::DeclinedSpans,
     pub park_reason: Option<&'static str>,
     pub crossed: std::collections::HashSet<(i64, i64)>,

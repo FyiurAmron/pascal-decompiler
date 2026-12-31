@@ -13931,6 +13931,25 @@ at (8, 0) and (25, 0) throughout and are omitted.
   Release tests passed (2733 default, 164 opt-in); BOMBKI main 0.824 s.
 - 2026-12-31 `tests/de.sh JAZZ.EXE` reports the seven-line output path
   before the partial-main warning. The file matches the earlier listing.
+- 2026-12-31 `tests/de.sh JAZZ.EXE -v` now produces 11 documentary
+  sources in 9.0 s on the local 226304-byte input. The NE table has
+  nine application code segments, System 000A, automatic DS 000B and
+  stack 000C. Ten initializer calls after System share six segments.
+  An independent scan of 1461 internal application far-call fixups
+  found all 198 distinct targets in the emitted declarations. Paired
+  offset/selector loads add 21 callback entries. The near-call walk and
+  frame scan bring the total to 462 routines, including six inferred
+  from frame boundaries in gaps.
+- 2026-12-31 Of 186488 bytes in the JAZZ code segments excluding System,
+  18 are segment words, 81 main, 181067 routine spans and 3465 literal
+  pools. 1857 bytes remain unassigned. The existing linked-unit lifter
+  left 41399 of 178147 body bytes outside assembly (23.2%). The count
+  excludes frame shells and charges declined bodies to assembly. The
+  emitted bodies were 22 Pascal, 300 mixed and 140 assembly. Of the 28
+  declines, 17 were parameter recovery, 4 relocations, 3 shapes, 2
+  for-books, 1 far-call and 1 array. These figures measure the listing;
+  no NE rebuild was attempted. Release tests passed (2737 default, 164
+  opt-in), synthetic --link and --tp5 unchanged. BOMBKI main 1.257 s.
 - 2026-12-27 Squashed history: entries of this date for DIGIWARR.EXE
   and BUBBLE.EXE name the squashed commit that contains each measured change.
   Their figures were measured on the original commits, so a checkout of

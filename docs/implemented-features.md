@@ -6,10 +6,13 @@ before `a81f41d00`. Files named under `build/tmp/` were temporary.
 
 ## Protected-mode NE entry
 
-- For NE programs importing RTM, read the entry segment and follow
-  non-additive 16:16 fixup chains. The Pascal main splitter and call
-  matcher recover direct internal calls. This listing skips the DOS
-  loader, procedure bodies and real-mode link verification.
+- For NE programs importing RTM, read the segment table, automatic data
+  allocation, internal fixups and ordinal imports. Resolve non-additive
+  chains using logical segment numbers. The main splitter identifies
+  startup and shutdown. Project mode follows near calls and relocated
+  procedure addresses, recognizes frames and case vectors, and feeds
+  the linked-unit renderer. The listing reports unassigned ranges and
+  assembly fallbacks. There is no protected-mode rebuild.
 
 ## EXE pre-entry data listing
 

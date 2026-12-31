@@ -253,18 +253,7 @@ fn write_exe_bundle(
         }
         (reconstruct(ProjectMode::Unlinked, progress)?, Vec::new(), None)
     };
-    progress.log(&format!("emit: {} sources, {} binaries", files.sources.len(), files.binaries.len()));
-    std::fs::create_dir_all(directory).map_err(|error| format!("{}: {error}", directory.display()))?;
-    remove_exact_record(directory)?;
-    for (name, text) in &files.sources {
-        let output = directory.join(name);
-        std::fs::write(&output, text).map_err(|error| format!("{}: {error}", output.display()))?;
-    }
-    for (name, bytes) in &files.binaries {
-        let output = directory.join(name);
-        std::fs::write(&output, bytes).map_err(|error| format!("{}: {error}", output.display()))?;
-    }
-    progress.summary(files.sources.len() + files.binaries.len(), "bundle files", Some(directory));
+    write_bundle_files(directory, &files, progress)?;
     for message in [ledger, verification].into_iter().flatten() {
         eprintln!("  {message}");
     }
@@ -281,6 +270,22 @@ fn write_exe_bundle(
             .map_err(|error| format!("{}: {error}", directory.join("byte-perfect.txt").display()))?;
         eprint!("{message}");
     }
+    Ok(())
+}
+
+fn write_bundle_files(
+    directory: &Path, files: &tpdecomp_rs::bundle_render::BundleFiles, progress: &mut Progress,
+) -> Result<(), String> {
+    progress.log(&format!("emit: {} sources, {} binaries", files.sources.len(), files.binaries.len()));
+    std::fs::create_dir_all(directory).map_err(|error| format!("{}: {error}", directory.display()))?;
+    remove_exact_record(directory)?;
+    for (name, bytes) in files.sources.iter().map(|(n, s)| (n, s.as_bytes()))
+        .chain(files.binaries.iter().map(|(n, b)| (n, b.as_slice())))
+    {
+        let output = directory.join(name);
+        std::fs::write(&output, bytes).map_err(|error| format!("{}: {error}", output.display()))?;
+    }
+    progress.summary(files.sources.len() + files.binaries.len(), "bundle files", Some(directory));
     Ok(())
 }
 
@@ -425,11 +430,15 @@ fn run_args(args: &[OsString]) -> Result<(), String> {
         }
         let mut progress = Progress::new(path, verbose);
         if tpdecomp_rs::ne::is_protected(&data) {
-            let source = tpdecomp_rs::ne::reconstruct_main(&data, path)?;
             if let Some(directory) = project {
-                std::fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
-                output = Some(directory.join(tpdecomp_rs::exe_bundle::main_program_file(path)));
+                let (files, coverage) = tpdecomp_rs::ne::reconstruct_project(&data, path,
+                    &mut |message| progress.log(message))?;
+                write_bundle_files(&directory, &files, &mut progress)?;
+                eprint!("{}", report::bundle_table(&files.ledger_files(), &[], &files.span_counts, progress.color));
+                eprintln!("{coverage}");
+                return Ok(());
             }
+            let source = tpdecomp_rs::ne::reconstruct_main(&data, path)?;
             write_source(&source, output.as_deref())?;
             progress.summary(source.lines().count(), "PAS lines", output.as_deref());
             eprintln!("tpdecomp: partial protected-mode NE main only; no rebuild");

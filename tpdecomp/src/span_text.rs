@@ -99,6 +99,8 @@ impl SpanText {
 }
 
 pub struct ConvertedSpan {
+    /// Input bytes retained as assembly, including instructions emitted as DB.
+    pub(crate) assembly_bytes: i64,
     pub function_type: Option<&'static str>,
     pub declarations: LocalDeclarations,
     pub lines: Vec<String>,
@@ -555,10 +557,14 @@ fn convert_span_once(
     ).ok_or("emit")?;
     let labels = span.live.clone();
     // Only assembly names these, and copying them takes longer than most bodies.
-    let assembly = span.operations.iter().any(|operation| matches!(operation, SpanOp::Assembler(_)));
+    let assembly_bytes = span.operations.iter().map(|op| match op {
+        SpanOp::Assembler(run) => run.iter().filter_map(|&i| engine.insns.get(i))
+            .map(|insn| insn.encoded().len() as i64).sum(),
+        SpanOp::Line(_) => 0,
+    }).sum::<i64>();
     let (mut code_units, mut entries) = (HashMap::new(), HashMap::new());
     let (mut data_symbols, mut data_names) = (HashMap::new(), HashMap::new());
-    if assembly {
+    if assembly_bytes != 0 {
         code_units.extend(ctx.code_units.iter().map(|(&segment, names)| (segment, names.clone())));
         entries.extend(ctx.own_entries.iter()
             .map(|(&offset, names)| (offset, names.clone().into_iter().collect())));
@@ -630,7 +636,7 @@ fn convert_span_once(
     for (name, view) in &engine.ctx.index_views {
         declarations.push((name.clone(), view.clone(), 0));
     }
-    Ok(ConvertedSpan { function_type: frame.result, declarations, lines, line_identities, source_ids, labels, engine })
+    Ok(ConvertedSpan { assembly_bytes, function_type: frame.result, declarations, lines, line_identities, source_ids, labels, engine })
 }
 
 /// Name the result of a function of the program as a local, so that a store
