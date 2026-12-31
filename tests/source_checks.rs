@@ -209,7 +209,7 @@ macro_rules! documents {
     };
 }
 
-documents! { digiwarr otchlan_cracked synthetic }
+documents! { otchlan_cracked synthetic }
 
 const SCHEMA: &str = "source-checks.schema.json";
 

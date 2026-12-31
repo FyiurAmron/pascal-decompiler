@@ -18,7 +18,7 @@ equal binary bytes is a source with more assembly worse.
     python3 tests/native_corpus/synthetic.py --tp5 --update
 
 runs the Turbo Pascal 5.0 and 5.5 programs of `probes`, which the other sweeps
-leave out. `synthetic_tp5.json` lists every program: the CLI exit status,
+leave out. `synthetic_tp5.json` lists the open programs: the CLI exit status,
 the Pascal and assembly lines of the main program and of the units
 (`inline` counts as assembly), the far calls that the sources drop because
 `inline` cannot relocate them, whether the same TPC compiles the project as
@@ -87,6 +87,11 @@ def instructions(text):
     return count
 
 
+def classified(log):
+    """Use the Rust ledger verdict for nonempty assembly, including inline."""
+    return bool(re.search(r"^  Assembly instructions: .*?, 0 unknown\)$", log, re.M))
+
+
 def link(name, work):
     """Return the open defects of the linked project, or None if there are none."""
     work.mkdir(parents=True)
@@ -112,7 +117,9 @@ def link(name, work):
             else len(data)
     state = {"exact": "Decompiled byte-perfect." in log, "diffs": int(row[1]) if row else -1,
              "asm": asm, "binaries": binaries}
-    return state if state != DONE else None
+    if state["exact"] and not state["diffs"] and not binaries and (not asm or classified(log)):
+        return None
+    return state
 
 
 def object_bytes(data):
@@ -263,13 +270,17 @@ def project_tp5(name, work):
     (work / "TPC.LOG").write_text(log, "latin1")
     state["compiles"] = built is not None
     state["exact"] = built == (CORPUS / name).read_bytes()
+    if state["exact"] and not state["status"] and not state["dropped"] and not binaries:
+        if not (state["main"][1] or state["units"][1]) or classified(result.stderr.decode("latin1")):
+            return None
     return state
 
 
 def sweep_tp5(work, names=None):
     names = names or inputs_tp5()
     with ThreadPoolExecutor(jobs(4)) as pool:
-        return dict(zip(names, pool.map(lambda name: project_tp5(name, work / name), names)))
+        results = pool.map(lambda name: project_tp5(name, work / name), names)
+        return {name: state for name, state in zip(names, results) if state}
 
 
 def rank_tp5(state):
@@ -290,7 +301,7 @@ def changes_tp5(expected, actual):
         if old == new:
             continue
         ranks = [rank_tp5(state) if state else None for state in (old, new)]
-        verdict = "new" if old is None else "gone" if new is None else "WORSE" if ranks[1] < ranks[0] \
+        verdict = "new" if old is None else "complete" if new is None else "WORSE" if ranks[1] < ranks[0] \
             else "better" if ranks[1] > ranks[0] else "changed"
         lines.append(f"{name}: {verdict}: {old} -> {new}")
     return lines

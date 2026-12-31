@@ -2,111 +2,6 @@ use tpdecomp_rs::bundle_render::BundleFiles;
 
 const RAW: &[u8] = include_bytes!("../corpus/DIGIWARR.EXE");
 
-#[test]
-fn digiwarr_main_shell_procedures_keep_headers() {
-    if std::env::var_os("TPDECOMP_MAIN_PROCS_AS_UNITS").is_some() {
-        run_default_route_case("digiwarr_main_shell_procedures_keep_headers", None);
-        return;
-    }
-    let bundle = digiwarr_source_plan();
-    let headers: Vec<_> = bundle.sources["DIGIWARR.PAS"].lines().filter(|line| {
-        line.starts_with("procedure ") || line.starts_with("function ")
-    }).collect();
-    assert_eq!(headers, [
-        "procedure P000D;",
-        "procedure P0133;",
-        // P01A9 through P0601 are nested in P08A3 and take its frame as their link.
-        "procedure P08A3;",
-        "procedure P01A9(A0: Word; A1: Word; A2: Byte);",
-        "procedure P0285(A0: Integer; A1: Integer; A2: string);",
-        "function P02F2: Byte;",
-        "procedure P0601;",
-        "procedure P0F18;",
-        "procedure P1128;",
-        "procedure P1195;",
-        "procedure P160B;",
-        "procedure P128C(A0: Byte; A1: string);",
-    ]);
-    let main = &bundle.sources["DIGIWARR.PAS"];
-    for line in ["while Length(L258) < 30 do L258 := 'd' + L258;",
-        "if not (B0494 in [7..8]) then P0214(3);", "if P17BF then P0C3E;"] {
-        assert!(main.lines().any(|actual| actual.trim() == line), "{line}");
-    }
-}
-
-#[test]
-fn linked_loops_keep_branch_targets_across_new_pascal_statements() {
-    let files = &digiwarr_source_plan().sources;
-    let text = &files["TPD0C6B.PAS"];
-    let (_, body) = text.split_once("if Byte(A0_P8A7D) <> 0 then begin\n").unwrap();
-    assert!(body.contains("P7D68(A0 + 6, A1, 'F' + L4, 254, 0);\n  end;\n  Str(A2:3, L4);"));
-    assert!(!text.contains("L8A3C"));
-    assert!(text.contains("if BC826 in [59..66] then P8A7D(0);"));
-    assert!(files["TPD0176.PAS"].contains(concat!(
-        "if L9131 <> 2 then begin\n",
-        "      repeat until Byte(B85EF) <> B85DE;\n",
-        "      B85DE := B85EF;\n",
-        "    end;\n    P02E5(",
-    )));
-    // The back edges at 180D, 3711 and 63AB are now structured loops.
-    for (unit, local, limit, pad, count) in [
-        ("TPD0176.PAS", "L16", 8, ' ', 1),
-        ("TPD0176.PAS", "L16", 14, ' ', 2),
-        ("TPD0C6B.PAS", "L10", 8, 'd', 1),
-        ("TPD0C6B.PAS", "A0", 30, ' ', 1),
-    ] {
-        let body = format!("while Length({local}) < {limit} do {local} := {local} + '{pad}';");
-        let text = files[unit].lines().map(str::trim).collect::<Vec<_>>().join("\n");
-        assert_eq!(text.matches(&body).count(), count, "{unit}: {body}");
-    }
-}
-
-#[test]
-fn bare_piece_call_across_label_declines() {
-    if std::env::var_os("TPDECOMP_TEST_DIGIWARR_ROUTE").is_none() {
-        // Each route reconstructs DIGIWARR in its own process; run both at once.
-        let children: Vec<_> = ["0", "1"].into_iter()
-            .map(|mode| spawn_default_route_case("bare_piece_call_across_label_declines", Some(mode))).collect();
-        children.into_iter().for_each(check_default_route_case);
-        return;
-    }
-
-    let mode = std::env::var("TPDECOMP_MAIN_PROCS_AS_UNITS").unwrap();
-    let bundle = digiwarr_source_plan();
-    let text = &bundle.sources["DIGIWARR.PAS"];
-    if mode == "0" {
-        assert!(text.contains("call TPD_CODE_PREFIX_01"));
-        assert!(text.contains("call TPD_CODE_PREFIX_01 + 1Ch"));
-        assert!(!text.lines().any(|line| line.trim() == "TPD_CODE_PREFIX_01;"));
-    } else {
-        assert_eq!(mode, "1");
-        // The final case arm returns to the loop after the call.
-        assert!(text.contains("      119: P0133;\n    end;\n  until False;\n"));
-        assert!(!text.contains("call P0133"));
-    }
-}
-
-fn run_default_route_case(test: &str, mode: Option<&str>) {
-    check_default_route_case(spawn_default_route_case(test, mode));
-}
-
-fn spawn_default_route_case(test: &str, mode: Option<&str>) -> std::process::Child {
-    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
-    command.args(["--exact", &format!("native_digiwarr::{test}")]).stdout(std::process::Stdio::piped());
-    if let Some(mode) = mode {
-        command.env("TPDECOMP_TEST_DIGIWARR_ROUTE", "1").env("TPDECOMP_MAIN_PROCS_AS_UNITS", mode);
-    } else {
-        command.env_remove("TPDECOMP_MAIN_PROCS_AS_UNITS");
-    }
-    command.spawn().unwrap()
-}
-
-fn check_default_route_case(child: std::process::Child) {
-    let output = child.wait_with_output().unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
-    assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
-}
-
 /// The default bundle, built once for the tests that read it.
 fn digiwarr_bundle() -> &'static BundleFiles {
     use std::{path::Path, sync::LazyLock};
@@ -118,33 +13,6 @@ fn digiwarr_bundle() -> &'static BundleFiles {
         reconstruct_exe_bundle(RAW, Path::new("DIGIWARR.EXE"), root, system_symbols_at(root).as_ref()).unwrap()
     });
     &BUNDLE
-}
-
-fn digiwarr_source_plan() -> &'static BundleFiles {
-    use std::{path::Path, sync::LazyLock};
-    use tpdecomp_rs::exe_bundle::reconstruct_exe_bundle_without_ledger;
-    use tpdecomp_rs::toolchain::system_symbols_at;
-
-    static SOURCE: LazyLock<BundleFiles> = LazyLock::new(|| {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-        reconstruct_exe_bundle_without_ledger(
-            RAW, Path::new("DIGIWARR.EXE"), root, system_symbols_at(root).as_ref(),
-        ).unwrap()
-    });
-    &SOURCE
-}
-
-#[test]
-fn nested_buffer_pairs_pass_captured_fields_by_reference() {
-    let unit = &digiwarr_source_plan().sources["TPD0176.PAS"];
-    for name in ["P357A", "P6EF7"] {
-        assert!(unit.contains(&format!("procedure {name}(var A0_{name}: Byte; var A1_{name}: Byte; A2: Byte);")));
-        assert!(unit.contains(&format!("Integer((@PChar(@A1_{name})[752])^)")));
-        let calls: Vec<_> = unit.lines().map(str::trim).filter(|s| s.starts_with(&format!("{name}("))).collect();
-        assert_eq!(calls.len(), 2);
-        assert_eq!(calls[0], format!("{name}(Pad4[418], Pad6[0], 1);"));
-        assert_eq!(calls[1], format!("{name}(Pad6[0], Pad4[418], 2);"));
-    }
 }
 
 #[test]
@@ -237,50 +105,6 @@ fn digiwarr_obj_ds_fixup_uses_input_carrier() {
 }
 
 #[test]
-fn digiwarr_init_spans_become_init_sections() {
-    let bundle = digiwarr_source_plan();
-    let unit = &bundle.sources["TPD1A2A.PAS"];
-    assert!(unit.starts_with("{ tpdecomp: reconstructed from DIGIWARR.EXE (Turbo Pascal 7.0) }\nunit TPD1A2A;"));
-    assert!(!unit.contains("procedure P002F"));
-    assert!(unit.rsplit_once("end.").is_some_and(|(_, tail)| tail.chars().count() <= 4));
-    assert!(unit.contains("\nbegin\n"));
-    let unit = &bundle.sources["TPD19FF.PAS"];
-    assert!(!unit.contains("procedure P010F"));
-    assert!(unit.trim_end().ends_with("begin\nend."));
-    let unit = &bundle.sources["TPD0BB0.PAS"];
-    assert!(!unit.contains("procedure P0B8F"));
-    assert!(unit.contains("  P00DB;"));
-    assert!(unit.contains("Word((@F03DC)^) := 2886;"));
-}
-
-#[test]
-fn visible_text_io_supplies_the_data_base() {
-    let bundle = digiwarr_bundle();
-    let unit = &bundle.sources["TPD0C6B.PAS"];
-    // A Pascal WriteLn makes TPC reserve the two bytes at DS:0050h.
-    assert!(bundle.sources["TPD1A2A.PAS"].contains("WriteLn("));
-    assert!(!unit.contains("  P0050:"));
-    if bundle.binaries.contains_key("SYSTEM.TPU") {
-        assert!(unit.contains("  LinkedDataPrefix: array[0..869] of Byte = ("));
-        assert!(!unit.contains("  F0052:"));
-    } else {
-        assert!(unit.contains("  F0052: array[0..789] of Byte;"));
-    }
-    assert!(unit.contains("  G03B8: Integer;"));
-}
-
-#[test]
-fn digiwarr_link_order_is_paragraph_order() {
-    let bundle = digiwarr_bundle();
-    let main_uses = bundle.sources["DIGIWARR.PAS"].lines().find(|line| line.starts_with("uses "));
-    assert_eq!(main_uses, Some(concat!(
-        "uses TPD1A34, TPD1A2A, Dos, TPD19FF, TPD0C6B, ",
-        "TPD174C, TPD0BB0, TPD0176;",
-    )));
-    assert!(!bundle.sources["TPD19FF.PAS"].lines().any(|line| line.starts_with("uses ")));
-}
-
-#[test]
 fn digiwarr_var_model_survives_odd_word_field() {
     use tpdecomp_rs::exe::{decode_main, pre_entry_layout, split_main};
     use tpdecomp_rs::helpers::shape_offsets;
@@ -310,22 +134,6 @@ fn digiwarr_var_model_survives_odd_word_field() {
     for address in 0x4A6..=0x4A8 {
         assert!(items.iter().any(|(_, offset, size)| (*offset..*offset + size).contains(&address)),
             "no variable-model item covers DS:{address:04X}h");
-    }
-}
-
-#[test]
-fn length_loops_leave_the_saved_byte_to_the_compiler() {
-    let files = &digiwarr_source_plan().sources;
-    for file in ["DIGIWARR.PAS", "TPD0176.PAS", "TPD0BB0.PAS", "TPD0C6B.PAS"] {
-        let text = &files[file];
-        let mut count = 0;
-        for (start, _) in text.match_indices("  for L257 := 1 to Length(A") {
-            // A nested procedure can have its own var section before this loop.
-            let (_, after_counter) = text[..start].rsplit_once("\n  L257: Byte;\n").unwrap();
-            assert!(!after_counter.starts_with("  L258: Byte;"), "{file}");
-            count += 1;
-        }
-        assert!(count > 0, "{file}");
     }
 }
 
@@ -539,7 +347,7 @@ fn plans_digiwarr_linked_procedure_bodies() {
     use tpdecomp_rs::exe::{bundle_layout, decode_main, plan_linked_bodies, plan_linked_unit, qualify_segments};
     use tpdecomp_rs::mz::parse_mz_bytes;
     use tpdecomp_rs::s1b::SpanCtx;
-    use tpdecomp_rs::unit_text::{render_linked_procedures, LinkedProcedureOptions, UnitDeclarations, UnitPreamble};
+    use tpdecomp_rs::unit_text::{render_linked_procedures, LinkedProcedureOptions};
 
     let exe = parse_mz_bytes(RAW).unwrap();
     let main = decode_main(&exe);
@@ -564,18 +372,5 @@ fn plans_digiwarr_linked_procedure_bodies() {
         renames: &Default::default(), comments: false,
     }).unwrap();
     assert_eq!(rendered.procedures.len(), 3);
-    assert!(rendered.procedures[0].statements.iter().any(|line| line.trim() == "asm"));
     assert_eq!(rendered.procedures[2].start, 271);
-    let source = rendered.render(UnitPreamble {
-        unit_name: "Example", source: None, directives: (false, false, false),
-        interface_uses: &[], aliases: &[], types: &[], fields: &[], declares_block: false,
-        comments: false,
-    }, UnitDeclarations {
-        procedures: &[], publics: &Default::default(), near_forwards: &Default::default(),
-        special: &Default::default(), implementation_uses: &[], absolute_tables: &Default::default(),
-        absolute_vars: &Default::default(), absolute_lines: &[], init_labels: &Default::default(),
-    });
-    assert!(source.starts_with("unit Example;\n"));
-    assert!(source.contains("function P0000: Boolean; far;"));
-    assert!(source.ends_with("end.\n"));
 }

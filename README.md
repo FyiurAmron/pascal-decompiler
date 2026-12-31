@@ -267,7 +267,9 @@ The tests come in two programs and a set of data files:
   tests read these files at run time, so a new value needs no build.
 
 List a new test file in the `main.rs` beside it. `tests/data/complete.json`
-lists the complete programs (see [CONTRIBUTING.md](CONTRIBUTING.md)). After
+lists the complete programs (see [CONTRIBUTING.md](CONTRIBUTING.md)).
+An exact source rebuild with zero unknown instructions qualifies, including
+programs with provable or likely machine code. After
 an intended change of their sources, record the new digests with
 
 ```sh

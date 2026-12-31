@@ -1,6 +1,12 @@
 {
   "$schema": "complete-programs.schema.json",
   "programs": {
+    "corpus/DIGIWARR.EXE": {"executable":"b30b936253dcc7d43d8f7ed370c433e5ac169871edd078d2b1dd5100af332b0d","sources":"1654bccac0d5ebf7f11fbe7f0c905595e93460775db811b47647b105a240b38d","gotos":0,"assembly":821},
+    "corpus/BOMBKI/BARE/BOMBKI.EXE": {"executable":"6afe6910cb6624ace1c38827e33df63fc3e55e1a69a97080a180a5e394c0f176","sources":"ddf5caec5dde44990bd6bba87ceddbf35d196170f700af65a025daed4eb08d40","gotos":0},
+    "corpus/synthetic/probes/5.5/P296.EXE": {"executable":"c4e7b4839a5729ff634b11786de88a554424292359404d0de71d9e9dc7c68097","sources":"20bdfcdfeaad56a996f57207106630cda718bc0c98928f118074120b2f69911c","gotos":0},
+    "corpus/synthetic/probes/5.5/P297.EXE": {"executable":"ece16900452c80de150347179953879734f6e5ec6d7f5f23831abb04c76c08fa","sources":"0898c29b9d4e872ad3766fdb86fe1ea1ec12479d29d87eea09d6c6278479cb87","gotos":0},
+    "corpus/synthetic/probes/5.5/P300.EXE": {"executable":"070c1282c79c6405f65f7611e6690a464d51042bb891be2db4768a10d7638551","sources":"9e3a2bedc93eb1b64ccb4efed8060ca5406dde1b8ed9251829f3f2d5ba6da5de","gotos":0},
+    "corpus/synthetic/probes/7.01/P095.EXE": {"executable":"93458d59d775c1d5fe347b6e9d5b2da259f925d7e18de4e288f8e7a41a3c2dc8","sources":"06484883eb541291a4eff45705da438c59b48751261d62d57fe3c815dbe700b2","gotos":0,"assembly":3},
     "corpus/OTCHLAN.EXE": {"executable":"616dc8e6b60281ecadf18745234f318ee79969650e0b58d5262a746314d620f2","sources":"30b5a17bab6378d7a7cd8e21e753d08ac1c48470d2d0de49ce31c787fd42a716","gotos":72},
     "corpus/BOMBKI/BOMBKI.EXE": {"executable":"6afe6910cb6624ace1c38827e33df63fc3e55e1a69a97080a180a5e394c0f176","sources":"3f56d76758908df573da3cf65522517cf3a75c0907140e9b7c59dafdcad961e9","gotos":0},
     "corpus/BOMBKI/MONSTRAM.EXE": {"executable":"19e8c1cf9348aca471451a8d5ff3fe9b4cdebc15769f9d3f7e33927fc9a7862d","sources":"f742239690d5b5c801e98cdccf5de3f396c2e5ef9d93cfc4da90e717381f2491","gotos":0},

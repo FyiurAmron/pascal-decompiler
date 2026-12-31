@@ -23,5 +23,5 @@ compiler version and an option letter: `d` for defaults, `g` for `{$G+}`,
 heading and after a unit heading.
 
 `tests/dev/synthetic.rs` and `tests/native_corpus/synthetic.py` use these files.
-Each 7.x program is either open in `tests/native_corpus/synthetic_link.json` or
-complete in `tests/data/complete.json`.
+Each program is either complete in `tests/data/complete.json` or open in
+`tests/native_corpus/synthetic_link.json` (7.x) or `synthetic_tp5.json` (5.x).

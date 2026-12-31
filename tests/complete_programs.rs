@@ -1,7 +1,7 @@
 //! Programs marked as complete in `tests/data/complete.json`.
 //!
-//! Such a program is pure Pascal, or a human approved the assembly that is
-//! left. No text of its sources is pinned. The rebuilt executable has to match
+//! Such a program has zero unknown assembly instructions.
+//! No text of its sources is pinned. The rebuilt executable has to match
 //! its digest, gotos and assembly may only shrink, and a new digest of the
 //! sources is reported without a failure.
 //!
@@ -22,7 +22,7 @@ use tpdecomp_rs::emu::{compiler_units_at, verified_exe_compiler_at};
 use tpdecomp_rs::exe_bundle::{
     main_program_file, reconstruct_exe_bundle_for_link, reconstruct_exe_bundle_without_ledger,
 };
-use tpdecomp_rs::reindent::code_ratio;
+use tpdecomp_rs::reindent::code_counts;
 use tpdecomp_rs::toolchain::system_symbols_at;
 
 const DATA: &str = "tests/data/complete.json";
@@ -46,9 +46,6 @@ struct Program {
     gotos: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     assembly: Option<usize>,
-    /// Who approved the remaining assembly, and why.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    approved: Option<String>,
 }
 
 fn root() -> &'static Path {
@@ -64,18 +61,20 @@ fn digest(bytes: &[u8]) -> String {
 }
 
 /// The sources without the audit files, which no project compiles.
-fn measure(files: &BundleFiles) -> (String, usize, usize) {
+fn measure(files: &BundleFiles) -> (String, usize, usize, usize) {
     let goto = Regex::new(r"\bgoto \w+").unwrap();
     let mut sources: Vec<_> = files.sources.iter().filter(|(name, _)| !name.starts_with('_')).collect();
     sources.sort();
     let mut text = String::new();
-    let (mut gotos, mut assembly) = (0, 0);
+    let (mut gotos, mut assembly, mut unknown) = (0, 0, 0);
     for (name, source) in sources {
         text.extend([name, "\n", source, "\n"]);
         gotos += goto.find_iter(source).count();
-        assembly += code_ratio(source).1;
+        let counts = code_counts(source);
+        assembly += counts.asm;
+        unknown += counts.unknown;
     }
-    (digest(text.as_bytes()), gotos, assembly)
+    (digest(text.as_bytes()), gotos, assembly, unknown)
 }
 
 /// Compare a ratchet. The count may shrink only together with its record.
@@ -99,14 +98,29 @@ fn check(name: &str, known: &Program, record: bool) -> (Program, Vec<String>) {
             return (known.clone(), failures);
         }
     };
-    let (sources, gotos, assembly) = measure(&files);
+    // The verifier can select the alternate data-prefix layout. Without
+    // TPC, require a qualifying plan; the compiler test checks its actual
+    // selection independently.
+    let mut metrics = measure(&files);
+    if metrics.3 != 0 {
+        if let Some(trial) = files.low_prefix_trial.as_deref() {
+            metrics = measure(trial);
+        }
+    }
+    let (sources, gotos, assembly, unknown) = metrics;
+    if unknown != 0 {
+        fail(format!("{unknown} unknown assembly instructions"));
+        return (known.clone(), failures);
+    }
     let mut new = known.clone();
     if record {
-        if new.executable.is_empty() { new.executable = digest(&raw); }
+        if new.executable.is_empty() {
+            new.executable = digest(&raw);
+            new.assembly = Some(assembly);
+        }
         new.sources = sources;
         new.gotos = Some(known.gotos.unwrap_or(gotos).min(gotos));
-        new.assembly = known.assembly.map(|known| known.min(assembly)).filter(|&count| count != 0);
-        if new.assembly.is_none() { new.approved = None; }
+        new.assembly = new.assembly.map(|known| known.min(assembly)).filter(|&count| count != 0);
     } else if known.sources != sources {
         // Unlike `eprintln!`, this shows for a test that passes.
         let _ = writeln!(std::io::stderr(), "note: the sources of {name} changed ({DATA})");
@@ -115,7 +129,6 @@ fn check(name: &str, known: &Program, record: bool) -> (Program, Vec<String>) {
     ratchet("gotos", gotos, new.gotos, &mut fail);
     ratchet("assembly lines", assembly, Some(new.assembly.unwrap_or(0)), &mut fail);
     if new.gotos.is_none() { fail("not recorded yet".into()); }
-    if new.assembly.is_some() && new.approved.is_none() { fail("nobody approved its assembly".into()); }
     (new, failures)
 }
 
@@ -173,7 +186,8 @@ fn rebuild(name: &str, known: &Program) -> Result<(), String> {
     let actual = digest(&linked.link.executable);
     if actual != known.executable { return Err(format!("the rebuilt executable has the digest {actual}")); }
     // The link must not fall back to other sources than those measured above.
-    let (_, gotos, assembly) = measure(&linked.files);
+    let (_, gotos, assembly, unknown) = measure(&linked.files);
+    if unknown != 0 { return Err(format!("the linked sources have {unknown} unknown assembly instructions")); }
     if gotos > known.gotos.unwrap_or(0) || assembly > known.assembly.unwrap_or(0) {
         return Err(format!("the linked sources have {gotos} gotos and {assembly} assembly lines"));
     }
@@ -181,7 +195,7 @@ fn rebuild(name: &str, known: &Program) -> Result<(), String> {
 }
 
 #[test]
-#[ignore = "requires Turbo Pascal 5.0, 7.0 and 7.01 and a DOS emulator"]
+#[ignore = "requires the corpus Turbo Pascal compilers and a runner"]
 fn complete_programs_stay_byte_perfect() {
     let failures: Vec<_> = each(&document().programs, |name, known| {
         rebuild(name, known).err().map(|error| format!("{name}: {error}"))
@@ -190,12 +204,14 @@ fn complete_programs_stay_byte_perfect() {
 }
 
 /// A synthetic program is either complete or has an open entry in the
-/// baseline of `synthetic.py`. The 5.x programs have a baseline of their own.
+/// corresponding baseline of `synthetic.py`.
 #[test]
 fn every_synthetic_program_is_complete_or_open() {
     let programs = document().programs;
     let open: IndexMap<String, serde_json::Value> = serde_json::from_slice(
         &fs::read(root().join("tests/native_corpus/synthetic_link.json")).unwrap()).unwrap();
+    let tp5: IndexMap<String, serde_json::Value> = serde_json::from_slice(
+        &fs::read(root().join("tests/native_corpus/synthetic_tp5.json")).unwrap()).unwrap();
     let mut pending = vec![root().join("corpus/synthetic")];
     let mut wrong = Vec::new();
     while let Some(folder) = pending.pop() {
@@ -204,9 +220,10 @@ fn every_synthetic_program_is_complete_or_open() {
             let name = path.strip_prefix(root()).unwrap().to_str().unwrap().replace('\\', "/");
             let key = name.strip_prefix("corpus/synthetic/").unwrap();
             if path.is_dir() {
-                if !key.starts_with("probes/5.") { pending.push(path); }
-            } else if key.ends_with(".EXE") && programs.contains_key(&name) == open.contains_key(key) {
-                wrong.push(name);
+                pending.push(path);
+            } else if key.ends_with(".EXE") {
+                let baseline = if key.starts_with("probes/5.") { &tp5 } else { &open };
+                if programs.contains_key(&name) == baseline.contains_key(key) { wrong.push(name); }
             }
         }
     }

@@ -54,12 +54,15 @@ every application takes the same code paths.
 
 ## Expected output
 
-A corpus program is complete when it is pure Pascal, or when a human
-approved the assembly that is left. Mark it in `tests/data/complete.json`.
+A corpus program is complete when its sources rebuild byte-for-byte with
+zero unknown assembly instructions. Provable and likely machine code are
+accepted. Application code retained in an OBJ or TPU is still unmeasured.
+Mark complete programs in `tests/data/complete.json`.
 Only these values are checked:
 
 - the digest of the rebuilt executable, which has to match,
-- the numbers of gotos and assembly lines, which may only shrink,
+- zero unknown instructions and the numbers of gotos and assembly lines,
+  which may only shrink,
 - the digest of the sources, whose change is reported but does not fail.
 
 Do not pin the text of a complete program. Pins of declarations and

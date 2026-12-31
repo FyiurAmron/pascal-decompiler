@@ -32,11 +32,6 @@
         "sources",
         "gotos"
       ],
-      "dependentRequired": {
-        "assembly": [
-          "approved"
-        ]
-      },
       "properties": {
         "executable": {
           "$ref": "#/$defs/digest",
@@ -54,12 +49,7 @@
         "assembly": {
           "type": "integer",
           "minimum": 1,
-          "description": "Assembly lines left, as a ratchet. Absent for pure Pascal."
-        },
-        "approved": {
-          "type": "string",
-          "minLength": 1,
-          "description": "Who approved the assembly that is left, and why."
+          "description": "Assembly lines left, as a ratchet. All instructions must be provable or likely. Absent for pure Pascal."
         }
       }
     }

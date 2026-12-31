@@ -13911,6 +13911,14 @@ at (8, 0) and (25, 0) throughout and are omitted.
   uses its own counts before rounding. A mixed file with an unknown
   instruction retains a red percentage. Unit and ledger reports cap mixed
   files at 99.9% even when one-decimal rounding would give 100.0%.
+- 2026-12-31 Zero unknown instructions now qualifies an exact source
+  rebuild for completion. Added DIGIWARR, the bare BOMBKI copy, P095
+  (one explicit NOP) and the pure Pascal P296, P297 and P300. All 226
+  entries rebuilt byte-for-byte. The preliminary DIGIWARR plan has 145
+  unknown instructions; the alternate data-prefix plan has zero, as do
+  the linked sources. The compiler test checks the actual selection.
+  P020, P021, P109 and P268 still use binary application units. P317
+  has no inline instructions but differs in Graph and System.
 - 2026-12-27 Squashed history: entries of this date for DIGIWARR.EXE
   and BUBBLE.EXE name the squashed commit that contains each measured change.
   Their figures were measured on the original commits, so a checkout of
