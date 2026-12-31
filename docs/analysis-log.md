@@ -13980,6 +13980,54 @@ at (8, 0) and (25, 0) throughout and are omitted.
   BPC.EXE from bp701 also reassembled exactly. Release tests passed
   (2750 default, 169 serial opt-in), synthetic --link and --tp5 unchanged.
   BOMBKI main 1.536 s.
+- 2026-12-31 JAZZ lifting audit (`LIFT.TSV`): 463 entries, 50599 of
+  178172 body bytes outside assembly. Of the 127573 remaining bytes,
+  119902 are in 318 mixed routines and 7671 in 122 assembly listings.
+  The ten largest remaining ranges by routine total 37516 bytes.
+  Counts by statement type and by byte exclude different material:
+  the 23 Pascal-only listings account for 1069 body bytes.
+- Start with indirect fields and Boolean expressions. At 0008:2958
+  (9782 assembly bytes), 211 loads use `les di,[bp-22h]`, 770
+  instructions address ES explicitly and 45 calls go to 0009:0002.
+  The latter has a procedure declaration but callers test the result
+  in AL. At 0009:1555 (3400 bytes), 83 loads use `[bp-1Ah]` and 39
+  use `[bp-1Eh]` with `les di`. At 0005:6B6A (4631 bytes), 102
+  `mov al,0` and 88 `or al,al` sites warrant Boolean flow analysis.
+- Check shared call and expression recovery next. Of 179 assembly calls
+  to 0006:3B08, 52 occur in 0007:227D. The callee forwards two far
+  references and a count to System's block read with a local result.
+  Other recurring calls include Random(limit) (82), string append (64),
+  copy (51) and insert (47). Check actual arguments and temporary
+  strings before extending helper recognition. In 0003:274D, a single
+  1866-instruction run includes 320 `mov bh,ch` and 320 `mov bl,dh`
+  instructions. Similar runs in 0003:1EA8 and 0003:1A6E use half
+  and a quarter as many pairs. Keep these separate from compiler
+  patterns until there is evidence for an exact Pascal expression.
+- 2026-12-31 BPC 7.01 /CP linked the local JAZZ.EXE with a recovered
+  System library and 23 OMF units. The NE header, segments and fixups
+  matched before the Pascal loader utility restored two runtime names
+  (11 bytes). The standalone batch reproduced all 226304 bytes without
+  the input EXE. Changing the first `mov dx,3CEh` to `3CFh` in TPD0001
+  changed just file offset 4201. Changing the first `Inc(GD6FA)` to
+  `Dec(GD6FA)` in the same unit changed only offset 5226, from 06 to 0E.
+- BPC emits nested bodies before their enclosing procedure. Matching in
+  body order gave 328 matches before fixups and 135 partial blocks.
+  Of the latter, 57 gained four bytes and started with `55 89 E5`.
+  Six short assembly-only procedures contributed no bound bytes. At
+  19 sites the four-byte `enter 0,0` became a three-byte BP prologue.
+  The build copies 163182 bytes of freshly compiled Pascal and inline
+  assembly. This excludes the four bytes used to keep the data sections
+  live. The listing has 58 provable and 49498 unknown instructions.
+- 2026-12-31 Standalone DOSBox-X batch checks: BUBBLE with TPC 5.0,
+  DIGIWARR with 7.0, BOMBKI and OTCHLAN with 7.01 matched the inputs.
+  The Pascal prefix helper reproduced the executable bytes of 7.0/P064
+  and 7.01/P220 and P225 using TPC 7.01. The helper leaves the MAP in
+  compiler order. It reads placement arguments from the batch because
+  DOS Pascal text input missed the marker in LF-only source files.
+  The UNIT1.TPU batch produced the same three differing bytes as the
+  native verifier after restoring the source timestamp. Release tests:
+  2750 default and 170 serial opt-in passed. Synthetic --link and --tp5
+  unchanged. BOMBKI main 1.023 s.
 - 2026-12-27 Squashed history: entries of this date for DIGIWARR.EXE
   and BUBBLE.EXE name the squashed commit that contains each measured change.
   Their figures were measured on the original commits, so a checkout of

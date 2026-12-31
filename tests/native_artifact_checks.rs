@@ -530,7 +530,7 @@ fn project_5x_without_its_compiler_skips_the_ledger() {
         for name in ["BUBBLE.PAS", "TPD0449.PAS"] {
             assert!(project.join(name).is_file(), "{name}");
         }
-        assert!(stderr.contains("BUBBLE.EXE: 8 bundle files in "), "{stderr}");
+        assert!(stderr.contains("BUBBLE.EXE: 9 bundle files in "), "{stderr}");
         assert!(!stderr.contains("linked with") && !stderr.contains("byte-perfect"), "{stderr}");
         assert!(!project.join("byte-perfect.txt").exists());
         stderr
@@ -906,6 +906,7 @@ fn cli_project_dir_is_shorthand_for_tpu() {
         let result = Command::new(env!("CARGO_BIN_EXE_tpdecomp"))
             .arg(&tpu).args(optional).arg("-p").arg(&dir).output().unwrap();
         assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+        assert!(fs::read_to_string(dir.join("BUILD.BAT")).unwrap().contains("tpc %1 Unit1.PAS\r\n"));
         let sources: Vec<_> = fs::read_dir(dir).unwrap().map(|e| e.unwrap().path())
             .filter(|p| p.extension().is_some_and(|ext| ext == "PAS")).collect();
         assert_eq!(sources.len(), 1);
@@ -1006,12 +1007,14 @@ fn cli_project_dir_writes_bundle() {
         assert!(stderr.contains(&format!("s] {phase}")), "{phase}: {stderr}");
     }
     assert!(!stderr.contains("ledger skipped") && !stderr.contains("linked with"), "{stderr}");
-    let count = plan.sources.len() + plan.binaries.len();
+    let count = plan.sources.len() + plan.binaries.len() + 1;
     assert_timed_summary(&stderr, &format!("BOMBKI.EXE: {count} bundle files in {} in ", project.display()));
-    let actual: BTreeMap<_, _> = fs::read_dir(project).unwrap().map(|entry| {
+    let mut actual: BTreeMap<_, _> = fs::read_dir(project).unwrap().map(|entry| {
         let entry = entry.unwrap();
         (entry.file_name().into_string().unwrap(), fs::read(entry.path()).unwrap())
     }).collect();
+    let batch = String::from_utf8(actual.remove("BUILD.BAT").unwrap()).unwrap();
+    assert!(batch.contains("tpc /M /GD %1 BOMBKI.PAS\r\n"));
     let expected: BTreeMap<_, _> = plan.sources.into_iter()
         .map(|(name, text)| (name, text.replace("\r\n", "\n").into_bytes()))
         .chain(plan.binaries).collect();
@@ -1040,7 +1043,8 @@ fn project_5x_writes_source_and_units() {
     assert!(report.lines().any(|line| line.trim_start().starts_with("TPD0449.PAS")), "{report}");
     let mut files: Vec<_> = fs::read_dir(&dir).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
     files.sort();
-    assert_eq!(files, ["BUBBLE.PAS", "TPD0449.PAS", "_TPD0485.OBJ", "_TPD0485.PAS", "_TPD07BE.OBJ", "_TPD07BE.PAS",
+    assert!(fs::read_to_string(dir.join("BUILD.BAT")).unwrap().contains("tpc /M /GD %1 BUBBLE.PAS\r\n"));
+    assert_eq!(files, ["BUBBLE.PAS", "BUILD.BAT", "TPD0449.PAS", "_TPD0485.OBJ", "_TPD0485.PAS", "_TPD07BE.OBJ", "_TPD07BE.PAS",
         "_TPD0820.OBJ", "_TPD0820.PAS"]);
     let source = fs::read_to_string(dir.join("BUBBLE.PAS")).unwrap();
     for text in [

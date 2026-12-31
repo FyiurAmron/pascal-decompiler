@@ -8018,7 +8018,9 @@ pub fn form_db_reason(ins: &MInsn) -> Option<String> {
     if op_str.contains("fs:") || op_str.contains("gs:") || first == 0x64 || first == 0x65 {
         return Some("fs:/gs: override, emitted as data".to_string());
     }
-    if matches!(b, 0x63 | 0x66 | 0x67) {
+    if matches!(b, 0x63 | 0x66 | 0x67)
+        || matches!(b, 0x8c | 0x8e) && raw.get(op_idx + 1).is_some_and(|m| m & 0x20 != 0)
+    {
         return Some("80386 form, emitted as data".to_string());
     }
     if (0xd8..=0xdf).contains(&b) {

@@ -4,6 +4,15 @@ Entries that name `tpdecomp/*.py` or `tests/*.py` describe the former Python
 decompiler, where the feature first landed (see the tag `last-python`). The `probes/py/*` scripts are in the git history
 before `a81f41d00`. Files named under `build/tmp/` were temporary.
 
+## DOS project builds
+
+- Write a single `BUILD.BAT` for EXE and TPU project directories.
+  Real-mode builds use TPC, with a project library when stock units
+  have been replaced. For `TPDPFX.OBJ` the batch compiles the Pascal
+  helper that moves the prefix and adjusts the MZ relocation table.
+  Standalone units retain their source timestamp when available.
+  `System` uses the same `Systex` alias as the compiler check.
+
 ## Protected-mode NE programs
 
 - Detect the Borland PM stub with KERNEL imports as well as NE programs
@@ -20,10 +29,15 @@ before `a81f41d00`. Files named under `build/tmp/` were temporary.
   Split packed parameterless units at their initialization routines and
   check the proposed unit order by compiling with BPC 7.0 or 7.01 `/CP`.
   The compiler runs in an isolated DOSBox-X or DOSEMU2 directory.
-- For layouts without an exact Pascal link, emit a separate NASM project
-  with a preserved DOS loader, symbolic NE tables, fixed-width branches,
-  segment includes and relocation chains. Verify the assembled file against
-  the entire input. NASM verification does not certify the Pascal listings.
+- Recover a local System library from matching stock blocks. Infer the
+  packed unit order from startup, code attributes and cross-unit fixups.
+  Bind matching compiled Pascal and inline assembly ranges into BPC units
+  with OMF contributions for the remaining code and symbolic fixups.
+  Recreate typed constants, uninitialized data and ordinal imports.
+  BPC links the NE image. A Pascal utility can restore customized DOS
+  runtime filenames. Compare the complete result before publishing the
+  build. Report lifting and compiled block matches separately in
+  `LIFT.TSV` and `BPCMAP.TSV`.
 
 ## EXE pre-entry data listing
 

@@ -81,6 +81,8 @@ pub fn prepare_unit_routines(
 pub(crate) struct UnitAudit {
     /// Bytes outside assembly in converted bodies, excluding frame shells.
     pub lifted_bytes: i64,
+    /// Optional per-procedure byte counts for the protected-mode report.
+    pub body_bytes: Option<BTreeMap<i64, (i64, i64)>>,
     pub declined: crate::exe::DeclinedSpans,
     pub park_reason: Option<&'static str>,
     pub crossed: std::collections::HashSet<(i64, i64)>,

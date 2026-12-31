@@ -410,6 +410,30 @@ fn verify_rounds(
     Ok(VerifiedReconstruction { outcome, report })
 }
 
+/// The DOS post-link helper takes the same three fields as the native linker.
+pub fn prefix_arguments(source: &str) -> Result<Option<String>, String> {
+    Ok(crate::main_prefix::PrefixPlacement::from_source(source)?.map(|p| {
+        let word = p.shadow.map_or_else(|| "-".into(), |w| format!("{w:04X}"));
+        format!("{:04X} {:04X} {word}", p.size, p.anchor)
+    }))
+}
+
+/// Carry the same stock unit replacements into an independent DOS build.
+pub fn project_library(files: &BundleFiles, compiler: &Path) -> Option<Vec<u8>> {
+    let mut provided: Vec<_> = files.binaries.iter().filter(|(name, _)| name.ends_with(".TPU")).collect();
+    if provided.is_empty() { return None; }
+    let mut library = std::fs::read(compiler.join("TURBO.TPL")).ok()?;
+    provided.sort_unstable_by_key(|(name, _)| *name);
+    let mut changed = false;
+    for (_, bytes) in provided {
+        if let Some(patched) = crate::tpu_layout::splice_library_unit(&library, bytes) {
+            library = patched;
+            changed = true;
+        }
+    }
+    changed.then_some(library)
+}
+
 fn prepared_objects(files: &BundleFiles, compiler: &Path, backed: &HashSet<String>) -> IndexMap<String, Vec<u8>> {
     let mut objects = IndexMap::new();
     for (filename, bytes) in &files.binaries {
@@ -422,19 +446,8 @@ fn prepared_objects(files: &BundleFiles, compiler: &Path, backed: &HashSet<Strin
             objects.insert(filename.clone(), bytes.clone());
         }
     }
-    if let Ok(mut library) = std::fs::read(compiler.join("TURBO.TPL")) {
-        let mut provided: Vec<_> = files.binaries.iter().filter(|(name, _)| name.ends_with(".TPU")).collect();
-        provided.sort_unstable_by_key(|(name, _)| *name);
-        let mut changed = false;
-        for (_, bytes) in provided {
-            if let Some(patched) = crate::tpu_layout::splice_library_unit(&library, bytes) {
-                library = patched;
-                changed = true;
-            }
-        }
-        if changed {
-            objects.insert("TURBO.TPL".into(), library);
-        }
+    if let Some(library) = project_library(files, compiler) {
+        objects.insert("TURBO.TPL".into(), library);
     }
     objects
 }

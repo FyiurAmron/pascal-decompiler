@@ -14,12 +14,20 @@ pub(super) struct Image {
 }
 
 pub(super) struct Segment {
+    pub fixups: BTreeMap<usize, Fixup>,
     pub flags: usize,
     pub code: Vec<u8>,
     pub data: bool,
     pub mem: i64,
     pub relocs: HashSet<i64>,
     pub targets: BTreeSet<i64>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Fixup {
+    pub kind: u8,
+    pub target: i64,
+    pub offset: i64,
 }
 
 fn word(bytes: &[u8], at: usize) -> Option<usize> {
@@ -107,7 +115,7 @@ pub(super) fn parse(raw: &[u8]) -> Result<Image, String> {
         let code = raw.get(base..end).ok_or("short NE segment")?.to_vec();
         image.segments.insert(id, Segment {
             flags, code, data: flags & 1 != 0, mem: mem as i64,
-            relocs: HashSet::new(), targets: BTreeSet::new(),
+            relocs: HashSet::new(), targets: BTreeSet::new(), fixups: BTreeMap::new(),
         });
         if flags & 0x100 != 0 {
             let tail = &raw[end..];
@@ -185,6 +193,7 @@ pub(super) fn parse(raw: &[u8]) -> Result<Image, String> {
                     return Err("overlapping or cyclic NE fixups".into());
                 }
                 span.fill(true);
+                src.fixups.insert(at, Fixup { kind: r[0], target: seg as i64, offset: off });
                 let next = word(&src.code, at).unwrap();
                 if r[0] != 2 {
                     let value = (off as u16).wrapping_add(if additive { next as u16 } else { 0 });

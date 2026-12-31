@@ -227,6 +227,7 @@ pub(super) fn recover(
     super::selectors::resolve(image, &mut units, &ctx);
     let mut files = BundleFiles::default();
     let mut declined = 0;
+    let mut measurements = String::from("segment\tentry\tbody_bytes\tpascal_bytes\tasm_bytes\tpascal_lines\tasm_lines\n");
     for (id, unit) in units {
         let name = &symbols.code_units[&id].0;
         let filename = format!("{name}.PAS");
@@ -247,7 +248,10 @@ pub(super) fn recover(
                 uses.push(other.clone());
             }
         }
-        let mut audit = UnitAudit::default();
+        let mut audit = UnitAudit { body_bytes: Some(unit.bodies.procedures.iter().map(|b| {
+            let size = b.body_end-b.body_start;
+            (b.start,(size,size))
+        }).collect()), ..Default::default() };
         let aliases: BTreeMap<_, _> = unit.slots.values().flatten()
             .filter_map(|s| s.capacity).map(|size| (size, format!("TStr{size}"))).collect();
         let declarations: Vec<_> = aliases.iter().map(|(size, name)| format!("  {name} = string[{size}];")).collect();
@@ -267,7 +271,13 @@ pub(super) fn recover(
         declined += audit.declined.len();
         coverage.lifted += audit.lifted_bytes;
         files.span_counts.insert(filename.clone(), crate::report::SpanCount { converted, total, blocked: false });
-        for proc in &rendered.procedures { coverage.observe(&proc.statements); }
+        for proc in &rendered.procedures {
+            coverage.observe(&proc.statements);
+            let (body, asm) = audit.body_bytes.as_ref().unwrap()[&proc.start];
+            let counts = crate::reindent::code_counts(&proc.statements.join("\n"));
+            measurements.push_str(&format!("{id:04X}\t{:04X}\t{body}\t{}\t{asm}\t{}\t{}\n",
+                proc.start, body-asm, counts.pascal, counts.asm));
+        }
         let mut source = rendered.render(UnitPreamble {
             unit_name: name, source: None, directives: Default::default(), interface_uses: &[],
             aliases: &declarations, types: &[], fields: &[], declares_block: false, comments: false,
@@ -293,6 +303,7 @@ pub(super) fn recover(
             format!("unit {name};\ninterface\nvar\n{fields}\nimplementation\nend.\n"));
     }
     let c = coverage;
+    files.binaries.insert("LIFT.TSV".into(), measurements.into_bytes());
     let entry = main.range.end - main.range.start;
     let remaining: i64 = c.gaps.values().flatten().map(|&(lo, hi)| hi - lo).sum();
     debug_assert_eq!(c.bytes, c.routines + c.pools + entry + c.headers + remaining);

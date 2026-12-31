@@ -1,236 +1,191 @@
-//! BPC /CP verification and a flat, relocatable NE assembly listing for
-//! layouts that the Pascal compiler does not reproduce.
-use super::{image, Image};
-use crate::bundle_render::BundleFiles;
+//! Verify the original BPC link. Only publish an object-assisted candidate
+//! after rebuilding it in a fresh directory from its own BUILD.BAT inputs.
+use super::{layout, loader, native, source, system, Image, Main};
+use crate::{bundle_render::BundleFiles, emu};
 use indexmap::IndexMap;
-use std::collections::BTreeSet;
 use std::fmt::Write;
 use std::path::Path;
 
-fn word(b: &[u8], n: usize) -> usize {
-    u16::from_le_bytes([b[n], b[n + 1]]) as usize
+fn batch(version: &str, steps: &[String]) -> Vec<u8> {
+    let mut text = format!("@echo off\r\nrem Borland Pascal {version}\r\n");
+    for step in steps {
+        write!(text, "{step}\r\nif errorlevel 1 goto failed\r\n").unwrap();
+    }
+    text.push_str("goto done\r\n:failed\r\necho Build failed\r\n:done\r\n");
+    text.into_bytes()
 }
 
-fn data(out: &mut String, bytes: &[u8]) {
-    for row in bytes.chunks(16) {
-        out.push_str("    db ");
-        for (i, b) in row.iter().enumerate() {
-            if i != 0 { out.push(','); }
-            write!(out, "0x{b:02x}").unwrap();
-        }
-        out.push('\n');
-    }
+fn unit_driver(name: &str, units: impl Iterator<Item=String>) -> String {
+    format!("unit {name};\ninterface\nuses\n  {};\nimplementation\nend.\n",
+        units.collect::<Vec<_>>().join(",\n  "))
 }
 
-fn instruction(out: &mut String, i: &crate::s6::MInsn, id: usize, labels: &BTreeSet<i64>) {
-    if let Some(mut text) = super::encoding::instruction(i) {
-        if let Some(target) = i.branch_target.filter(|t| labels.contains(t)) {
-            if let Some(at) = text.find("$+") {
-                text.truncate(at);
-                write!(text, "P{id:04X}_{target:04X}").unwrap();
-            }
-        }
-        writeln!(out, "    {text}").unwrap();
-    } else {
-        data(out, i.encoded());
-        if i.id != 0 {
-            out.pop();
-            writeln!(out, " ; {}", i.text()).unwrap();
-        }
+fn assisted(
+    root: &Path, version: &str, raw: &[u8], image: &Image, main: &Main,
+    stem: &str, files: &BundleFiles, progress: &mut dyn FnMut(&str),
+) -> Result<(BundleFiles, Vec<u8>), String> {
+    let parts = layout::ordered(image, main).ok_or("no compatible BPC unit order")?;
+    let dir = if version == "7.0" { "bp70" } else { "bp701" };
+    let path = root.join("tools").join(dir).join("TPP.TPL");
+    emu::check_recorded_at(root, &path).map_err(|e| e.to_string())?;
+    let library = std::fs::read(path).map_err(|e| e.to_string())?;
+    let sys = &image.segments[&main.system];
+    let tpl = system::recover(&library, &sys.code, &sys.targets).ok_or("System blocks differ")?;
+    let mut src = IndexMap::new();
+    let ds = format!("TPD{:04X}.PAS",image.ds);
+    let data = files.sources.get(&ds).map_or("", String::as_str);
+    for (name, text) in &files.sources {
+        let Some(unit) = name.strip_suffix(".PAS").filter(|&n| n != stem) else { continue };
+        let t = if name == &ds { text.clone() }
+            else { source::prepare(image, text, data).ok_or("invalid BPC unit declaration")? };
+        src.insert(unit.to_string(), t);
     }
+    let uses = src.keys().cloned().collect::<Vec<_>>().join(",\n  ");
+    src.insert("PMSRC".into(), format!("program PMSrc;\nuses\n  {uses};\nbegin end.\n"));
+    let mut blocks = source::Blocks::new();
+    let mut report = String::from("segment\tentry\tblock\toriginal_size\tcompiled_size\tbefore_fixups\tselected_bytes_with_pool\n");
+    let mut count = 0;
+    let inputs = IndexMap::from([("TPP.TPL".into(), tpl.clone())]);
+    let compile = "bpc /cp /b /$Y- PMSRC.PAS".to_owned();
+    let probe = emu::protected_build(root, version, "PMSRC", &src, &inputs,
+        &[format!("{compile} > BPC.LOG")], true);
+    let mut stock = match probe {
+        Ok((exe, units)) => {
+            for (unit, bytes) in units {
+                let Some(id) = unit.strip_prefix("TPD").and_then(|s| i64::from_str_radix(s,16).ok()) else { continue };
+                if id == image.ds { continue; }
+                count += source::collect(image, main, id, &src[&unit], &bytes, &mut blocks, &mut report).unwrap_or(0);
+            }
+            exe
+        }
+        Err(e) => {
+            progress(&format!("NE: source units: {e}"));
+            src.clear();
+            emu::compile_protected(root, version, "PMSRC", &IndexMap::from([
+                ("PMSRC".into(), "program PMSrc; begin end.\n".into())
+            ])).map_err(|e| e.to_string())?
+        }
+    };
+    let mut p = native::project(image, main, stem, &parts, &blocks).ok_or("unsupported BPC object layout")?;
+    let note = format!("NE: {count} matching BPC blocks, {} bytes from compiled units, {} OMF units",
+        p.borrowed, parts.len());
+    progress(&note);
+    let driver = unit_driver("PMUnits", p.sources.keys().filter(|n| n.as_str() != stem).cloned());
+    p.sources.insert("PMUNITS".into(), driver);
+    let mut steps = vec!["bpc /cp PMBIND.PAS".to_string()];
+    p.sources.insert("PMBIND".into(), include_str!("pmbind.pas").into());
+    let custom = loader::customize(raw, &mut stock);
+    if let Some(text) = &custom {
+        p.sources.insert("PMLOADER".into(), text.clone());
+        steps.push("bpc /cp PMLOADER.PAS".into());
+    }
+    steps.push("copy PMRTL.LIB TPP.TPL".into());
+    if !blocks.is_empty() {
+        p.sources.extend(src);
+        steps.push(compile);
+    }
+    steps.extend(["bpc /cp /b /$Y- PMUNITS.PAS".into(), "PMBIND".into(), format!("bpc /cp {stem}.PAS")]);
+    if custom.is_some() { steps.push(format!("PMLOADER {stem}.EXE")); }
+    steps.push("del TPP.TPL".into());
+    p.objects.insert("PMRTL.LIB".into(), tpl);
+    p.objects.insert("PMBIND.TXT".into(), p.bindings.replace('\n',"\r\n").into_bytes());
+    let mut make = batch(version, &steps);
+    make.splice(..0, b"@if exist TPP.TPL goto failed\r\n".iter().copied());
+    p.objects.insert("BUILD.BAT".into(), make);
+    let (bytes, _) = emu::protected_build(root, version, stem, &p.sources, &p.objects,
+        &["call BUILD.BAT > BPC.LOG".into()], false).map_err(|e| e.to_string())?;
+    let mut output = files.clone();
+    for (name, text) in p.sources { output.sources.insert(format!("{name}.PAS"), text); }
+    output.binaries.extend(p.objects);
+    output.binaries.insert("BPCMAP.TSV".into(), report.into_bytes());
+    Ok((output, bytes))
 }
 
-fn segment(id: usize, code: &[u8], records: &[u8], image: &Image, main: Option<&super::Main>) -> Result<String, String> {
-    let s = &image.segments[&(id as i64)];
-    let mut out = format!("; Logical segment {id:04X}\n");
-    // Reconstruct chain words from symbolic sites. The fixup table
-    // references the first site; subsequent links live in the segment.
-    let mut sites = std::collections::BTreeMap::new();
-    for (n, r) in records.chunks_exact(8).enumerate() {
-        let mut at = word(r, 2);
-        while at != 0xffff {
-            if at + 2 > code.len() || sites.insert(at, n).is_some() {
-                return Err("invalid NE fixup chain".into());
-            }
-            if r[1] & 4 != 0 { break; }
-            at = word(code, at);
-        }
-    }
-    let mut offset = 0;
-    let mut addresses = s.targets.clone();
-    let mut insns = Vec::new();
-    if !s.data {
-        let mut spans = Vec::new();
-        if let Some(main) = main.filter(|m| m.system != id as i64) {
-            let skip = if image.cs == id as i64 { main.range.clone() } else { 0..0 };
-            if !skip.is_empty() { spans.push((skip.start, skip.end)); }
-            spans.extend(super::routines::discover(&s.code, &s.targets, &s.relocs, skip, image.ds)
-                .into_iter().map(|r| (r.start, r.end)));
-            spans.sort_unstable();
-        }
-        if spans.is_empty() { spans.push((0, code.len() as i64)); }
-        // Restart at every routine. Literal pools and vector data must
-        // never change the instruction boundaries of following code.
-        for (start, end) in spans {
-            addresses.insert(start);
-            insns.extend(crate::s6::disassemble_rs(&code[start as usize..end as usize], start, &s.relocs));
-        }
-        addresses.extend(insns.iter().filter_map(|i| i.branch_target)
-            .filter(|&t| (0..code.len() as i64).contains(&t)));
-    }
-    let mut insns = insns.into_iter().peekable();
-    let mut labels = addresses.iter().map(|&at| at as usize).peekable();
-    while offset < code.len() {
-        while let Some(&at) = labels.peek().filter(|&&at| at <= offset) {
-            if at == offset {
-                writeln!(out, "\nP{id:04X}_{at:04X}:").unwrap();
-            } else {
-                writeln!(out, "P{id:04X}_{at:04X} equ $-{}", offset - at).unwrap();
-            }
-            labels.next();
-        }
-        while insns.peek().is_some_and(|i| i.addr < offset as i64) { insns.next(); }
-        let far_call = insns.peek().is_some_and(|i| i.addr == offset as i64 && i.raw.first() == Some(&0x9a))
-            && sites.get(&(offset + 1)).is_some_and(|&n| records[n * 8] == 3);
-        if far_call { offset += 1; }
-        if let Some(&n) = sites.get(&offset) {
-            let r = &records[n * 8..];
-            let next = word(code, offset);
-            let link = if r[1] & 4 != 0 || next == 0xffff { format!("0x{next:04x}") } else { format!("F{id}_{next}-S{id}") };
-            let (target, off) = (word(r, 4), word(r, 6));
-            let name = match r[1] & 3 {
-                1 => image.imports.get(&(0x8000 | target as i64, off as i64)).cloned().unwrap_or_default(),
-                2 => format!("import {target}, name at {off:04X}"),
-                _ => format!("segment {target}:{off:04X}"),
-            };
-            if far_call {
-                writeln!(out, "F{id}_{offset} equ $+1\n    call 0x{:04x}:{link} ; {name}", word(code, offset+2)).unwrap();
-                offset += 4;
-                continue;
-            }
-            writeln!(out, "F{id}_{offset}: dw {link} ; {name}").unwrap();
-            offset += 2;
-            if r[0] == 3 {
-                writeln!(out, "    dw 0x{:04x} ; far pointer selector", word(code, offset)).unwrap();
-                offset += 2;
-            }
-        } else {
-            let stop = sites.range(offset..).next().map_or(code.len(), |(&at, _)| at);
-            if let Some(i) = insns.peek().filter(|i| i.addr == offset as i64 && i.end() as usize <= stop) {
-                instruction(&mut out, i, id, &addresses);
-                offset = i.end() as usize;
-            } else {
-                let end = insns.peek().map_or(stop, |i| {
-                    if i.addr as usize > offset { (i.addr as usize).min(stop) } else { stop }
-                });
-                data(&mut out, &code[offset..end]);
-                offset = end;
-            }
-        }
-    }
-    Ok(out)
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-fn padding(out: &mut String, raw: &[u8], from: usize, to: usize, align: usize) -> Result<(), String> {
-    let gap = raw.get(from..to).ok_or("overlapping NE file regions")?;
-    if to == from.next_multiple_of(align) && gap.iter().all(|&b| b == 0) {
-        writeln!(out, "align {align}, db 0").unwrap();
-    } else {
-        data(out, gap);
+    #[test]
+    #[ignore = "BPC 7.01 and DOSBox-X or DOSEMU2; run serially"]
+    fn edited_pascal_reaches_the_final_link() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let src = IndexMap::from([
+            ("STATE".into(), "unit State; interface const Value: Word = $1234;
+                implementation begin Inc(Value) end.".into()),
+            ("REPORT".into(), "unit Report; interface procedure Show; implementation uses State;
+                procedure Show; begin WriteLn(Value) end; end.".into()),
+            ("TEST".into(), "program Test; uses Report; begin Show; Show end.".into()),
+        ]);
+        let raw = match emu::compile_protected(root, "7.01", "TEST", &src) {
+            Err(emu::CompileError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => return,
+            result => result.unwrap(),
+        };
+        let (mut files, _) = crate::ne::reconstruct_project(&raw, Path::new("TEST.EXE"), &mut |_| {}).unwrap();
+        assert!(rebuild(root, &raw, &mut files, true, &mut |_| {}).unwrap().as_ref() == Some(&raw));
+        let mut sources: IndexMap<_,_> = files.sources.iter()
+            .map(|(n,s)| (n.strip_suffix(".PAS").unwrap().to_string(),s.clone())).collect();
+        let unit = sources.get_mut("TPD0001").unwrap();
+        *unit = unit.replace("Inc(G0010);", "Dec(G0010);");
+        let (edited, _) = emu::protected_build(root, "7.01", "TEST", &sources,
+            &files.binaries, &["call BUILD.BAT".into()], false).unwrap();
+        assert_eq!(edited.len(), raw.len());
+        let changes: Vec<_> = raw.into_iter().zip(edited).filter(|(a,b)| a != b).collect();
+        assert_eq!(changes, [(0x06, 0x0e)]);
     }
-    Ok(())
-}
-
-/// Regenerate the segment directory, physical alignment, chain pointers,
-/// fixup counts and records. Preserve the DOS loader as a separate object.
-fn assembly(raw: &[u8], image: &Image) -> Result<IndexMap<String, Vec<u8>>, String> {
-    let h = image::header(raw).ok_or("missing NE header")?;
-    let base = raw.len() - h.len();
-    let align = 1usize << word(h, 50);
-    let mut files = IndexMap::new();
-    let main = super::main_block(image).ok();
-    files.insert("LOADER.BIN".into(), raw[..base].to_vec());
-    let mut out = String::from("; nasm -f bin REBUILD.ASM -o RESULT.EXE\nbits 16\norg 0\nincbin \"LOADER.BIN\"\nNEHeader:\n");
-    let (header, mut pos) = super::directory::header(raw, image)?;
-    out.push_str(&header);
-    let mut order = Vec::new();
-    for ((&id, s), row) in image.segments.iter().zip(h[word(h, 34)..].chunks_exact(8)) {
-        let at = word(row, 0) * align;
-        let flags = word(row, 4);
-        if at != 0 {
-            order.push((at, id as usize, s, flags));
-        }
-    }
-    order.sort_by_key(|r| r.0);
-    for (at, id, s, flags) in order {
-        padding(&mut out, raw, pos, at, align)?;
-        let name = format!("SEG{id:04X}.INC");
-        writeln!(out, "S{id}:\n%include \"{name}\"\nEnd{id}:").unwrap();
-        pos = at + s.code.len();
-        let code = &raw[at..pos];
-        let mut records = &[][..];
-        if flags & 0x100 != 0 {
-            let count = word(raw, pos);
-            records = &raw[pos + 2..pos + 2 + count * 8];
-            pos += 2 + records.len();
-            writeln!(out, "    dw (FixEnd{id}-Fix{id})/8\nFix{id}:").unwrap();
-            for r in records.chunks_exact(8) {
-                let source = word(r, 2);
-                if source == 0xffff { return Err("missing NE fixup site".into()); }
-                let (target, off) = (word(r, 4), word(r, 6));
-                let value = if r[1] == 0 && image.segments.get(&(target as i64))
-                    .is_some_and(|s| off < s.code.len() && s.targets.contains(&(off as i64)))
-                {
-                    format!("P{target:04X}_{off:04X}-S{target}")
-                } else { format!("0x{off:04x}") };
-                writeln!(out, "    dw 0x{:04x}, F{id}_{source}-S{id}, {target}, {value}", word(r, 0)).unwrap();
-            }
-            writeln!(out, "FixEnd{id}:").unwrap();
-        }
-        files.insert(name, segment(id, code, records, image, main.as_ref())?.into_bytes());
-    }
-    padding(&mut out, raw, pos, raw.len(), align)?;
-    files.insert("REBUILD.ASM".into(), out.into_bytes());
-    Ok(files)
 }
 
 pub fn rebuild(
     root: &Path, raw: &[u8], files: &mut BundleFiles, verify: bool, progress: &mut dyn FnMut(&str),
 ) -> Result<Option<Vec<u8>>, String> {
-    let image = image::parse(raw)?;
-    if verify {
-        let sources: IndexMap<_, _> = files.sources.iter().filter_map(|(name, src)| {
-            Some((name.strip_suffix(".PAS")?.to_owned(), src.clone()))
-        }).collect();
-        if let Some(main) = sources.keys().last() {
-            let units = super::main_block(&image).ok().and_then(|m| super::linked::candidate(&image, &m, main));
-            for candidate in units.iter().chain([&sources]) {
-                for version in crate::config::active().toolchains {
-                    if !matches!(version, "7.0" | "7.01") { continue; }
-                    progress(&format!("NE: verifying Pascal with BPC {version} /CP"));
-                    match crate::emu::compile_protected(root, version, main, candidate) {
-                        Ok(bytes) if bytes == raw => {
-                            if candidate != &sources {
-                                for (name, src) in candidate {
-                                    files.sources.insert(format!("{name}.PAS"), src.clone());
-                                }
-                            }
-                            let batch = format!("@echo off\r\nrem BPC {version}\r\nbpc /cp /m {main}.pas\r\n");
-                            files.binaries.insert("BUILD.BAT".into(), batch.into_bytes());
-                            return Ok(Some(bytes));
-                        }
-                        Ok(_) => progress("NE: BPC output differs"),
-                        Err(err) => progress(&format!("NE: {err}")),
+    let image = super::image::parse(raw)?;
+    let main = super::main_block(&image)?;
+    let sources: IndexMap<_, _> = files.sources.iter().filter_map(|(name, src)| {
+        Some((name.strip_suffix(".PAS")?.to_owned(), src.clone()))
+    }).collect();
+    let stem = sources.keys().last().ok_or("missing BPC program")?;
+    if stem.len() > 8 || !stem.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+        return Err("invalid BPC program name".into());
+    }
+    let direct = |version| batch(version, &[format!("bpc /cp /m {stem}.pas")]);
+    files.binaries.insert("BUILD.BAT".into(), direct("7.x (unverified)"));
+    if !verify { return Ok(None); }
+    let units = super::linked::candidate(&image, &main, stem);
+    let mut error = None;
+    let mut last = None;
+    for version in crate::config::active().toolchains {
+        if !matches!(version, "7.0" | "7.01") { continue; }
+        progress(&format!("NE: verifying Pascal with BPC {version} /CP"));
+        let mut available = false;
+        for candidate in units.iter().chain([&sources]) {
+            match emu::compile_protected(root, version, stem, candidate) {
+                Ok(bytes) if bytes == raw => {
+                    for (name, src) in candidate {
+                        files.sources.insert(format!("{name}.PAS"), src.clone());
                     }
+                    files.binaries.insert("BUILD.BAT".into(), direct(version));
+                    return Ok(Some(bytes));
+                }
+                Ok(bytes) => { available = true; last = Some(bytes); }
+                Err(emu::CompileError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
+                    progress(&format!("NE: {e}"));
+                    break;
+                }
+                Err(e) => {
+                    available = true;
+                    progress(&format!("NE: {e}"));
+                    error = Some(e.to_string());
                 }
             }
         }
+        if !available { continue; }
+        match assisted(root, version, raw, &image, &main, stem, files, progress) {
+            Ok((output, bytes)) if bytes == raw => { *files = output; return Ok(Some(bytes)); }
+            Ok((_, bytes)) => { last = Some(bytes); }
+            Err(e) => { progress(&format!("NE: {e}")); error = Some(e); }
+        }
     }
-    let inputs = assembly(raw, &image)?;
-    let result = verify.then(|| crate::emu::assemble_ne(root, &inputs));
-    files.binaries.extend(inputs);
-    match result {
-        Some(Err(crate::emu::CompileError::Io(e))) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        other => other.transpose().map_err(|e| format!("NE assembly verification: {e}")),
+    match (last, error) {
+        (None, Some(e)) => Err(format!("BPC /CP rebuild failed: {e}")),
+        (bytes, _) => Ok(bytes),
     }
 }

@@ -206,12 +206,14 @@ fn write_exe_bundle(
     let mut differences = Vec::new();
     let mut image_exact = false;
     progress.log("bundle: reconstructing project");
-    let (files, rows, rebuilt) = if let Some((version, compiler)) = compiler {
-        let units = compiler_units_at(&compiler);
+    let version = compiler.as_ref().map(|(v, _)| v.to_string())
+        .or_else(|| tpdecomp_rs::artifact::detect_default(data)?.version).unwrap_or_default();
+    let (mut files, rows, rebuilt) = if let Some((version, ref compiler)) = compiler {
+        let units = compiler_units_at(compiler);
         let work_root = root.join("build/tmp");
         std::fs::create_dir_all(&work_root).map_err(|error| format!("{}: {error}", work_root.display()))?;
         let toolchain = BundleToolchain {
-            compiler: &compiler, units: units.as_deref(), work_root: &work_root, timeout: Some(600),
+            compiler, units: units.as_deref(), work_root: &work_root, timeout: Some(600),
         };
         let result = verify_reconstruction(data, &main_program_file(path), &toolchain, 8,
             |unsafe_units, rejected, first| {
@@ -253,6 +255,25 @@ fn write_exe_bundle(
         }
         (reconstruct(ProjectMode::Unlinked, progress)?, Vec::new(), None)
     };
+    if let Some((_, path)) = compiler {
+        if let Some(library) = tpdecomp_rs::bundle_link::project_library(&files, &path) {
+            files.binaries.insert("TURBO.TPL".into(), library);
+        }
+    }
+    let main = main_program_file(path);
+    let mut batch = tpc_batch(&version, &main, true);
+    if let Some(placement) = tpdecomp_rs::bundle_link::prefix_arguments(&files.sources[&main])? {
+        let helper = ["TPDMOVE", "TPDMOV2"].into_iter()
+            .find(|stem| !files.sources.keys().any(|name| name.eq_ignore_ascii_case(&format!("{stem}.PAS"))))
+            .ok_or("prefix helper filename conflict")?;
+        files.sources.insert(format!("{helper}.PAS"), include_str!("tpdmove.pas").into());
+        let stem = main.trim_end_matches(".PAS");
+        batch.extend_from_slice(format!(
+            "if errorlevel 1 goto done\r\ntpc {helper}.PAS\r\nif errorlevel 1 goto done\r\n\
+             {helper} {stem} {placement}\r\nif errorlevel 1 echo Prefix placement failed\r\n:done\r\n"
+        ).as_bytes());
+    }
+    files.binaries.insert("BUILD.BAT".into(), batch);
     write_bundle_files(directory, &files, progress)?;
     for message in [ledger, verification].into_iter().flatten() {
         eprintln!("  {message}");
@@ -271,6 +292,11 @@ fn write_exe_bundle(
         eprint!("{message}");
     }
     Ok(())
+}
+
+fn tpc_batch(version: &str, filename: &str, program: bool) -> Vec<u8> {
+    let flags = if program { " /M /GD" } else { "" };
+    format!("@echo off\r\nrem Turbo Pascal {version}\r\ntpc{flags} %1 {filename}\r\nif errorlevel 1 echo Build failed\r\n").into_bytes()
 }
 
 fn write_bundle_files(
@@ -435,18 +461,16 @@ fn run_args(args: &[OsString]) -> Result<(), String> {
                     &mut |message| progress.log(message))?;
                 let result = tpdecomp_rs::ne::rebuild(&root, &data, &mut files, !no_ledger,
                     &mut |message| progress.log(message));
-                let assembly = files.binaries.contains_key("REBUILD.ASM");
                 write_bundle_files(&directory, &files, &mut progress)?;
                 if !files.sources.is_empty() {
                     eprint!("{}", report::bundle_table(&files.ledger_files(), &[], &files.span_counts, progress.color));
                 }
                 eprintln!("{coverage}");
-                if assembly {
-                    eprintln!("  NE assembly project: nasm -f bin REBUILD.ASM -o RESULT.EXE (Pascal listing separate)");
-                }
                 match result {
                     Ok(Some(bytes)) if bytes == data => {
-                        eprintln!("  Verified {} rebuild.", if assembly { "NASM" } else { "BPC /CP" });
+                        eprintln!("  Verified BPC /CP rebuild{}.", if files.binaries.contains_key("PMBIND.TXT") {
+                            " with OMF objects"
+                        } else { "" });
                         eprint!("{}", report::byte_perfect(&data, &bytes, Some(&directory), progress.color, "EXE")
                             .map_err(|e| e.to_string())?);
                     }
@@ -455,7 +479,7 @@ fn run_args(args: &[OsString]) -> Result<(), String> {
                         return Err(format!("NE rebuild differs at 0x{at:X} ({} vs {} bytes)", bytes.len(), data.len()));
                     }
                     Err(error) => return Err(error),
-                    Ok(None) if !no_ledger => eprintln!("  NE verification skipped: install NASM to assemble REBUILD.ASM"),
+                    Ok(None) if !no_ledger => eprintln!("  NE verification skipped: BPC /CP unavailable"),
                     Ok(None) => {}
                 }
                 return Ok(());
@@ -509,8 +533,10 @@ fn run_args(args: &[OsString]) -> Result<(), String> {
     if requested && !settings.solve_checksums {
         eprintln!("tpdecomp: solver skipped (no compiler or backend)");
     }
+    let mut source_time = None;
     if let Some(directory) = project.as_deref() {
         let unit = read_tpu(&data, version).map_err(|error| error.to_string())?;
+        source_time = unit.build_time.and_then(tpdecomp_rs::tpu_verify::project_source_time);
         let name = if unit.code.name.is_empty() {
             artifact::pascal_identifier(path, 'U', "Unit1")
         } else {
@@ -559,6 +585,23 @@ fn run_args(args: &[OsString]) -> Result<(), String> {
         for (name, bytes) in &objects {
             let sidecar = directory.join(name);
             std::fs::write(&sidecar, bytes).map_err(|error| format!("{}: {error}", sidecar.display()))?;
+        }
+        if project.is_some() {
+            let compiler = rebuilt.version.unwrap_or(if version == TpuVersion::Tp70 { "7.0" } else { "5.5" });
+            let mut name = output.file_name().unwrap().to_string_lossy();
+            if name.eq_ignore_ascii_case("SYSTEM.PAS") {
+                let alias = tpdecomp_rs::tpu_verify::alias_system_header(&source).map_err(|e| e.to_string())?;
+                name = "SYSTEX.PAS".into();
+                write_source(&alias, Some(&directory.join(name.as_ref())))?;
+            }
+            if let Some(time) = source_time {
+                let path = directory.join(name.as_ref());
+                std::fs::OpenOptions::new().write(true).open(&path).and_then(|f| f.set_modified(time))
+                    .map_err(|e| format!("{}: {e}", path.display()))?;
+            }
+            let batch = directory.join("BUILD.BAT");
+            std::fs::write(&batch, tpc_batch(compiler, &name, false))
+                .map_err(|error| format!("{}: {error}", batch.display()))?;
         }
     } else {
         write_source(&source, None)?;

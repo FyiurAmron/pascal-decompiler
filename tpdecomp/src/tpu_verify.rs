@@ -120,7 +120,7 @@ impl TpuCompiler {
     }
 }
 
-fn alias_system_header(text: &str) -> Result<String, CompileError> {
+pub fn alias_system_header(text: &str) -> Result<String, CompileError> {
     static SYSTEM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?im)^(\s*unit\s+)system(\s*;)").unwrap());
     match SYSTEM.replacen(text, 1, "${1}Systex${2}") {
         std::borrow::Cow::Owned(source) => Ok(source),
@@ -128,6 +128,12 @@ fn alias_system_header(text: &str) -> Result<String, CompileError> {
             std::io::ErrorKind::InvalidData, "missing System unit header for alias compilation",
         ).into()),
     }
+}
+
+/// TPC stores the source file's DOS timestamp inside the compiled unit.
+pub fn project_source_time(moment: DosDateTime) -> Option<std::time::SystemTime> {
+    let seconds = local_timestamp(moment)?;
+    std::time::UNIX_EPOCH.checked_add(std::time::Duration::try_from_secs_f64(seconds).ok()?)
 }
 
 #[cfg(unix)]

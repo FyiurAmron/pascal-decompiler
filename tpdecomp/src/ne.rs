@@ -1,14 +1,19 @@
 //! Borland protected-mode programs. NE segment numbers serve as logical
 //! addresses, never MZ paragraphs or runtime selectors.
-mod directory;
-mod encoding;
+mod data;
 mod image;
+mod layout;
 mod linked;
+mod loader;
+mod native;
+mod object;
 mod parameters;
 mod program;
 mod rebuild;
 mod routines;
 mod selectors;
+mod source;
+mod system;
 mod units;
 
 use std::collections::HashMap;
@@ -113,7 +118,7 @@ pub fn reconstruct_project(
             // Protected tools and alternate startup libraries can use
             // the same loader without a separate Pascal System segment.
             let why = result.err().unwrap_or_else(|| "shared System and entry segment".into());
-            return Ok((BundleFiles::default(), format!("  NE assembly only: {why}")));
+            return Err(format!("unsupported BPC startup: {why}"));
         }
     };
     progress(&format!("NE: {} segments, entry {:04X}:{:04X}, System {:04X}, DS {:04X}",

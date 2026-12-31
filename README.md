@@ -27,6 +27,17 @@ build/target/release/tpdecomp --detect corpus/BOMBKI/BOMBKI.EXE
 build/target/release/tpdecomp corpus/BOMBKI/BOMBKI.EXE -m -v -o build/BOMBKI.PAS
 ```
 
+Each `-p` reconstruction includes a single `BUILD.BAT`. Run it from
+the project directory in DOS with the matching compiler on `PATH`.
+Keep the compiler installation separate from the generated files.
+For Turbo Pascal, pass an optional unit path, for example
+`BUILD /UD:\TP\UNITS` for a project that uses Graph. The batch uses
+make mode for programs and compiles standalone TPU sources directly.
+Provide any external dependencies of a standalone unit and preserve
+its source timestamp when copying it. For the reserved unit name
+`System`, the batch compiles a `Systex` copy for checking. A batch
+file is also emitted for unverified listings, which can still need edits.
+
 For Borland protected-mode DOS NE executables, `-m` lists the
 main program. `-p` also follows calls and
 callback addresses into the code segments and runs the linked-unit
@@ -40,15 +51,15 @@ pools from unassigned ranges. Body counts exclude declarations, main
 and System. The byte percentage measures how much of the detected
 routine bodies lies outside assembly, excluding compiler frames. The
 spans column counts successful conversions, which can include assembly.
-A declined body is listed in assembly. The span and statement counts
-refer to the Pascal listings, even when NASM verifies the executable.
+A declined body is listed in assembly. `LIFT.TSV` breaks down the
+listing by segment and entry address, with body byte and line counts.
 
 ### Protected-mode rebuilds
 
 Run `tools/extract_bp.sh` to install BPC 7.0 and 7.01, the matching
 `TPP.TPL`, protected units, RTM and DPMI host from the reference disks.
-The script checks `tools/bp.sha256`. Install DOSBox-X or DOSEMU2 and
-NASM (`tools/setup_ubuntu.sh --verify` includes them).
+The script checks `tools/bp.sha256`. Install DOSBox-X or DOSEMU2
+(`tools/setup_ubuntu.sh --verify` includes DOSBox-X).
 
 Project mode tries `BPC /CP` in the configured 7.x toolchain order.
 The compiler requires DPMI, so it runs under DOSBox-X or DOSEMU2.
@@ -56,22 +67,24 @@ An exact Pascal project includes `BUILD.BAT` with the compiler version
 and command. Put that version's compiler directory on the DOS PATH.
 The resident NE module name determines the main source filename.
 
-If BPC cannot reproduce the input, the project includes a standalone
-NASM rebuild. Run this from the output directory:
+For more complex layouts BPC can link the recovered Pascal with Borland
+OMF objects. `BUILD.BAT` names the required version and temporarily
+installs `PMRTL.LIB` as `TPP.TPL`. The project needs no original EXE.
+If the build stops after installing the library,
+remove the generated `TPP.TPL` before retrying.
 
-```sh
-nasm -f bin REBUILD.ASM -o RESULT.EXE
-```
+`BPCMAP.TSV` compares compiled procedures with the input before fixups.
+`PMBIND.PAS` copies matching ranges from freshly compiled units into
+the object units and sets their initialization entries. `PMBIND.TXT`
+lists those ranges. The objects supply the remaining bytes and linker
+references. Only edits within bound ranges that preserve code layout
+are supported. The compiled ranges include inline assembly, so their
+size measures something different from Pascal lifting coverage.
+For customized runtime names, `PMLOADER.PAS` updates the two filename
+fields in the DOS stub after linking.
 
-The verifier looks for `tools/nasm/nasm` first, then `nasm` on PATH.
-`REBUILD.ASM` defines the NE tables and fixups, `SEGxxxx.INC` contains
-the segment instructions and data, and `LOADER.BIN` preserves the DOS
-stub. The build needs no original EXE. Edit the assembly to change this
-build; the companion Pascal listings are independent. Segment-relative
-constants and retained raw instructions can depend on the layout.
-The CLI identifies the verified route and writes `byte-perfect.txt`
-only after comparing the entire file. `--no-ledger` emits the assembly
-project without invoking either compiler or assembler.
+The CLI writes `byte-perfect.txt` only after comparing the entire file.
+`--no-ledger` emits listings without running BPC.
 
 TP 5.0 and 5.5 executables use the same options and the same pipeline.
 `-p` writes the main program and one `TPDxxxx.PAS` for each of its own
@@ -173,9 +186,10 @@ detected stock-unit patches and `--yes` accepts them.
   Check which files actually participate in the link.
 
 For an oversized TP 7.0 main prefix, the project can include
-`TPDPFX.OBJ`. The native linker places its bytes before the executable
-entry point and updates relocations. Single-file output lists those bytes
-in Pascal source.
+`TPDPFX.OBJ`. The batch compiles a Pascal helper to place its bytes before
+the executable entry point and update relocations. When the verified link
+requires replacement library units, the project includes its own
+`TURBO.TPL`. Single-file output lists the prefix bytes in Pascal source.
 
 ## Compiler verification
 
