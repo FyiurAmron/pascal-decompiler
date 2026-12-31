@@ -10,6 +10,11 @@ No explanations, finished items or narration shall be placed here.
 - Recover the procedures of P314, which fall back to a byte listing.
 - Reduce the 5.5 System calls left inline in `RUNTIME.EXE`.
 
+### Borland Pascal protected mode
+
+- Follow the NE main calls into their target procedures and recover their
+  bodies using the segment fixups.
+
 ### General
 
 - Classify or lift the remaining assembly in the 178 open 7.x probes.

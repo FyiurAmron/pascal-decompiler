@@ -144,6 +144,9 @@ pub fn detect_default(data: &[u8]) -> Option<Artifact> {
             artifact.detail = format!("heuristic: no Borland copyright, {evidence}");
         }
     }
+    if artifact.kind == "exe" && crate::ne::is_protected(data) {
+        artifact.detail.push_str(", protected-mode NE");
+    }
     Some(artifact)
 }
 

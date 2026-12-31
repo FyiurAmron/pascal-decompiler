@@ -27,6 +27,11 @@ build/target/release/tpdecomp --detect corpus/BOMBKI/BOMBKI.EXE
 build/target/release/tpdecomp corpus/BOMBKI/BOMBKI.EXE -m -v -o build/BOMBKI.PAS
 ```
 
+For Borland protected-mode NE executables importing RTM, `-m` and `-p`
+can recover a main block consisting of direct internal far calls. Names
+encode the NE segment and offset. This partial listing omits procedure
+bodies and unit initialization and cannot be rebuilt.
+
 TP 5.0 and 5.5 executables use the same options and the same pipeline.
 `-p` writes the main program and one `TPDxxxx.PAS` for each of its own
 units. The stock units `System`, `Crt` and `Graph` get reference copies

@@ -4,6 +4,13 @@ Entries that name `tpdecomp/*.py` or `tests/*.py` describe the former Python
 decompiler, where the feature first landed (see the tag `last-python`). The `probes/py/*` scripts are in the git history
 before `a81f41d00`. Files named under `build/tmp/` were temporary.
 
+## Protected-mode NE entry
+
+- For NE programs importing RTM, read the entry segment and follow
+  non-additive 16:16 fixup chains. The Pascal main splitter and call
+  matcher recover direct internal calls. This listing skips the DOS
+  loader, procedure bodies and real-mode link verification.
+
 ## EXE pre-entry data listing
 
 - The pre-entry byte listing recognizes likely Pascal short-string tables and

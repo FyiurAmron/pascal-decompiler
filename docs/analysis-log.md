@@ -13923,6 +13923,12 @@ at (8, 0) and (25, 0) throughout and are omitted.
   missing mnemonic IDs. Standalone byte samples check the mappings,
   including `66 CF` for `iretd`. The scan includes data and does not
   establish that the program executes these instructions.
+- 2026-12-31 The local JAZZ.EXE has a DOS loader ending at the NE
+  header at file offset 0E3E. Entry 0001:0002 starts with an imported
+  call, then System at 000A:0007. The main frame calls 0001:236B and
+  0002:6063 before shutdown at 000A:028F. The CLI's main and project
+  outputs were identical. They omit the callees and cannot be linked.
+  Release tests passed (2733 default, 164 opt-in); BOMBKI main 0.824 s.
 - 2026-12-27 Squashed history: entries of this date for DIGIWARR.EXE
   and BUBBLE.EXE name the squashed commit that contains each measured change.
   Their figures were measured on the original commits, so a checkout of

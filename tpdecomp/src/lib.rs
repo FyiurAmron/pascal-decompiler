@@ -37,6 +37,7 @@ pub mod m1;
 pub mod mapfile;
 pub mod model;
 pub mod mz;
+pub mod ne;
 pub mod nested;
 pub mod ancestor_arrays;
 pub mod omf;

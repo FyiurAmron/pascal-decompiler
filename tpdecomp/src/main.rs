@@ -417,14 +417,26 @@ fn run_args(args: &[OsString]) -> Result<(), String> {
         tpdecomp_rs::tpu_signatures::refresh_signature_cache(&root);
     }
     if let Some(info) = artifact::detect_default(&data).filter(|info| info.kind == "exe") {
-        if let Some(directory) = project.as_deref() {
-            if only_main {
-                return Err("--only-main and --project-dir cannot be combined".into());
+        if only_main && project.is_some() {
+            return Err("--only-main and --project-dir cannot be combined".into());
+        }
+        if !only_main && output.is_none() && project.is_none() {
+            return Err("EXE input requires --project-dir or --only-main".into());
+        }
+        let mut progress = Progress::new(path, verbose);
+        if tpdecomp_rs::ne::is_protected(&data) {
+            let source = tpdecomp_rs::ne::reconstruct_main(&data, path)?;
+            if let Some(directory) = project {
+                std::fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
+                output = Some(directory.join(tpdecomp_rs::exe_bundle::main_program_file(path)));
             }
+            eprintln!("tpdecomp: partial protected-mode NE main only; no rebuild");
+            return write_source(&source, output.as_deref());
+        }
+        if let Some(directory) = project.as_deref() {
             let Some(known @ ("5.0" | "5.5" | "7.0")) = info.version.as_deref() else {
                 return Err(format!("unsupported/unknown Turbo Pascal version: {}", info.detail));
             };
-            let mut progress = Progress::new(path, verbose);
             progress.log("  bundle: scanning for patched units");
             progress.start += offer_stock_patches(&data, &root, (yes || no).then_some(yes));
             // The installed symbols describe the System unit of TP 7.0.
@@ -436,10 +448,6 @@ fn run_args(args: &[OsString]) -> Result<(), String> {
                     &data, path, &root, symbols.as_ref(), mode, Some(&mut |message| progress.log(message)),
                 ), &mut progress);
         }
-        if !(only_main || output.is_some()) {
-            return Err("EXE input requires --project-dir or --only-main".into());
-        }
-        let mut progress = Progress::new(path, verbose);
         let source = match info.version.as_deref() {
             Some(known @ ("5.0" | "5.5" | "7.0")) => {
                 let symbols = (system_names && known == "7.0").then(|| tpdecomp_rs::toolchain::system_symbols_at(&root)).flatten();
