@@ -531,16 +531,16 @@
       "name": "graphics_backedges_use_procedure_labels_across_conditionals",
       "source": "TPD0176.PAS",
       "contains": [
-        "    mov ch, 14h\n    Lbl0450:\n    mov cl, 14h\n    Lbl0452:\n"
+        "    mov ch, 14h { likely machine code: between saves and restores }\n    Lbl0450:\n    mov cl, 14h { likely machine code: between saves and restores }\n    Lbl0452:\n"
       ],
       "counts": {
-        "jne Lbl0452\n": 1,
+        "jne Lbl0452 { likely machine code: between saves and restores }\n": 1,
         "Lbl0452:\n": 1,
-        "jne Lbl0450\n": 1,
+        "jne Lbl0450 { likely machine code: between saves and restores }\n": 1,
         "Lbl0450:\n": 1,
-        "jne Lbl0590\n": 1,
+        "jne Lbl0590 { likely machine code: between saves and restores }\n": 1,
         "Lbl0590:\n": 1,
-        "jne Lbl058E\n": 1,
+        "jne Lbl058E { likely machine code: between saves and restores }\n": 1,
         "Lbl058E:\n": 1
       }
     },
@@ -548,10 +548,10 @@
       "name": "c7_zero_word_store_stays_basm",
       "source": "TPD0176.PAS",
       "contains": [
-        "    mov word ptr [bp - 6], 0\n",
-        "    mov word ptr [bp - 8], 0\n",
-        "    mov word ptr [bp - 0Ah], 0\n",
-        "    mov word ptr [bp - 0Ch], 0\n"
+        "    mov word ptr [bp - 6], 0 { likely machine code: between saves and restores }\n",
+        "    mov word ptr [bp - 8], 0 { likely machine code: between saves and restores }\n",
+        "    mov word ptr [bp - 0Ah], 0 { likely machine code: between saves and restores }\n",
+        "    mov word ptr [bp - 0Ch], 0 { likely machine code: between saves and restores }\n"
       ]
     },
     {

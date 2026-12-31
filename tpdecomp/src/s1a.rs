@@ -7906,6 +7906,22 @@ pub fn db_note(
     None
 }
 
+pub(crate) const NO_LIFT: &str = "no known lifting exists";
+
+// The inspected TPC Pascal branch emitters use Jcc/JMP. BASM has a
+// separate path for E2. Do not extend that evidence to LOOPE/LOOPNE.
+pub(crate) fn mark_loop(ins: &MInsn, text: &mut String) {
+    if ins.id == crate::x86_ids::X86_INS_LOOP && matches!(ins.encoded(), [0xe2, _]) {
+        text.push_str(&format!(" {{ CX loop branch; {NO_LIFT} }}"));
+    }
+}
+
+pub(crate) fn mark_explicit(text: &mut String) {
+    text.push_str(" { ");
+    text.push_str(NO_LIFT);
+    text.push_str(" }");
+}
+
 pub fn basm(
     ins: &MInsn,
     labels: &HashMap<i64, String>,
@@ -7949,8 +7965,10 @@ pub fn basm(
             "{mnemonic} far {target}_{off:04X}h {{ far reloc: not assemblable as-is }}"
         );
     }
-    if ins.branch_target.is_some() && labels.contains_key(&ins.branch_target.unwrap()) {
-        return format!("{} {}", ins.mnemonic, labels[&ins.branch_target.unwrap()]);
+    if let Some(label) = ins.branch_target.and_then(|target| labels.get(&target)) {
+        let mut text = format!("{} {label}", ins.mnemonic);
+        mark_loop(ins, &mut text);
+        return text;
     }
     let mut text = pas_hex_re().replace_all(&pas_text(ins), pas_hex_repl).to_string();
     if data_syms.is_some_and(|m| !m.is_empty())
@@ -7965,8 +7983,9 @@ pub fn basm(
         text += " { target outside reconstructed block }";
     }
     if ins.id == X86_INS_NOP {
-        text += " { no known lifting exists }";
+        mark_explicit(&mut text);
     }
+    mark_loop(ins, &mut text);
     text
 }
 

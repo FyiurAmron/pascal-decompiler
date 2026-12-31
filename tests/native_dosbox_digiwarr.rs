@@ -63,6 +63,9 @@ fn rebuilds_raw_digiwarr_byte_for_byte() {
         ] {
             let actual = assembly_instructions(&linked.files.sources[file]);
             assert!(actual <= limit, "{file}: {actual} assembly instructions, limit {limit}");
+            let counts = tpdecomp_rs::reindent::code_counts(&linked.files.sources[file]);
+            assert_eq!(counts.provable + counts.likely + counts.unknown, actual, "{file}");
+            assert_eq!(counts.unknown, 0, "{file}");
         }
     }
     assert!(!linked.files.sources.contains_key("TPD1A34.PAS"));

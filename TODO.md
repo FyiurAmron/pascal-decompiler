@@ -14,9 +14,7 @@ No explanations, finished items or narration shall be placed here.
 
 - Lift the `imul` rows left as `db` data in TPD0176 and the register copies
   in the non-canonical direction beside them.
-- Keep the byte-perfect DIGIWARR instruction counts in
-  `rebuilds_raw_digiwarr_byte_for_byte` moving toward zero. Check the
-  four isolated Word resets in P03B8/P04B3 and the DX-first Port write
+- Check the four isolated Word resets in P03B8/P04B3 and the DX-first Port write
   in P2760 independently of the surrounding register saves. Require
   compiler evidence for each remaining machine-code boundary.
 

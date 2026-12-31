@@ -10,18 +10,35 @@ use regex::Regex;
 
 /// Count non-comment Pascal and assembly lines, including `inline` byte lists.
 pub fn code_ratio(text: &str) -> (usize, usize) {
+    let counts = code_counts(text);
+    (counts.pascal, counts.asm)
+}
+
+#[derive(Default)]
+pub struct CodeCounts {
+    pub pascal: usize,
+    pub asm: usize,
+    pub provable: usize,
+    pub likely: usize,
+    pub unknown: usize,
+}
+
+/// Count emitted instruction rows separately from source lines. A raw data
+/// row is one candidate, even if the instruction boundaries are unknown.
+pub fn code_counts(text: &str) -> CodeCounts {
     static ASM_OPEN: OnceLock<Regex> = OnceLock::new();
     static ASM_END: OnceLock<Regex> = OnceLock::new();
     let opens_asm = ASM_OPEN.get_or_init(|| Regex::new(r"(?i)^\s*asm\b").unwrap());
     let ends_asm = ASM_END.get_or_init(|| Regex::new(r"(?i)\bend;\s*$").unwrap());
-    let mut pascal = 0;
-    let mut asm = 0;
+    let mut counts = CodeCounts::default();
     let mut in_asm = false;
     let mut inline_depth = 0;
     let mut pending_inline = false;
     let mut comment: Option<&str> = None;
     for line in text.split(['\n', '\r', '\x0b', '\x0c', '\x1c', '\x1d', '\x1e', '\u{85}', '\u{2028}', '\u{2029}']) {
         let mut code = String::new();
+        let mut provable = false;
+        let mut likely = false;
         let mut rest = line;
         while !rest.is_empty() {
             if let Some(end) = comment {
@@ -35,6 +52,10 @@ pub fn code_ratio(text: &str) -> (usize, usize) {
                 code.push('\'');
                 rest = &rest[end..];
             } else if let Some(tail) = rest.strip_prefix('{') {
+                if let Some((note, _)) = tail.split_once('}') {
+                    provable |= note.trim_end().ends_with(crate::s1a::NO_LIFT);
+                    likely |= note.contains(crate::span_text::LIKELY);
+                }
                 code.push(' ');
                 comment = Some("}");
                 rest = tail;
@@ -51,20 +72,27 @@ pub fn code_ratio(text: &str) -> (usize, usize) {
         if code.trim().is_empty() {
             continue;
         }
-        if in_asm {
-            asm += 1;
+        let instruction = if in_asm {
             in_asm = !code.trim().eq_ignore_ascii_case("end;");
+            in_asm && !code.trim_end().ends_with(':')
         } else if inline_depth == 0 && opens_asm.is_match(&code) {
-            asm += 1;
             pending_inline = false;
             in_asm = !ends_asm.is_match(&code);
+            !in_asm && code.split_whitespace().count() > 2
         } else if inline_line(&code, &mut inline_depth, &mut pending_inline) {
-            asm += 1;
+            code.contains('$')
         } else {
-            pascal += 1;
+            counts.pascal += 1;
+            continue;
+        };
+        counts.asm += 1;
+        if instruction {
+            if provable { counts.provable += 1 }
+            else if likely { counts.likely += 1 }
+            else { counts.unknown += 1 }
         }
     }
-    (pascal, asm)
+    counts
 }
 
 fn inline_line(code: &str, depth: &mut usize, pending: &mut bool) -> bool {

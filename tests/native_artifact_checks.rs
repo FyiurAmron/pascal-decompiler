@@ -1198,7 +1198,7 @@ fn printer_init_lifts_file_intrinsics() {
         assert!(text.contains(required), "{required}\n{text}");
     }
     assert!(!text.contains("TPDR"));
-    assert_eq!(text.matches("int 21h { interrupt retained in assembly }").count(), 2);
+    assert_eq!(text.matches("int 21h { direct DOS interrupt; no known lifting exists }").count(), 2);
     assert!(text.find("{$D-}").unwrap() < text.find("{$I-}").unwrap());
     assert!(text.find("{$I-}").unwrap() < text.find("unit Printer;").unwrap());
 }

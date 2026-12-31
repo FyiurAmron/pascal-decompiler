@@ -173,7 +173,18 @@ toolchain and backend are available. Read the results at three levels:
    units. Their source only declares the object, so a linked one counts
    0 Pascal and 0 assembly lines (0.0%), and a documentation-only one,
    which is never linked, shows dashes. The percentage measures source
-   lines, not recovered machine code.
+   lines, not recovered machine code. A separate instruction count excludes
+   labels and delimiters. `provable` counts rows marked `no known lifting
+   exists`, including NOPs, matched saves and restores, `loop` and direct `int 21h`
+   instructions. `likely` counts instructions whose context
+   suggests a handwritten sequence. Each note explains the evidence.
+   `unknown` counts the rest. The ledger shows the Pascal percentage
+   in green for pure Pascal, yellow for mixed files with zero unknown
+   instructions, and red for files with unknown instructions. Mixed files
+   display at most 99.9% so that 100.0% always means pure Pascal.
+   A `db` or `inline` data row counts
+   once, even when instruction boundaries are unknown. Suppressing inline
+   comments also hides their evidence from this count.
 2. **Ledger:** Compare original and linked segment sizes, linked paragraphs,
    relocation counts and differing bytes after masking relocations. A dash
    indicates an unavailable measurement. Zero measured differences alone

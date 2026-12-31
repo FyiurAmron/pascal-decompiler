@@ -12,7 +12,7 @@ use crate::ledger::{
     doc_only_name, patch_tag_name, shadowed, stdlib_shim, system_layout_marker,
     tpu_source, tpu_symbols_source, unit_stock_marker, LedgerFile, LedgerRow,
 };
-use crate::reindent::code_ratio;
+use crate::reindent::{code_counts, CodeCounts};
 
 const RESET: &str = "\x1b[0m";
 const WHITE: &str = "\x1b[97m";
@@ -98,11 +98,20 @@ pub fn color_verbose(line: &str) -> String {
 fn ratio(pascal: usize, asm: usize) -> String {
     let total = pascal + asm;
     let share = if total == 0 { 0.0 } else { 100.0 * pascal as f64 / total as f64 };
-    format!("{share:.1}")
+    // Reserve 100.0 for source with no assembly, even after rounding.
+    let displayed = if asm == 0 { share } else { share.min(99.9) };
+    format!("{displayed:.1}")
+}
+
+fn instruction_summary(provable: usize, likely: usize, unknown: usize) -> String {
+    let total = provable + likely + unknown;
+    if total == 0 { return String::new() }
+    format!("  Assembly instructions: {total} ({provable} provable, {likely} likely, {unknown} unknown)")
 }
 
 pub fn unit_ratio(filename: &str, source: &str, has_object: bool, color: bool) -> String {
-    let (pascal, asm) = code_ratio(source);
+    let CodeCounts { pascal, asm, provable, likely, unknown } = code_counts(source);
+    let instructions = instruction_summary(provable, likely, unknown);
     let share = ratio(pascal, asm);
     let marker = if has_object {
         doc_only_name(source).map_or_else(
@@ -118,7 +127,7 @@ pub fn unit_ratio(filename: &str, source: &str, has_object: bool, color: bool) -
     } else {
         (filename.to_owned(), pascal, asm, share)
     };
-    format!("  {filename}: {pascal} pascal, {asm} asm ({share}% pas){marker}\n")
+    format!("  {filename}: {pascal} pascal, {asm} asm ({share}% pas){marker}{instructions}\n")
 }
 
 pub fn byte_perfect(
@@ -196,7 +205,7 @@ fn grade(matches: bool) -> &'static str {
 impl TableRow {
     fn new(
         files: &IndexMap<String, LedgerFile>, name: &str, row: Option<&LedgerRow>,
-        spans: Option<&SpanCount>, pair_widths: [[usize; 2]; 3],
+        spans: Option<&SpanCount>, pair_widths: [[usize; 2]; 3], totals: &mut CodeCounts,
     ) -> Self {
         let source = files.get(name).and_then(LedgerFile::source);
         let marker = marker(files, name, source);
@@ -217,15 +226,22 @@ impl TableRow {
                 grades[3] = Some(RED);
             }
         } else if let Some(source) = source {
-            let (pascal, asm) = code_ratio(source);
+            let CodeCounts { pascal, asm, provable, likely, unknown } = code_counts(source);
+            totals.provable += provable;
+            totals.likely += likely;
+            totals.unknown += unknown;
             cells[1] = pascal.to_string();
             cells[2] = asm.to_string();
             cells[3] = ratio(pascal, asm);
-            full = cells[3] == "100.0";
-            if cells[3] != "100.0" || full {
-                grades[3] = Some(grade(full));
-            }
-            if full && asm == 0 {
+            full = pascal > 0 && asm == 0;
+            grades[3] = Some(if full {
+                GREEN
+            } else if pascal > 0 && unknown == 0 {
+                YELLOW
+            } else {
+                RED
+            });
+            if full {
                 grades[1..3].fill(Some(GREEN));
             }
         }
@@ -320,8 +336,9 @@ pub fn bundle_table(
             }
         }
     }
+    let mut totals = CodeCounts::default();
     let rows: Vec<_> = entries.into_iter().map(|(name, row, spans)| {
-        TableRow::new(files, name, row, spans, pair_widths)
+        TableRow::new(files, name, row, spans, pair_widths, &mut totals)
     }).collect();
     let mut widths = HEADERS.map(str::len);
     for row in &rows {
@@ -340,6 +357,10 @@ pub fn bundle_table(
                 None => output.push_str(&row.marker),
             }
         }
+        output.push('\n');
+    }
+    if totals.provable + totals.likely + totals.unknown > 0 {
+        output.push_str(&instruction_summary(totals.provable, totals.likely, totals.unknown));
         output.push('\n');
     }
     output

@@ -13866,6 +13866,51 @@ at (8, 0) and (25, 0) throughout and are omitted.
   an edit of the library, `cargo dev` builds in 11 s; the same tests take
   78 s in the release profile and all tests 111 s. Its incremental state
   takes 560 MB in `build/target/quick`.
+- 2026-12-31 DIGIWARR.EXE: of 635 assembly instructions, 234 carry the
+  same `no known lifting exists` note as NOPs. The 19 PUSHF/POPF groups
+  account for 210, two AX/BX/DX/DS groups for 16, and four AX pairs
+  around lifted port writes followed by OUT using AL for eight. The
+  matcher checks reverse order across assembly fragments. The interrupt
+  entry in P106 saves CX before DX and has a BP frame. The six inner
+  pushes and pops in TPD0176 and TPD174C stay among the 401 candidates.
+  The inspected TPC 7.0 paths above give no ordinary Pascal lowering for
+  PUSHF/POPF. Inline bytes and BASM can both spell them. The note records
+  current evidence and leaves the enclosed Pascal statements intact.
+- 2026-12-31 DIGIWARR.EXE, TPD1A2A: with `uses Dos`, TPC 7.0 and
+  7.01 emitted `B0 00 50 9A 12 00 02 00` for `SetCBreak(False)` in a
+  minimal program. The direct BASM form gave `B8 01 33 B2 00 CD 21`.
+  The comment on INT 21h records the far call difference. The two
+  register loads get contextual notes only for this contiguous sequence
+  without a known label on the second load or the interrupt. The reports
+  distinguish this evidence from the stronger note on the interrupt.
+  The byte-perfect DIGIWARR rebuild counts 235 explicit instructions
+  and 391 likely machine-code instructions (389 inside save/restore
+  sequences and the two DOS arguments). The nine remaining candidates
+  are in TPD174C.P01DA.
+- 2026-12-31 DIGIWARR.EXE, TPD174C.P01DA: TPC 7.0 and 7.01 reproduced
+  all 33 bytes at file 18B8A with `{$G+}{$S-}`, a two-Byte procedure,
+  `Port[$388] := regno` and the nine BASM instructions. The two Integer
+  counts at DS:85F4 and DS:85F6 start at 6 and 36. Each `EC E2 FD`
+  repeatedly reads the current port, discarding AL. Between the loops
+  `8A 46 04 42 EE` writes the value to the next port. Substituting
+  `Port[$389] := value` in that position gives `8A 46 04 BA 89 03 EE`
+  (35 bytes total). With a global Integer counter and a Byte sink,
+  `for i := 1 to n` and `repeat ... Dec(i) until i = 0` probes gave
+  98 and 69 bytes respectively, with JNE backedges. The two LOOP
+  instructions have the emitter evidence recorded on 2026-12-27.
+  The other seven instructions share DX, CX or AL with the delay loops
+  and data write, consistent with one AdLib register write sequence.
+- 2026-12-31 DIGIWARR.EXE: the renderer marks plain E2 LOOP as explicit
+  and recognizes a CX load followed by a repeated read of the DX port.
+  Two adjacent delays can also explain loading AL, advancing DX and
+  writing AL. The byte-perfect rebuild has 237 explicit instructions
+  and 398 likely machine-code instructions. BOMBKI main: 0.812 s.
+- 2026-12-31 The DIGIWARR ledger reports 237 provable, 398 likely and
+  0 unknown. In a color terminal the five mixed units have yellow Pascal
+  percentages and DIGIWARR.PAS and TPD19FF.PAS have green ones. Each file
+  uses its own counts before rounding. A mixed file with an unknown
+  instruction retains a red percentage. Unit and ledger reports cap mixed
+  files at 99.9% even when one-decimal rounding would give 100.0%.
 - 2026-12-27 Squashed history: entries of this date for DIGIWARR.EXE
   and BUBBLE.EXE name the squashed commit that contains each measured change.
   Their figures were measured on the original commits, so a checkout of

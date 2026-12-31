@@ -760,6 +760,7 @@ fn render_span_source(
     insns: &[MInsn], span: SpanText, shapes: &Found, assembly: AssemblyContext<'_>,
     join_runs: bool,
 ) -> Option<Vec<SpanSourceLine>> {
+    let saves = span_saves(insns, &span);
     let labels = span.labels.into_iter().collect();
     let mut lines = Vec::new();
     let mut previous_run = None;
@@ -788,10 +789,10 @@ fn render_span_source(
                     lines.remove(lines.len() - 2); // preceding assembler end
                     lines.last_mut()?.identity.text.insert_str(0, "  ");
                 }
-                lines.extend(assembler_lines(&run, AssemblyContext {
+                lines.extend(marked_lines(&run, AssemblyContext {
                     labels: &labels,
                     ..assembly
-                }).into_iter().skip(usize::from(join)).map(|line| SpanSourceLine {
+                }, &saves).into_iter().skip(usize::from(join)).map(|line| SpanSourceLine {
                     identity: MirrorLine {
                         text: line.text, nbytes: line.bytes as i64, stmt: true,
                         span: line.span.filter(|_| line.instruction.is_some()),
@@ -911,6 +912,7 @@ fn raw_assembler(insn: &MInsn, note: Option<&str>, program_listing: bool) -> Ass
     if let Some(annotated) = note.and_then(|note| crate::s4::trailing_note(&text, &insn.text(), note, 120)) {
         text = annotated;
     }
+    crate::s1a::mark_loop(insn, &mut text);
     AssemblyLine {
         text, bytes: insn.raw.len(), span: Some((insn.addr, insn.end())),
         jump_target: insn.branch_target, ..asm_text("")
@@ -919,7 +921,11 @@ fn raw_assembler(insn: &MInsn, note: Option<&str>, program_listing: bool) -> Ass
 
 /// Format a run as BASM, preserving relocation-bearing instructions and line identities.
 pub fn assembler_lines(insns: &[MInsn], context: AssemblyContext<'_>) -> Vec<AssemblyLine> {
-    let mut lines = assembler_items(insns, context, true, false);
+    marked_lines(insns, context, &saved_registers(insns, |_| true))
+}
+
+fn marked_lines(insns: &[MInsn], context: AssemblyContext<'_>, saves: &Evidence) -> Vec<AssemblyLine> {
+    let mut lines = marked_items(insns, context, true, false, saves);
     if !lines.is_empty() {
         lines.insert(0, asm_text("  asm"));
         lines.push(asm_text("  end;"));
@@ -929,6 +935,141 @@ pub fn assembler_lines(insns: &[MInsn], context: AssemblyContext<'_>) -> Vec<Ass
 
 pub(crate) fn assembler_items(
     insns: &[MInsn], context: AssemblyContext<'_>, local_labels: bool, program_listing: bool,
+) -> Vec<AssemblyLine> {
+    marked_items(insns, context, local_labels, program_listing, &saved_registers(insns, |_| true))
+}
+
+#[derive(Clone, Copy)]
+enum MachineCode {
+    Explicit(&'static str),
+    Likely(&'static str),
+}
+
+type Evidence = HashMap<i64, MachineCode>;
+
+pub(crate) const LIKELY: &str = "likely machine code:";
+
+fn span_saves(insns: &[MInsn], span: &SpanText) -> Evidence {
+    let mut asm = vec![false; insns.len()];
+    for op in &span.operations {
+        if let SpanOp::Assembler(run) = op {
+            for &i in run {
+                if let Some(slot) = asm.get_mut(i) { *slot = true }
+            }
+        }
+    }
+    saved_registers(insns, |i| asm[i])
+}
+
+// Inspect surviving instructions across runs. A push inside an expression
+// can be a temporary; require evidence for the entire outer save sequence.
+fn saved_registers(insns: &[MInsn], asm: impl Fn(usize) -> bool) -> Evidence {
+    let mut marked = Evidence::new();
+    let mut stack = Vec::new();
+    let mut last_port = None;
+    for (i, ins) in insns.iter().enumerate() {
+        if i > 0 && ins.addr != insns[i - 1].end()
+            || matches!(ins.mnemonic.as_str(), "ret" | "retf" | "iret" | "leave" | "enter")
+        {
+            stack.clear();
+        }
+        if !asm(i) {
+            if ins.mnemonic == "out" { last_port = Some(i) }
+            continue;
+        }
+        match ins.mnemonic.as_str() {
+            "push" | "pushf" => stack.push(i),
+            "pop" | "popf" => {
+                let Some(start) = stack.pop() else { continue };
+                let count = match (insns[start].encoded(), ins.encoded()) {
+                    ([0x9c], [0x9d]) => 1 + (start + 1..i).take_while(|&j| asm(j)
+                        && matches!(insns[j].encoded(), [0x50..=0x53 | 0x56 | 0x57 | 0x1e | 0x06])).count(),
+                    // Interrupt entry saves CX before DX and builds a BP frame.
+                    ([0x50], [0x58]) if i - start >= 7 && insns[start + 1..start + 4].iter()
+                        .zip([0x53, 0x52, 0x1e]).all(|(ins, op)| ins.encoded() == [op]) => 4,
+                    // Require a lifted port write and a final OUT using AL.
+                    ([0x50], [0x58]) if last_port.is_some_and(|j| j > start) && asm(i - 1)
+                        && matches!(insns[i - 1].encoded(), [0xe6, _] | [0xee]) => 1,
+                    _ => continue,
+                };
+                if 2 * count <= i + 1 - start && (0..count).all(|k| {
+                    let op = insns[start + k].encoded()[0];
+                    let pop = if (0x50..=0x57).contains(&op) { op + 8 } else { op + 1 };
+                    asm(start + k) && asm(i - k) && insns[i - k].encoded() == [pop]
+                }) {
+                    for j in start + count..=i - count {
+                        if asm(j) && insns[j].id != crate::x86_ids::X86_INS_NOP {
+                            marked.entry(insns[j].addr).or_insert(MachineCode::Likely("between saves and restores"));
+                        }
+                    }
+                    for k in 0..count {
+                        marked.insert(insns[start + k].addr, MachineCode::Explicit("matched save"));
+                        marked.insert(insns[i - k].addr, MachineCode::Explicit("matched restore"));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    marked
+}
+
+// A count loaded into CX followed by IN AL,DX / LOOP back to that IN.
+// The count can be an immediate or a memory operand. A second entry into
+// the loop could bypass the count or the read, so decline that inference.
+fn port_delays(insns: &[MInsn], labels: &HashMap<i64, String>, notes: &mut Evidence) {
+    use crate::x86_ids::X86_INS_LOOP;
+    if !insns.iter().any(|ins| ins.id == X86_INS_LOOP) { return }
+    let mut incoming = HashMap::new();
+    for target in insns.iter().filter_map(|ins| ins.branch_target) {
+        *incoming.entry(target).or_insert(0usize) += 1;
+    }
+    let mut previous_end = None;
+    for (i, window) in insns.windows(3).enumerate() {
+        let [count, read, branch] = window else { unreachable!() };
+        if branch.id != X86_INS_LOOP || branch.encoded() != [0xe2, 0xfd] || branch.branch_target != Some(read.addr)
+            || read.encoded() != [0xec] || count.end() != read.addr || read.end() != branch.addr
+            || window.iter().any(|ins| ins.reloc) || incoming.get(&read.addr) != Some(&1)
+            || labels.contains_key(&read.addr) || labels.contains_key(&branch.addr)
+            || incoming.contains_key(&branch.addr)
+        {
+            continue;
+        }
+        match count.encoded() {
+            [0xb9, _, _] => {}
+            [0x8b, m, ..] if *m < 0xc0 && m & 0x38 == 0x08 => {}
+            _ => continue,
+        }
+        notes.insert(count.addr, MachineCode::Likely("load CX for port delay"));
+        notes.insert(read.addr, MachineCode::Likely("repeated port read for delay"));
+
+        // The first delay leaves DX live. Only infer the intervening
+        // write when it selects the adjacent port and the next delay
+        // reads that same port without a reload or another entry.
+        if let Some(start) = previous_end.filter(|&start| start + 3 == i) {
+            if let [load, next, write] = &insns[start..i] {
+                let loads_al = match load.encoded() {
+                    [0xb0, _] | [0xa0, _, _] => true,
+                    [0x8a, m, ..] => *m < 0xc0 && m & 0x38 == 0,
+                    _ => false,
+                };
+                if loads_al && next.encoded() == [0x42] && write.encoded() == [0xee]
+                    && (start..=i).all(|j| insns[j - 1].end() == insns[j].addr && !insns[j].reloc
+                        && !labels.contains_key(&insns[j].addr) && !incoming.contains_key(&insns[j].addr))
+                {
+                    notes.insert(load.addr, MachineCode::Likely("load AL for port write"));
+                    notes.insert(next.addr, MachineCode::Likely("advance DX to next port"));
+                    notes.insert(write.addr, MachineCode::Likely("write between port delays"));
+                }
+            }
+        }
+        previous_end = Some(i + 3);
+    }
+}
+
+fn marked_items(
+    insns: &[MInsn], context: AssemblyContext<'_>, local_labels: bool, program_listing: bool,
+    saves: &Evidence,
 ) -> Vec<AssemblyLine> {
     let Some(last) = insns.last() else { return Vec::new() };
     let end = last.end();
@@ -940,6 +1081,21 @@ pub(crate) fn assembler_items(
     }).collect();
     let mut rendered = labels.clone();
     rendered.extend(context.labels.iter().map(|(&offset, name)| (offset, name.clone())));
+    // SetCBreak(False) emits a far call in TPC 7.0 and 7.01. Require the
+    // complete direct DOS sequence before explaining the two arguments.
+    let mut notes = Evidence::new();
+    for window in insns.windows(3) {
+        let [ax, dl, int] = window else { unreachable!() };
+        if ax.encoded() == [0xb8, 1, 0x33] && dl.encoded() == [0xb2, 0] && int.encoded() == [0xcd, 0x21]
+            && ax.end() == dl.addr && dl.end() == int.addr && !ax.reloc && !dl.reloc
+            && !rendered.contains_key(&dl.addr) && !rendered.contains_key(&int.addr)
+        {
+            notes.insert(ax.addr, MachineCode::Likely("select DOS break control"));
+            notes.insert(dl.addr, MachineCode::Likely("disable extended break checking"));
+            notes.insert(int.addr, MachineCode::Explicit("SetCBreak(False) emits a far call"));
+        }
+    }
+    port_delays(insns, context.labels, &mut notes);
     let mut lines = Vec::new();
     for (index, insn) in insns.iter().enumerate() {
         if let Some(label) = labels.get(&insn.addr) {
@@ -948,10 +1104,12 @@ pub(crate) fn assembler_items(
         let target = insn.branch_target;
         let resolved = target.filter(|target| rendered.contains_key(target));
         if !context.assembler {
-            let note = crate::s1a::basm(
+            let mut note = crate::s1a::basm(
                 insn, &rendered, context.system, Some(context.code_units), None,
                 Some(context.entries), Some(context.data_symbols), Some(context.data_names),
-            ).replace(['{', '}'], "");
+            );
+            annotate(&mut note, insn, saves, &notes);
+            let note = note.replace(['{', '}'], "");
             if insn.reloc {
                 let fill = vec!["$90"; insn.raw.len()].join(", ");
                 let note = note.split("  ").next().unwrap_or_default().trim();
@@ -1019,7 +1177,9 @@ pub(crate) fn assembler_items(
             context.far_names.filter(|_| context.comments),
             Some(context.entries), Some(context.data_symbols), Some(context.data_names),
         ));
-        if !unshortenable && matches!(insn.id, X86_INS_INT | X86_INS_INT3) && context.comments {
+        annotate(&mut text, insn, saves, &notes);
+        if !unshortenable && matches!(insn.id, X86_INS_INT | X86_INS_INT3) && context.comments
+            && insn.encoded() != [0xcd, 0x21] && !saves.contains_key(&insn.addr) {
             let verdict = " { interrupt retained in assembly }";
             if text.chars().count() + verdict.len() <= 120 {
                 text.push_str(verdict);
@@ -1034,6 +1194,16 @@ pub(crate) fn assembler_items(
         lines.push(AssemblyLine { definition: Some(end), ..asm_text(format!("    {label}:")) });
     }
     lines
+}
+
+fn annotate(text: &mut String, insn: &MInsn, saves: &Evidence, notes: &Evidence) {
+    if insn.id == crate::x86_ids::X86_INS_LOOP { return }
+    let direct = (insn.encoded() == [0xcd, 0x21]).then_some(MachineCode::Explicit("direct DOS interrupt"));
+    match notes.get(&insn.addr).copied().or(direct).or_else(|| saves.get(&insn.addr).copied()) {
+        Some(MachineCode::Explicit(why)) => text.push_str(&format!(" {{ {why}; {} }}", crate::s1a::NO_LIFT)),
+        Some(MachineCode::Likely(why)) => text.push_str(&format!(" {{ {LIKELY} {why} }}")),
+        None => {}
+    }
 }
 
 /// Load the segment of a unit through one of its routines. Data bytes would
@@ -1051,6 +1221,7 @@ pub fn span_budget_items(
 ) -> Option<Vec<crate::s4::MirrorLine>> {
     use crate::s4::MirrorLine;
 
+    let saves = span_saves(insns, &span);
     let labels = span.labels.into_iter().collect();
     let targets: HashSet<_> = insns.iter().filter_map(|insn| insn.branch_target).collect();
     let mut items = Vec::new();
@@ -1080,7 +1251,7 @@ pub fn span_budget_items(
             SpanOp::Assembler(indices) => {
                 let run: Vec<_> = indices.into_iter()
                     .map(|index| insns.get(index).cloned()).collect::<Option<_>>()?;
-                items.extend(assembler_items(&run, AssemblyContext { labels: &labels, ..assembly }, true, true)
+                items.extend(marked_items(&run, AssemblyContext { labels: &labels, ..assembly }, true, true, &saves)
                     .into_iter().map(|line| line.into_budget_line(&run)));
             }
         }

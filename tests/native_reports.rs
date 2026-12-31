@@ -64,8 +64,30 @@ fn bundle_table_grades_stdlib_shims() {
 }
 
 #[test]
-fn bundle_table_marks_partial_pas_red() {
-    table_case("bundle_table_marks_partial_pas_red");
+fn bundle_table_marks_classified_mixed_pas_yellow() {
+    table_case("bundle_table_marks_classified_mixed_pas_yellow");
+}
+
+#[test]
+fn classified_mixed_percentage_is_yellow_per_file() {
+    let files = [
+        ("A.PAS".into(), LedgerFile::Source("begin\nasm\nnop { no known lifting exists }\nend;\nend.".into())),
+        ("B.PAS".into(), LedgerFile::Source("begin\nasm\nmov ax, bx\nend;\nend.".into())),
+        ("C.PAS".into(), LedgerFile::Source("begin\nend.".into())),
+        ("D.PAS".into(), LedgerFile::Source("X := 1;\n".repeat(7000)
+            + "asm\nin al, dx { likely machine code: repeated port read for delay }\nend;\n")),
+    ].into_iter().collect();
+    let table = report::bundle_table(&files, &[], &Default::default(), true);
+    for (name, rgb, share) in [
+        ("A.PAS", "255;255;0", " 40.0"), ("B.PAS", "255;0;0", " 40.0"),
+        ("C.PAS", "0;255;0", "100.0"), ("D.PAS", "255;255;0", " 99.9"),
+    ] {
+        let row = table.lines().find(|line| line.contains(name)).unwrap();
+        assert!(row.contains(&format!("\x1b[38;2;{rgb}m{share}\x1b[0m")), "{row:?}");
+    }
+    assert!(table.contains("1 provable, 1 likely, 1 unknown"));
+    let LedgerFile::Source(mixed) = &files["D.PAS"] else { unreachable!() };
+    assert!(report::unit_ratio("D.PAS", mixed, false, false).contains("(99.9% pas)"));
 }
 
 #[test]

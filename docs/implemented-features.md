@@ -31,6 +31,16 @@ before `a81f41d00`. Files named under `build/tmp/` were temporary.
   records are still covered by their enclosing procedure. This is a readability
   heuristic, not an assertion that every candidate is a string. Directives are
   wrapped to stay within a 120-character source line.
+- The EXE span renderer marks matched saves and restores with the same
+  `no known lifting exists` note as NOPs. Pascal statements between the
+  saves and restores stay lifted. Enclosed assembly is marked as likely
+  machine code unless stronger evidence applies. The renderer identifies
+  direct DOS interrupts and explains the register loads for disabling
+  extended break checking. `LOOP` carries the explicit note. A counted
+  port read and a write to the next port between two such delays receive
+  contextual notes. Reports count provable, likely and unknown
+  instructions separately. Mixed files with zero unknown instructions
+  have a yellow Pascal percentage in the ledger.
 - Code-classified gaps are emitted as disassembled BASM instructions, not as hex
   dumps. Near branch targets that land on a decoded instruction start inside any
   code gap become shared `@Lxxxx:` labels across gaps. Instructions that cannot

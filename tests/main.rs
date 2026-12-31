@@ -157,6 +157,7 @@ mod native_retained_selector;
 mod native_s1a_sweeps;
 mod native_s2_epochs;
 mod native_saved_word_for;
+mod native_saves;
 mod native_search_exhaustion;
 mod native_search_latch;
 mod native_self_index_call;
