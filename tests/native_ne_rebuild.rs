@@ -80,9 +80,21 @@ fn protected_corpus_round_trip() {
     assert_eq!(files.binaries.keys().filter(|n| n.ends_with(".BAT")).count(), 1);
     assert!(std::str::from_utf8(&files.binaries["BUILD.BAT"]).unwrap().contains("bpc /cp JAZZ.PAS"));
     let plan = std::str::from_utf8(&files.binaries["PMBIND.TXT"]).unwrap();
-    let borrowed: usize = plan.lines().filter_map(|line| line.split_whitespace().nth(2))
-        .map(|s| s.parse::<usize>().unwrap()).sum();
-    assert!(borrowed >= 150000, "{borrowed} bytes from freshly compiled Pascal units");
+    assert!(!files.binaries.keys().any(|n| n.ends_with(".OBJ") || n.ends_with(".TPP")));
+    assert!(!files.sources.values().any(|s| s.to_ascii_uppercase().contains("{$L ")));
+    let mut routine_bytes = 0;
+    let mut base = 0;
+    for line in plan.lines() {
+        let fields = line.split_whitespace().collect::<Vec<_>>();
+        match fields.as_slice() {
+            [_, _, _, size, _] => base = size.parse::<usize>().unwrap(),
+            [src, _, len] if src.parse::<usize>().unwrap() < base => {
+                routine_bytes += len.parse::<usize>().unwrap();
+            }
+            _ => {}
+        }
+    }
+    assert!(routine_bytes >= 180000, "{routine_bytes} bytes from recovered routines");
     for name in ["LIFT.TSV", "BPCMAP.TSV"] {
         assert!(std::str::from_utf8(&files.binaries[name]).unwrap().lines().count() >= 464, "{name}");
     }

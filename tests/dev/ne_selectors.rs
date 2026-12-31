@@ -15,6 +15,17 @@ fn callback_stores_keep_both_symbolic_words() {
 }
 
 #[test]
+fn callback_pushes_retain_the_selector_entry() {
+    // Both halves of the AX:DI argument reference the following routine.
+    let raw = project_image(b"\x55\x89\xe5\xbf\x33\0\xb8\xff\xff\x50\x57\x83\xc4\x04\x90\x90\xc9\xcb\
+        \x55\x89\xe5\x90\xc9\xcb", &[[2, 0, 40, 0, 1, 0, 51, 0]]);
+    let (files, _) = reconstruct_project(&raw, Path::new("sample.exe"), &mut |_| {}).unwrap();
+    let unit = &files.sources["TPD0001.PAS"];
+    assert!(unit.contains("mov di, offset P0001_0033"), "{unit}");
+    assert!(unit.contains("mov ax, seg P0001_0033"), "{unit}");
+}
+
+#[test]
 fn data_selector_chain_uses_declared_data_symbol() {
     // Two MOV DX,SEG data / MOV DS,DX pairs share a selector fixup.
     let raw = project_image(b"\x55\x89\xe5\xba\x2a\0\x8e\xda\xba\xff\xff\x8e\xda\

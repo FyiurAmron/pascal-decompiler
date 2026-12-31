@@ -1,45 +1,82 @@
-//! BPC /CP program and unit emission. Keep the compiler responsible for
-//! startup, segment placement, imports, relocation records and DGROUP.
-use super::{Image, Main, data, object::{self, Fixup, Kind, Target}, program, source};
+//! Split a segment listing at BPC unit boundaries. Each physical unit owns
+//! its procedure declarations, implementations and compiler directives.
+use super::{data, program, source, Image, Main};
+use indexmap::IndexMap;
 use std::collections::BTreeSet;
 use std::fmt::Write;
-use indexmap::IndexMap;
 
 pub(super) struct Part {
     pub id: i64,
     pub start: usize,
     pub end: usize,
     pub init: Option<usize>,
+    pub first: bool,
 }
 
 impl Part {
-    pub(super) fn name(&self) -> String { format!("U{:03X}{:04X}", self.id, self.start) }
-    fn symbol(&self) -> String { super::procedure(self.id, self.start as i64) }
+    fn segment(&self) -> String { format!("TPD{:04X}", self.id) }
+
+    pub(super) fn name(&self) -> String {
+        if self.first {
+            self.segment()
+        } else {
+            format!("T{:03X}{:04X}", self.id, self.start)
+        }
+    }
+
+    fn contains(&self, off: usize) -> bool { (self.start..self.end).contains(&off) }
 }
 
-pub(super) struct Project {
-    pub sources: IndexMap<String, String>,
-    pub objects: IndexMap<String, Vec<u8>>,
-    pub bindings: String,
-    pub borrowed: usize,
+fn declaration(line: &str) -> Option<usize> {
+    let tail = line.strip_prefix("procedure P").or_else(|| line.strip_prefix("function P"))?;
+    let name = tail.split(['(', ';', ':']).next()?.rsplit('_').next()?;
+    if name.len() != 4 { return None; }
+    usize::from_str_radix(name, 16).ok()
 }
 
-fn reference(parts: &[Part], main: &Main, id: i64, off: i64) -> Option<(String, u16, Option<String>)> {
-    if id == main.system { return Some((format!("SysEntry{off:04X}"), 0, None)); }
-    let dest = parts.iter().find(|p| p.id == id && (p.start..p.end).contains(&(off as usize)))?;
-    Some((dest.symbol(), (off as usize - dest.start) as u16, Some(dest.name())))
+fn split(text: &str, part: &Part, header: &str, dependencies: &str) -> Option<String> {
+    let (interface, body) = text.split_once("implementation\n")?;
+    let (options, public) = interface.split_once("interface\n")?;
+    let mut out = format!("unit {};\n", part.name());
+    for line in options.lines().filter(|l| !l.starts_with("unit ")) {
+        let note = line.strip_prefix("{ Unassigned ").or_else(|| {
+            line.contains(": assembly fallback (").then(|| line.strip_prefix("{ ")).flatten()
+        });
+        if let Some(note) = note {
+            if !part.contains(usize::from_str_radix(note.get(..4)?, 16).ok()?) { continue; }
+        }
+        writeln!(out, "{line}").unwrap();
+    }
+    out.push_str(header);
+    for line in public.lines() {
+        if declaration(line).is_none_or(|off| part.contains(off)) {
+            writeln!(out, "{line}").unwrap();
+        }
+    }
+    out.push_str("implementation\n");
+    out.push_str(dependencies);
+    let mut active = true;
+    for line in body.strip_suffix("end.\n")?.lines() {
+        if line.starts_with("uses ") || line.starts_with("procedure Imp_") { continue; }
+        if let Some(off) = declaration(line) { active = part.contains(off); }
+        if active || line.starts_with("{$") {
+            writeln!(out, "{line}").unwrap();
+        }
+    }
+    out.push_str("end.\n");
+    Some(out)
 }
 
 pub(super) fn project(
-    image: &Image, main: &Main, stem: &str, parts: &[Part], blocks: &super::source::Blocks,
-) -> Option<Project> {
+    image: &Image, main: &Main, stem: &str, parts: &[Part], listings: &IndexMap<String, String>,
+) -> Option<IndexMap<String, String>> {
     let mut sources = IndexMap::new();
-    let mut objects = IndexMap::new();
+    let ds = format!("TPD{:04X}", image.ds);
+    if let Some(text) = listings.get(&ds) {
+        sources.insert(ds.clone(), text.clone());
+    }
     let data = data::recover(image, main.system)?;
-    let mut anchors = data.anchors.into_iter();
     let mut names = Vec::new();
-    let mut bindings = String::new();
-    let mut borrowed = 0;
     if !data.declarations.is_empty() {
         sources.insert("PMDATA".into(), format!("unit PMData;\ninterface\n{}implementation\nend.\n", data.declarations));
         names.push("PMData".to_owned());
@@ -53,96 +90,35 @@ pub(super) fn project(
         names.push("PMImport".to_owned());
     }
     for p in parts.iter().rev() {
-        let s = image.segments.get(&p.id)?;
-        let end = p.end;
-        let code = s.code.get(p.start..end)?;
+        let segment = image.segments.get(&p.id)?;
         let mut uses = BTreeSet::new();
-        let mut fixups = Vec::new();
-        for (&site, f) in s.fixups.range(p.start..end) {
-            let kind = match f.kind { 2 => Kind::Selector, 3 => Kind::Pointer, 5 => Kind::Offset, _ => return None };
-            let (target, addend) = if let Some(name) = image.imports.get(&(f.target, f.offset)) {
+        if sources.contains_key(&ds) { uses.insert(ds.clone()); }
+        if !data.anchors.is_empty() { uses.insert("PMData".to_owned()); }
+        for (_, f) in segment.fixups.range(p.start..p.end) {
+            if image.imports.contains_key(&(f.target, f.offset)) {
                 uses.insert("PMImport".to_owned());
-                (Target::External(name.clone()), 0)
-            } else if f.target == image.ds && f.kind == 2 {
-                (Target::Data, f.offset as u16)
-            } else if f.target == p.id && (p.start..end).contains(&(f.offset as usize)) {
-                (Target::Code, (f.offset as usize - p.start) as u16)
-            } else {
-                let (name, add, unit) = reference(parts, main, f.target, f.offset)?;
-                if let Some(unit) = unit { uses.insert(unit); }
-                (Target::External(name), add)
-            };
-            fixups.push(Fixup { at: site-p.start, kind, target, addend });
-        }
-        // Bind a DS operand to each live data section. Prefer a reference
-        // to its first byte, otherwise express a displacement from it.
-        if code.len() > 8 {
-            for (name, base) in anchors.by_ref() {
-                let at = (1..code.len()-1).find(|&at| {
-                    matches!(code[at-1], 0xa0..=0xa3 | 0xbf)
-                        && fixups.iter().all(|f| f.at+4 <= at || f.at >= at+2)
-                }).or_else(|| (0..code.len()-1).find(|&at|
-                    fixups.iter().all(|f| f.at+4 <= at || f.at >= at+2)))?;
-                let value = u16::from_le_bytes([code[at],code[at+1]]);
-                fixups.push(Fixup { at, kind: Kind::Offset, target: Target::External(name),
-                    addend: value.wrapping_sub(base) });
-                uses.insert("PMData".into());
+            } else if f.target != main.system && f.target != image.ds {
+                let target = parts.iter().find(|q| q.id == f.target && q.contains(f.offset as usize))?;
+                uses.insert(target.name());
             }
         }
         let name = p.name();
-        let mut publics = vec![(p.symbol(), 0)];
-        for insn in &main.body {
-            let (id, off) = insn.far_call?;
-            if id == p.id && (p.start+1..end).contains(&(off as usize)) {
-                let entry = (super::procedure(id, off), off as usize-p.start);
-                if !publics.contains(&entry) { publics.push(entry); }
-            }
-        }
-        let mut text = format!("unit {name};\n{{$G+,S-}}\n{}\ninterface\n", program::attributes(s.flags));
+        let mut header = format!("{}\ninterface\n", program::attributes(segment.flags));
         if let Some(prev) = names.last() {
-            writeln!(text, "uses {prev};").unwrap();
+            writeln!(header, "uses {prev};").unwrap();
             uses.remove(prev);
         }
         uses.remove(&name);
-        if !code.is_empty() {
-            for (sym, _) in &publics { writeln!(text, "procedure {sym};").unwrap(); }
+        let dependencies = if uses.is_empty() { String::new() }
+            else { format!("uses {};\n", uses.into_iter().collect::<Vec<_>>().join(",\n  ")) };
+        let mut text = split(listings.get(&p.segment())?, p, &header, &dependencies)?;
+        // A far symbol includes the logical segment, so it remains unique
+        // after splitting even if several units share the same segment.
+        for q in parts {
+            text = text.replace(&format!("{}.P{:04X}_", q.segment(), q.id), &format!("P{:04X}_", q.id));
         }
-        text.push_str("implementation\n");
-        if !uses.is_empty() {
-            writeln!(text, "uses {};", uses.iter().cloned().collect::<Vec<_>>().join(",\n  ")).unwrap();
-        }
-        if !code.is_empty() {
-            fixups.sort_by_key(|f| f.at);
-            let mut retained = code.to_vec();
-            let mut eligible = vec![true; code.len()];
-            for f in &fixups {
-                let width = if matches!(f.kind, Kind::Pointer) { 4 } else { 2 };
-                eligible.get_mut(f.at..f.at+width)?.fill(false);
-            }
-            writeln!(bindings, "{name}\n{}\n{}", p.init.map_or(-1, |v| (v-p.start) as i64), code.len()).unwrap();
-            let mut at = 0;
-            while at < code.len() {
-                let Some(&src) = blocks.get(&(p.id,p.start+at)).filter(|_| eligible[at]) else {
-                    at += 1;
-                    continue;
-                };
-                let start = at;
-                while at < code.len() && eligible[at] && blocks.get(&(p.id,p.start+at)) == Some(&(src+at-start)) {
-                    at += 1;
-                }
-                retained[start..at].fill(0);
-                borrowed += at-start;
-                writeln!(bindings, "{src} {start} {}", at-start).unwrap();
-            }
-            bindings.push_str("0 0 0\n");
-            let obj = object::code_object(&retained, &publics, &fixups).ok()?;
-            objects.insert(format!("{name}.OBJ"), obj);
-            writeln!(text, "{{$L {name}.OBJ}}").unwrap();
-            for (sym, _) in &publics { writeln!(text, "procedure {sym}; external;").unwrap(); }
-        }
-        text.push_str("end.\n");
         names.push(name.clone());
-        sources.insert(name, text);
+        if sources.insert(name, text).is_some() { return None; }
     }
     let mut text = format!("program Recovered;\n{}uses\n  {};\nbegin\n",
         program::directives(image, main)?, names.into_iter().rev().collect::<Vec<_>>().join(",\n  "));
@@ -153,5 +129,5 @@ pub(super) fn project(
     }
     text.push_str("end.\n");
     sources.insert(stem.into(), text);
-    Some(Project { sources, objects, bindings, borrowed })
+    Some(sources)
 }

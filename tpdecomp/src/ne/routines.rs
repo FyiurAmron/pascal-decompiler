@@ -168,7 +168,7 @@ fn routine(insns: &[MInsn], ds: i64) -> Option<LinkedProcedureBody> {
     Some(routine)
 }
 
-fn calls(insns: &[MInsn]) -> impl Iterator<Item = i64> + '_ {
+pub(super) fn calls(insns: &[MInsn]) -> impl Iterator<Item = i64> + '_ {
     insns.iter().filter(|i| matches!(i.raw.as_slice(), [0xe8, _, _]) && !i.reloc)
         .filter_map(|i| i.branch_target)
 }

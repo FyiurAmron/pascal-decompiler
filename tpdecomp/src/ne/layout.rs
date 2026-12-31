@@ -27,7 +27,16 @@ pub(super) fn ordered(image: &Image, main: &Main) -> Option<Vec<Part>> {
                 edges[f.target as usize-1].push((f.offset as usize, i, at));
             }
         }
-        if s.code.len() <= 0x4000 { row.extend(s.targets.iter().map(|&x| x as usize)); }
+        if s.code.len() <= 0x4000 {
+            let skip = if i == 0 { main.range.clone() } else { 0..0 };
+            let routines = super::routines::discover(&s.code, &s.targets, &s.relocs, skip, image.ds);
+            row.extend(routines.iter().map(|r| r.start as usize));
+            for r in &routines {
+                for target in super::routines::calls(&r.instructions) {
+                    row.retain(|&at| (at <= r.start as usize) == (at <= target as usize));
+                }
+            }
+        }
         row.push(s.code.len());
     }
     for u in &groups {
@@ -55,7 +64,7 @@ pub(super) fn ordered(image: &Image, main: &Main) -> Option<Vec<Part>> {
             let start = pos[k];
             if start == ends[k] { continue; }
             // No later caller in a different segment may need an address
-            // in this slice. Same-segment references use the object base.
+            // in this slice. Check calls within the segment below.
             let limit = edges[k].iter().find(|&&(off, from, site)|
                 off >= start && from != k && site >= pos[from]).map_or(ends[k], |e| e.0);
             let first = init.iter().enumerate().skip(j).find(|(_, u)| u.0 == k);
@@ -76,7 +85,8 @@ pub(super) fn ordered(image: &Image, main: &Main) -> Option<Vec<Part>> {
                 }
                 let mut next = pos.clone();
                 next[k] = end;
-                let p = Part { id: k as i64+1, start, end, init: entry };
+                let p = Part { id: k as i64+1, start, end, init: entry,
+                    first: start == if k == 0 { main.range.end as usize } else { 2 } };
                 pending.push((next, j+usize::from(entry.is_some()), plan.len(), Some(p)));
             }
         }

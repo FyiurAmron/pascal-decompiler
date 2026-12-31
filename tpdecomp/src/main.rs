@@ -469,7 +469,7 @@ fn run_args(args: &[OsString]) -> Result<(), String> {
                 match result {
                     Ok(Some(bytes)) if bytes == data => {
                         eprintln!("  Verified BPC /CP rebuild{}.", if files.binaries.contains_key("PMBIND.TXT") {
-                            " with OMF objects"
+                            " with packed Pascal units"
                         } else { "" });
                         eprint!("{}", report::byte_perfect(&data, &bytes, Some(&directory), progress.color, "EXE")
                             .map_err(|e| e.to_string())?);

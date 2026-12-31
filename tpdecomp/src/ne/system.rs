@@ -76,7 +76,7 @@ fn exports(out: &mut Vec<u8>, targets: &BTreeSet<i64>, size: usize) -> Option<()
 }
 
 /// Return a project-local TPP.TPL containing System only. `code` includes
-/// the NE segment number. Use SysEntryXXXX as a Pascal or OMF external
+/// the NE segment number. Use SysEntryXXXX as a Pascal external
 /// for each supplied segment-relative offset. Verify the complete link:
 /// System still depends on application data placement and import order.
 pub(super) fn recover(library: &[u8], code: &[u8], targets: &BTreeSet<i64>) -> Option<Vec<u8>> {

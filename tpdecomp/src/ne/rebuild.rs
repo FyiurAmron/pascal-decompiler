@@ -1,6 +1,6 @@
-//! Verify the original BPC link. Only publish an object-assisted candidate
+//! Verify the original BPC link. Only publish a packed source candidate
 //! after rebuilding it in a fresh directory from its own BUILD.BAT inputs.
-use super::{layout, loader, native, source, system, Image, Main};
+use super::{bind, layout, loader, native, source, system, Image, Main};
 use crate::{bundle_render::BundleFiles, emu};
 use indexmap::IndexMap;
 use std::fmt::Write;
@@ -15,12 +15,7 @@ fn batch(version: &str, steps: &[String]) -> Vec<u8> {
     text.into_bytes()
 }
 
-fn unit_driver(name: &str, units: impl Iterator<Item=String>) -> String {
-    format!("unit {name};\ninterface\nuses\n  {};\nimplementation\nend.\n",
-        units.collect::<Vec<_>>().join(",\n  "))
-}
-
-fn assisted(
+fn packed(
     root: &Path, version: &str, raw: &[u8], image: &Image, main: &Main,
     stem: &str, files: &BundleFiles, progress: &mut dyn FnMut(&str),
 ) -> Result<(BundleFiles, Vec<u8>), String> {
@@ -40,63 +35,49 @@ fn assisted(
             else { source::prepare(image, text, data).ok_or("invalid BPC unit declaration")? };
         src.insert(unit.to_string(), t);
     }
-    let uses = src.keys().cloned().collect::<Vec<_>>().join(",\n  ");
+    let mut src = native::project(image, main, stem, &parts, &src).ok_or("unsupported BPC source layout")?;
+    let uses = src.keys().filter(|n| n.as_str() != stem).cloned().collect::<Vec<_>>().join(",\n  ");
     src.insert("PMSRC".into(), format!("program PMSrc;\nuses\n  {uses};\nbegin end.\n"));
-    let mut blocks = source::Blocks::new();
-    let mut report = String::from("segment\tentry\tblock\toriginal_size\tcompiled_size\tbefore_fixups\tselected_bytes_with_pool\n");
-    let mut count = 0;
     let inputs = IndexMap::from([("TPP.TPL".into(), tpl.clone())]);
     let compile = "bpc /cp /b /$Y- PMSRC.PAS".to_owned();
-    let probe = emu::protected_build(root, version, "PMSRC", &src, &inputs,
-        &[format!("{compile} > BPC.LOG")], true);
-    let mut stock = match probe {
-        Ok((exe, units)) => {
-            for (unit, bytes) in units {
-                let Some(id) = unit.strip_prefix("TPD").and_then(|s| i64::from_str_radix(s,16).ok()) else { continue };
-                if id == image.ds { continue; }
-                count += source::collect(image, main, id, &src[&unit], &bytes, &mut blocks, &mut report).unwrap_or(0);
-            }
-            exe
-        }
-        Err(e) => {
-            progress(&format!("NE: source units: {e}"));
-            src.clear();
-            emu::compile_protected(root, version, "PMSRC", &IndexMap::from([
-                ("PMSRC".into(), "program PMSrc; begin end.\n".into())
-            ])).map_err(|e| e.to_string())?
-        }
-    };
-    let mut p = native::project(image, main, stem, &parts, &blocks).ok_or("unsupported BPC object layout")?;
-    let note = format!("NE: {count} matching BPC blocks, {} bytes from compiled units, {} OMF units",
-        p.borrowed, parts.len());
-    progress(&note);
-    let driver = unit_driver("PMUnits", p.sources.keys().filter(|n| n.as_str() != stem).cloned());
-    p.sources.insert("PMUNITS".into(), driver);
+    let (mut stock, units) = emu::protected_build(root, version, "PMSRC", &src, &inputs,
+        &[format!("{compile} > BPC.LOG")], true).map_err(|e| e.to_string())?;
+    let (plan, report, count, size) = bind::prepare(image, main, &parts, &mut src, &units)
+        .ok_or("cannot place compiled BPC procedures")?;
+    progress(&format!("NE: {count} matching BPC blocks, {size} bytes from recovered routines, {} source units",
+        parts.len()));
     let mut steps = vec!["bpc /cp PMBIND.PAS".to_string()];
-    p.sources.insert("PMBIND".into(), include_str!("pmbind.pas").into());
+    src.insert("PMBIND".into(), include_str!("pmbind.pas").into());
     let custom = loader::customize(raw, &mut stock);
     if let Some(text) = &custom {
-        p.sources.insert("PMLOADER".into(), text.clone());
+        src.insert("PMLOADER".into(), text.clone());
         steps.push("bpc /cp PMLOADER.PAS".into());
     }
     steps.push("copy PMRTL.LIB TPP.TPL".into());
-    if !blocks.is_empty() {
-        p.sources.extend(src);
-        steps.push(compile);
-    }
-    steps.extend(["bpc /cp /b /$Y- PMUNITS.PAS".into(), "PMBIND".into(), format!("bpc /cp {stem}.PAS")]);
+    steps.extend([compile, "PMBIND".into(), format!("bpc /cp {stem}.PAS")]);
     if custom.is_some() { steps.push(format!("PMLOADER {stem}.EXE")); }
     steps.push("del TPP.TPL".into());
-    p.objects.insert("PMRTL.LIB".into(), tpl);
-    p.objects.insert("PMBIND.TXT".into(), p.bindings.replace('\n',"\r\n").into_bytes());
+    let mut inputs = IndexMap::new();
+    inputs.insert("PMRTL.LIB".into(), tpl);
+    inputs.insert("PMBIND.TXT".into(), plan.replace('\n',"\r\n").into_bytes());
     let mut make = batch(version, &steps);
     make.splice(..0, b"@if exist TPP.TPL goto failed\r\n".iter().copied());
-    p.objects.insert("BUILD.BAT".into(), make);
-    let (bytes, _) = emu::protected_build(root, version, stem, &p.sources, &p.objects,
+    inputs.insert("BUILD.BAT".into(), make);
+    let (bytes, _) = emu::protected_build(root, version, stem, &src, &inputs,
         &["call BUILD.BAT > BPC.LOG".into()], false).map_err(|e| e.to_string())?;
     let mut output = files.clone();
-    for (name, text) in p.sources { output.sources.insert(format!("{name}.PAS"), text); }
-    output.binaries.extend(p.objects);
+    output.sources.clear();
+    for (name, text) in src { output.sources.insert(format!("{name}.PAS"), text); }
+    for part in &parts {
+        let filename = format!("{}.PAS",part.name());
+        let total = crate::tpu_layout::read_layout(&units[&part.name()], crate::tpu_layout::TpuVersion::Tp70)
+            .map_err(|e| e.to_string())?.blocks.len();
+        let declined = output.sources[&filename].lines().filter(|l| l.contains(": assembly fallback (")).count();
+        output.span_counts.insert(filename, crate::report::SpanCount {
+            total, converted: total.saturating_sub(declined), blocked: false,
+        });
+    }
+    output.binaries.extend(inputs);
     output.binaries.insert("BPCMAP.TSV".into(), report.into_bytes());
     Ok((output, bytes))
 }
@@ -178,7 +159,7 @@ pub fn rebuild(
             }
         }
         if !available { continue; }
-        match assisted(root, version, raw, &image, &main, stem, files, progress) {
+        match packed(root, version, raw, &image, &main, stem, files, progress) {
             Ok((output, bytes)) if bytes == raw => { *files = output; return Ok(Some(bytes)); }
             Ok((_, bytes)) => { last = Some(bytes); }
             Err(e) => { progress(&format!("NE: {e}")); error = Some(e); }

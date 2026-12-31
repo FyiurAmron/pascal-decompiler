@@ -14028,6 +14028,24 @@ at (8, 0) and (25, 0) throughout and are omitted.
   native verifier after restoring the source timestamp. Release tests:
   2750 default and 170 serial opt-in passed. Synthetic --link and --tp5
   unchanged. BOMBKI main 1.023 s.
+- 2026-12-31 Protected-mode source units: `tests/de.sh JAZZ.EXE -v`
+  produced 23 application units without OBJ files. Near calls moved
+  two inferred boundaries back to 0001:3C3E and 0004:3379. BPC records
+  the callback entry offset on the AX selector as well as the DI offset.
+  Binding both halves to that entry fixed four selector records.
+  Of 186389 bytes in the units, 183189 came from compiled routines
+  and their pools, and 3200 from `LinkFragments` in 20 units. The
+  placement plan selects ranges and fixups in the freshly compiled
+  TPP files. BPC matched 328 of 463 blocks before fixups. Pascal lifting
+  stayed at 50599/178172 body bytes. The source ledger now includes the
+  fragments and counts 58 provable, 0 likely and 50095 unknown assembly
+  instructions.
+- 2026-12-31 Fresh DOSBox-X directories with only the generated PAS,
+  BUILD.BAT, PMBIND.TXT and PMRTL.LIB inputs: BPC 7.01 reproduced all
+  226304 JAZZ bytes. Changing the first `Inc(GD6FA)` to `Dec(GD6FA)`
+  changed only file offset 5226. Changing the first `mov dx, 3CEh` to
+  `mov dx, 3CFh` in TPD0001.PAS changed only offset 4201. BOMBKI main
+  smoke 2.059 s wall.
 - 2026-12-27 Squashed history: entries of this date for DIGIWARR.EXE
   and BUBBLE.EXE name the squashed commit that contains each measured change.
   Their figures were measured on the original commits, so a checkout of

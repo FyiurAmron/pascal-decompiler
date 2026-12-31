@@ -17,7 +17,7 @@ No explanations, finished items or narration shall be placed here.
 - Trace unlifted `var` arguments at calls to 0006:3B08, results of
   0009:0002 and `Random` expressions at System:1941.
 - Compare BPC frame and branch choices in partial `BPCMAP.TSV` blocks,
-  starting with 0005:6B6A. Reduce reliance on fixed object offsets.
+  starting with 0005:6B6A. Reduce the inline data in `LinkFragments`.
 - Follow tail jumps and shared entries in JAZZ segments 0007 and 0009,
   starting with 0009:3B01, 3EB6 and 3EBD.
 - Trace callback addresses stored with CS and registered with DPMI in

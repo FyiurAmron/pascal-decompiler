@@ -31,8 +31,10 @@ before `a81f41d00`. Files named under `build/tmp/` were temporary.
   The compiler runs in an isolated DOSBox-X or DOSEMU2 directory.
 - Recover a local System library from matching stock blocks. Infer the
   packed unit order from startup, code attributes and cross-unit fixups.
-  Bind matching compiled Pascal and inline assembly ranges into BPC units
-  with OMF contributions for the remaining code and symbolic fixups.
+  Keep near calls within a unit and split the recovered Pascal at compatible
+  routine boundaries. Emit unmatched encodings and pools as inline assembly.
+  Place BPC's compiled ranges, entry points and symbolic fixups within each
+  freshly built unit before linking.
   Recreate typed constants, uninitialized data and ordinal imports.
   BPC links the NE image. A Pascal utility can restore customized DOS
   runtime filenames. Compare the complete result before publishing the

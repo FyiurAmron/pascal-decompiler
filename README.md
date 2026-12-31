@@ -67,19 +67,21 @@ An exact Pascal project includes `BUILD.BAT` with the compiler version
 and command. Put that version's compiler directory on the DOS PATH.
 The resident NE module name determines the main source filename.
 
-For more complex layouts BPC can link the recovered Pascal with Borland
-OMF objects. `BUILD.BAT` names the required version and temporarily
-installs `PMRTL.LIB` as `TPP.TPL`. The project needs no original EXE.
+For packed layouts the decompiler splits each segment into Pascal units.
+`TPDxxxx.PAS` starts the segment's unit list; `TxxxYYYY.PAS` starts a
+later unit at hexadecimal offset YYYY in segment xxx. `BUILD.BAT`
+temporarily installs the recovered System library `PMRTL.LIB` as `TPP.TPL`.
+The project needs no original EXE, application OBJ files or prebuilt units.
 If the build stops after installing the library,
 remove the generated `TPP.TPL` before retrying.
 
 `BPCMAP.TSV` compares compiled procedures with the input before fixups.
-`PMBIND.PAS` copies matching ranges from freshly compiled units into
-the object units and sets their initialization entries. `PMBIND.TXT`
-lists those ranges. The objects supply the remaining bytes and linker
-references. Only edits within bound ranges that preserve code layout
-are supported. The compiled ranges include inline assembly, so their
-size measures something different from Pascal lifting coverage.
+`LinkFragments` in each affected unit supplies unmatched encodings and
+literal data as inline assembly. `PMBIND.PAS` places the freshly compiled
+code, entry points and linker references within each `.TPP` according to
+`PMBIND.TXT`. BPC performs the final link. Edits must preserve the layout
+and relocation order. Changes outside the selected ranges have no effect.
+Compiled ranges include inline assembly; `LIFT.TSV` measures Pascal lifting.
 For customized runtime names, `PMLOADER.PAS` updates the two filename
 fields in the DOS stub after linking.
 

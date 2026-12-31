@@ -30,6 +30,26 @@ pub(super) fn resolve(image: &Image, units: &mut BTreeMap<i64, PreparedUnitRouti
             for n in 0..code.len() {
                 let (before, tail) = code.split_at_mut(n);
                 let Some((load, rest)) = tail.split_first_mut() else { continue };
+                // BPC retains the callback entry offset even in a selector
+                // fixup. Check it against the low half passed in AX:DI.
+                if let ([0xb8, _, _], Some(offset), [high, low, ..]) =
+                    (load.raw.as_slice(), before.last_mut(), &*rest)
+                {
+                    if let ([0xbf, a, b], Some(f)) = (
+                        offset.raw.as_slice(), segment.fixups.get(&(load.addr as usize + 1)),
+                    ) {
+                        if f.kind == 2 && f.offset == i64::from(u16::from_le_bytes([*a, *b]))
+                            && !offset.reloc && offset.end() == load.addr && load.end() == high.addr
+                            && high.raw == [0x50] && low.raw == [0x57] && high.end() == low.addr
+                        {
+                            if let Some(name) = ctx.entries.get(&f.target).and_then(|e| e.get(&f.offset)) {
+                                offset.op_str = format!("di, offset {name}");
+                                load.op_str = format!("ax, seg {name}");
+                                load.reloc = false;
+                            }
+                        }
+                    }
+                }
                 let [0xba, lo, hi] = load.raw.as_slice() else { continue };
                 if !load.reloc || !segment.relocs.contains(&(load.addr + 1)) { continue; }
                 let target = i64::from(u16::from_le_bytes([*lo, *hi]));

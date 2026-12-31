@@ -1,12 +1,12 @@
 //! Borland protected-mode programs. NE segment numbers serve as logical
 //! addresses, never MZ paragraphs or runtime selectors.
+mod bind;
 mod data;
 mod image;
 mod layout;
 mod linked;
 mod loader;
 mod native;
-mod object;
 mod parameters;
 mod program;
 mod rebuild;

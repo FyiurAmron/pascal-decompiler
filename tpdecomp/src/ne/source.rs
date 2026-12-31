@@ -23,9 +23,7 @@ fn matching_runs(original: &[u8], compiled: &[u8], keep: &[bool]) -> Vec<(usize,
     while i < a.len() && j < b.len() {
         if equal(i,j) {
             for k in 0..a[i].encoded().len() {
-                if keep[b[j].addr as usize+k] {
-                    result.push((a[i].addr as usize+k,b[j].addr as usize+k));
-                }
+                result.push((a[i].addr as usize+k,b[j].addr as usize+k));
             }
             i += 1;
             j += 1;
@@ -46,12 +44,12 @@ fn matching_runs(original: &[u8], compiled: &[u8], keep: &[bool]) -> Vec<(usize,
     result
 }
 
-/// Pair a BPC code block with its recovered procedure. Keep linker operands
-/// in OMF: TPP code uses unit-local entry indices and unassigned offsets.
+/// Pair a BPC code block with its recovered procedure. Return the recovered
+/// entry addresses in BPC block order for the source unit linker.
 pub(super) fn collect(
     image: &Image, main: &super::Main, id: i64, text: &str, tpp: &[u8], out: &mut Blocks,
     report: &mut String,
-) -> Option<usize> {
+) -> Option<(usize, Vec<usize>)> {
     use crate::tpu_layout::{read_code_blocks, read_layout, TpuVersion};
     let layout = read_layout(tpp, TpuVersion::Tp70).ok()?;
     if layout.header["browser_size"] != 0 { return None; }
@@ -78,7 +76,7 @@ pub(super) fn collect(
     if !pending.is_empty() || entries.len() != blocks.len() { return None; }
     let mut base = 0;
     let mut count = 0;
-    for (b, at) in blocks.iter().zip(entries) {
+    for (b, &at) in blocks.iter().zip(&entries) {
         let start = base;
         base += b.code.len();
         let mut valid = vec![true; b.code.len()];
@@ -101,9 +99,7 @@ pub(super) fn collect(
             && segment.fixups.range(at..end).all(|(&pos,_)| !valid[offset+pos-at]);
         if exact {
             count += 1;
-            for (i, &keep) in valid[offset..].iter().enumerate() {
-                if keep { out.insert((id,at+i), start+offset+i); }
-            }
+            for i in 0..compiled.len() { out.insert((id,at+i), start+offset+i); }
         } else {
             for (dst, src) in matching_runs(raw, compiled, &valid[offset..]) {
                 out.insert((id,at+dst),start+offset+src);
@@ -119,7 +115,7 @@ pub(super) fn collect(
         writeln!(report,"{id:04X}\t{at:04X}\t{}\t{}\t{}\t{}\t{}",b.index,raw.len(),compiled.len(),
             if exact { "match" } else { "partial" },out.len()-before).unwrap();
     }
-    Some(count)
+    Some((count,entries))
 }
 
 pub(super) fn imports(image: &Image, entries: &BTreeSet<(i64, i64)>) -> Option<String> {

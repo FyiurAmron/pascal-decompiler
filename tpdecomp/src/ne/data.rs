@@ -84,8 +84,8 @@ pub(super) fn recover(image: &Image, system: i64) -> Option<Data> {
     }
     if input > bytes.len() {
         let base = bytes.len();
-        anchors.push((format!("G{base:04X}"), base as u16));
-        writeln!(declarations, "var\n  G{base:04X}: array[0..{}] of Byte;", input - base - 1).unwrap();
+        anchors.push((format!("BSS{base:04X}"), base as u16));
+        writeln!(declarations, "var\n  BSS{base:04X}: array[0..{}] of Byte;", input - base - 1).unwrap();
     }
     Some(Data { declarations, anchors })
 }
